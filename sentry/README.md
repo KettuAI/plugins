@@ -8,7 +8,7 @@ What you get
 
 Set it up
 1. In Sentry, create an auth token with the scopes event:read and project:read, and event:write if agents may resolve issues.
-2. Under Settings > Plugins > Sentry, paste the token, enter your organization's slug (acme in acme.sentry.io), and pick your data region. Optionally enter a project slug to limit the list to one project.
+2. On the plugin's page in the Marketplace, paste the token, enter your organization's slug (acme in acme.sentry.io), and pick your data region. Optionally enter a project slug to limit the list to one project.
 
 What it may do
 It may reach sentry.io and its subdomains and nothing else, with your token. It adds to a message only the issues you mention. It cannot run commands or read your files.

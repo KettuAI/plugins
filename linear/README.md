@@ -8,7 +8,7 @@ What you get
 
 Set it up
 1. In Linear, open Settings > Security & access and create a personal API key. Creating issues and comments needs a key that may write.
-2. Paste it under Settings > Plugins > Linear. Optionally enter the key of the team new issues go to when the agent names none, such as ENG.
+2. Paste it on the plugin's page in the Marketplace. Optionally enter the key of the team new issues go to when the agent names none, such as ENG.
 
 What it may do
 It may reach api.linear.app, with your key, and linear.app, whose addresses it needs to recognize in replies; it only sends your key to api.linear.app. It adds to a message only the issues you mention. It cannot run commands or read your files.

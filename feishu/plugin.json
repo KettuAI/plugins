@@ -22,6 +22,7 @@
         {
           "key": "webhook",
           "type": "secret",
+          "required": true,
           "title": "Webhook address",
           "description": "The address of the group's custom bot, from open.feishu.cn or open.larksuite.com. Anyone who has it can post to the group, so it is kept in the key store."
         },
@@ -58,7 +59,7 @@
             "zh-CN": "通知发到哪里，以及测试卡片。"
           },
           "icon": "bell",
-          "pane": true
+          "page": true
         }
       ],
       "actions": [

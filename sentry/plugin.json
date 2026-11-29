@@ -22,12 +22,14 @@
         {
           "key": "token",
           "type": "secret",
+          "required": true,
           "title": "Auth token",
           "description": "An organization or personal token from Sentry's settings, with the scopes event:read and project:read, and event:write to resolve issues. It is sent to sentry.io and nowhere else."
         },
         {
           "key": "organization",
           "type": "string",
+          "required": true,
           "title": "Organization slug",
           "description": "The slug in your Sentry address, such as acme in acme.sentry.io."
         },

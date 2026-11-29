@@ -3,9 +3,9 @@ Send the Kettu notices you pick to ntfy, and answer permission requests from the
 ntfy (ntfy.sh) pushes a message to your phone or desktop without an account. This plugin posts the notices you choose to one topic, and you subscribe to that topic in the ntfy app.
 
 Set it up
-1. Install the plugin. It makes a long random topic for you; open ntfy in the side panel to see it, or set your own under Settings > Plugins > ntfy.
+1. Install the plugin. It makes a long random topic for you, shown on the plugin's page in the Marketplace; you can also set your own topic there.
 2. In the ntfy app, subscribe to that topic on ntfy.sh.
-3. On the plugin's page in Settings, choose which kinds of notices go to the ntfy topic: permission requests, a turn that ended, errors, routines and plan limits. None go until you choose.
+3. On the plugin's page, choose which kinds of notices go to the ntfy topic: permission requests, a turn that ended, errors, routines and plan limits. None go until you choose.
 4. Use "Send a test notice" in the ntfy view to check it.
 
 Answer from the notification

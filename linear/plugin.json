@@ -22,6 +22,7 @@
         {
           "key": "apiKey",
           "type": "secret",
+          "required": true,
           "title": "Personal API key",
           "description": "Create one in Linear under Settings › Security & access. It is sent to api.linear.app and nowhere else. The tools that create and comment need a key that may write."
         },
