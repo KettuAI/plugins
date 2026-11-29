@@ -18,6 +18,8 @@ const LISTENERS = {
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
 const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+const SETTING_TYPES = new Set(['boolean', 'string', 'select', 'secret', 'url'])
+const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 
 test('the folders are the plugins the README lists', () => {
   const folders = readdirSync(ROOT).filter((name) => existsSync(path.join(ROOT, name, 'plugin.json')))
@@ -46,6 +48,20 @@ for (const name of NAMES) {
     const keys = (entry.settings ?? []).map((s) => s.key)
     assert.equal(new Set(keys).size, keys.length)
     assert.ok(keys.every((key) => /^[a-z][a-zA-Z0-9_]{0,63}$/.test(key)))
+    for (const setting of entry.settings ?? []) {
+      assert.ok(SETTING_TYPES.has(setting.type), `setting ${setting.key} type ${setting.type}`)
+      if (setting.required !== undefined) {
+        assert.equal(typeof setting.required, 'boolean', `setting ${setting.key} required`)
+        if (setting.required) {
+          assert.ok(REQUIRED_SETTING_TYPES.has(setting.type), `setting ${setting.key} cannot be required`)
+        }
+      }
+    }
+    for (const view of entry.views ?? []) {
+      if (view.pane !== undefined) assert.equal(typeof view.pane, 'boolean', `view ${view.id} pane`)
+      if (view.page !== undefined) assert.equal(typeof view.page, 'boolean', `view ${view.id} page`)
+      assert.ok(!(view.pane && view.page), `view ${view.id} cannot be both pane and page`)
+    }
   })
 
   test(`${name}: the script is checked, small and listens to what the manifest declares`, () => {
@@ -91,3 +107,21 @@ for (const name of NAMES) {
     assert.ok(!/^#{1,6} /m.test(text) && !text.includes('```') && !/\*\*|\]\(/.test(text))
   })
 }
+
+test('required settings and page views match each plugin', () => {
+  const requiredOf = (name) =>
+    (entryOf(name).settings ?? []).filter((s) => s.required === true).map((s) => s.key)
+  assert.deepEqual(requiredOf('feishu'), ['webhook'])
+  assert.deepEqual(requiredOf('linear'), ['apiKey'])
+  assert.deepEqual(requiredOf('sentry'), ['token', 'organization'])
+  assert.deepEqual(requiredOf('ntfy'), [])
+
+  const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
+  for (const name of ['feishu', 'ntfy']) {
+    const status = viewOf(name, 'status')
+    assert.equal(status?.page, true, `${name} status view should be a page view`)
+    assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)
+  }
+  assert.equal(viewOf('linear', 'assigned')?.pane, true)
+  assert.equal(viewOf('sentry', 'issues')?.pane, true)
+})

@@ -4,8 +4,8 @@ It uses a custom bot of the group, which only needs its webhook address. This pl
 
 Set it up
 1. In the Feishu or Lark group, add a custom bot and copy its webhook address, which starts with https://open.feishu.cn/ or https://open.larksuite.com/.
-2. Paste it under Settings > Plugins > Feishu / Lark notifications. If you turned on signature verification for the bot, paste its secret too. If the bot requires a keyword, enter it.
-3. On the plugin's page in Settings, choose which kinds of notices go to the group: permission requests, a turn that ended, errors, routines and plan limits. None go until you choose.
+2. Paste it on the plugin's page in the Marketplace. If you turned on signature verification for the bot, paste its secret too. If the bot requires a keyword, enter it.
+3. On the plugin's page, choose which kinds of notices go to the group: permission requests, a turn that ended, errors, routines and plan limits. None go until you choose.
 4. Use "Send a test card" in the Feishu / Lark view to check it.
 
 What it may do
