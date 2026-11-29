@@ -4,7 +4,7 @@ Configure one Telegram Bot token once and share it across all of your Kettu Bots
 
 Set it up
 1. Create a bot with @BotFather on Telegram and copy its Bot Token.
-2. Open Settings > Plugins > Telegram Bot and paste the token. It is stored in the system key store.
+2. Open the plugin's page in the Marketplace and paste the token. It is stored in the system key store.
 3. Open any Bot in Kettu, go to Channels, turn on Telegram, and choose a default Bot.
 4. Click Generate pairing code in Kettu and send /pair <code> to your Telegram bot to bind your owner account.
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "feishu",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Send Kettu notices to Feishu or Lark. Posts the notices you pick to a group as message cards, through a custom bot.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/feishu",
