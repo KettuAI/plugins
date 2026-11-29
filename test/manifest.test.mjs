@@ -91,13 +91,15 @@ for (const name of NAMES) {
     assert.deepEqual(Object.keys(plugin.exports).sort(), (entry.tools ?? []).map((tool) => tool.name).sort())
   })
 
-  test(`${name}: the icon is a square PNG the Marketplace shows`, () => {
+  test(`${name}: the icon is a full-bleed square RGB PNG the Marketplace shows`, () => {
     const file = path.join(ROOT, name, 'assets', 'icon.png')
     const data = readFileSync(file)
     assert.deepEqual([...data.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     assert.equal(data.toString('latin1', 12, 16), 'IHDR')
     const [width, height] = [data.readUInt32BE(16), data.readUInt32BE(20)]
+    const colorType = data[25]
     assert.ok(width === height && width >= 256 && width <= 1024, `${width} x ${height}`)
+    assert.equal(colorType, 2, `icon must be opaque RGB PNG (color type 2), got ${colorType}`)
     assert.ok(statSync(file).size <= 512 * 1024)
   })
 
@@ -105,6 +107,7 @@ for (const name of NAMES) {
     const text = readFileSync(path.join(ROOT, name, 'README.md'), 'utf8')
     assert.ok(text.length > 200 && text.length <= 4000)
     assert.ok(!/^#{1,6} /m.test(text) && !text.includes('```') && !/\*\*|\]\(/.test(text))
+    assert.ok(!text.includes('Settings > Plugins'), 'README should point to the plugin page in the Marketplace')
   })
 }
 
@@ -115,9 +118,13 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('linear'), ['apiKey'])
   assert.deepEqual(requiredOf('sentry'), ['token', 'organization'])
   assert.deepEqual(requiredOf('ntfy'), [])
+  assert.deepEqual(requiredOf('telegram-bot'), ['botToken'])
+  assert.deepEqual(requiredOf('feishu-bot'), ['appId', 'appSecret'])
+  assert.deepEqual(requiredOf('github-bot'), [])
+  assert.deepEqual(requiredOf('custom-bridge'), ['endpoint'])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy']) {
+  for (const name of ['feishu', 'ntfy', 'github-bot']) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)

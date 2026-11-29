@@ -60,7 +60,7 @@
             "zh-CN": "Cloud Connector 连接状态与已绑定的 GitHub 账号。"
           },
           "icon": "pull-request",
-          "pane": true
+          "page": true
         }
       ]
     }
