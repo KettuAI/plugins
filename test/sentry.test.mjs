@@ -250,6 +250,11 @@ test('the list view without a token or an organization explains what to do', asy
     const list = await plugin.hook('view.data', { view: 'issues', params: {}, locale: 'en' })
     assert.deepEqual(list.rows, [])
     assert.equal(list.empty.title, 'Connect Sentry')
+    assert.match(list.empty.description, /Marketplace/)
+    assert.ok(!list.empty.description.includes('Settings › Plugins'))
+    // 校验中文界面下的空态提示指向 Marketplace 插件页。
+    const listZh = await plugin.hook('view.data', { view: 'issues', params: {}, locale: 'zh-CN' })
+    assert.match(listZh.empty.description, /Marketplace/)
     assert.equal(plugin.requests.length, 0)
   }
 })

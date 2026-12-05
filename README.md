@@ -37,33 +37,33 @@
 
 Plugins for [Kettu](https://github.com/KettuAI/Kettu). A plugin is a self-contained folder that brings an external service into Kettu: notices to your phone or group chat, issues you can mention in prompts, tools for your agents, side panels beside a session, or bidirectional Bot channels. Install it once and every coding agent you use gets it.
 
-These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open **Marketplace › Plugins** in Kettu to install them. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
+These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
 
 <a id="official-plugins"></a>
 
 ## Official Plugins
 
-| Plugin                                   | What it does                                                                                                                                                      |
-| :--------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [ntfy](ntfy/README.md)                   | Sends the Kettu notices you pick to an ntfy topic on ntfy.sh, and lets you allow or deny a permission request with the buttons on the notification.               |
-| [Feishu / Lark](feishu/README.md)        | Posts the Kettu notices you pick to a Feishu or Lark group as message cards, through a custom bot, with signature verification.                                  |
-| [Linear](linear/README.md)               | Mention Linear issues, see them as references in replies, let agents search, read, create and comment on issues, and list the issues assigned to you.            |
-| [Sentry](sentry/README.md)               | Mention Sentry issues, see them as references in replies, let agents list, read and resolve issues, and browse unresolved issues beside the session.              |
-| [Telegram Bot](telegram-bot/README.md)   | Bidirectional Telegram Bot channel for Kettu Bots over direct long polling — no public webhook or cloud relay needed.                                             |
-| [Feishu / Lark Bot](feishu-bot/README.md) | Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.                          |
-| [GitHub Bot](github-bot/README.md)       | Receives `@kettu-bots` mentions on GitHub Issues and PRs over Kettu Cloud Connector and posts replies back according to each Bot's policy.                        |
-| [Custom Bridge](custom-bridge/README.md) | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                                          |
+| Plugin                                   | Category      | What it does                                                                                                                                         |
+| :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [ntfy](ntfy/README.md)                   | Notifications | Sends the Kettu notices you pick to an ntfy topic on ntfy.sh, and lets you allow or deny a permission request with the buttons on the notification. |
+| [Feishu / Lark](feishu/README.md)        | Notifications | Posts the Kettu notices you pick to a Feishu or Lark group as message cards, through a custom bot, with signature verification.                      |
+| [Linear](linear/README.md)               | Development   | Mention Linear issues, see them as references in replies, let agents search, read, create and comment on issues, and list the issues assigned to you. |
+| [Sentry](sentry/README.md)               | Development   | Mention Sentry issues, see them as references in replies, let agents list, read and resolve issues, and browse unresolved issues beside the session.  |
+| [Telegram Bot](telegram-bot/README.md)   | Bots          | Bidirectional Telegram Bot channel for Kettu Bots over direct long polling — no public webhook or cloud relay needed.                                |
+| [Feishu / Lark Bot](feishu-bot/README.md) | Bots         | Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.                |
+| [GitHub Bot](github-bot/README.md)       | Bots          | Receives `@kettu-bots` mentions on GitHub Issues and PRs over Kettu Cloud Connector and posts replies back according to each Bot's policy.           |
+| [Custom Bridge](custom-bridge/README.md) | Bots          | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                              |
 
 <a id="writing-a-plugin"></a>
 
 ## Writing a Plugin
 
 1. Make a folder named for the plugin, in lowercase, with `plugin.json` at its top and a short `README.md` beside it. The listing page renders each plugin's `README.md` as plain text, so leave out Markdown syntax inside individual plugin READMEs.
-2. In `plugin.json`, use the Agent Plugins format and put Kettu's metadata under `extensions["sh.kettu"]`: `format: 1`, the script (`./sh.kettu/main.js`), `api: 1`, the settings, tools, views, channels, and `permissions`. Request only what the plugin uses, with the narrowest origins under `network:`, and provide every title and description in both `en` and `zh-CN`.
-3. Write the script as one JavaScript file that talks to Kettu through the global `kettu`. It runs in a QuickJS WebAssembly sandbox with no files, shell commands, or arbitrary network access — only the host APIs its permissions allow. The sandbox has no `URL`, `TextEncoder`, `btoa`, or `crypto` globals; for secrets such as one-time tokens, call `kettu.random.bytes`. Start the file with `// @ts-check`.
+2. In `plugin.json`, use the Agent Plugins format and put Kettu's metadata under `extensions["sh.kettu"]`: `format: 1`, `category` (`bots`, `development`, `notifications`, etc.), the script (`./sh.kettu/main.js`), `api: 1`, the settings, tools, views, channels, `botChannels`, and `permissions`. Request only what the plugin uses, with the narrowest origins under `network:`, and provide every title and description in both `en` and `zh-CN`.
+3. Write the script as one JavaScript file that talks to Kettu through the global `kettu`. It runs in a QuickJS WebAssembly sandbox with no files, shell commands, or arbitrary network access — only the host APIs its permissions allow. The sandbox has no `URL`, `TextEncoder`, `btoa`, or `crypto` globals; for secrets such as one-time tokens, call `kettu.call('random.bytes', length)`. Start the file with `// @ts-check`.
 4. Type-check against the plugin API with `npm run typecheck`. `types/index.d.ts` mirrors [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api) (MIT licensed) from the Kettu repository.
 5. Add unit tests with `node:test` against the fake `kettu` harness in `test/`, and run `npm test`.
-6. Verify inside Kettu: ask an agent to run `marketplace_check` on the folder, or test via **Marketplace › Installed › Add from folder**.
+6. Verify inside Kettu: ask an agent to run `marketplace_check` on the folder, or test via **Marketplace › Installed › Plugins › Add plugin** (from folder).
 7. Open a pull request with the new plugin folder.
 
 ## Open-Source Ecosystem

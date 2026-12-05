@@ -1,15 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "telegram-bot",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Bidirectional Telegram Bot channel for Kettu Bots over direct long polling. No public domain, webhook, or cloud relay required.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/telegram-bot",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
+  "keywords": ["kettu", "bot", "bot-channel", "telegram", "messaging"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "category": "bots",
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Telegram Bot", "zh-CN": "Telegram Bot 渠道" },
       "description": {

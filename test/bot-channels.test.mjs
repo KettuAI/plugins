@@ -733,6 +733,26 @@ test('github-bot: connects via connector.session, acks deliveries and sends WS r
   await plugin.emit('botChannel.stop', { channel: 'github' })
 })
 
+test('github-bot: 未登录状态视图仍返回有效动作按钮以通过 actions 视图校验', async () => {
+  const plugin = loadPlugin('github-bot', {
+    connectorSession: () => ({
+      signedIn: false,
+      connectorUrl: 'https://connectors.kettu.sh',
+      hostId: 'host-test-1',
+      accessToken: null,
+    }),
+  })
+  const viewEn = await plugin.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.match(viewEn.text, /Sign in/)
+  assert.equal(viewEn.actions.length, 1)
+  assert.equal(viewEn.actions[0].disabled, true)
+
+  const viewZh = await plugin.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
+  assert.match(viewZh.text, /登录 Kettu 账号/)
+  assert.equal(viewZh.actions.length, 1)
+  assert.equal(viewZh.actions[0].disabled, true)
+})
+
 // --- Custom Bridge --------------------------------------------------------------------------
 
 test('custom-bridge: each connection uses its own endpoint, token and mode', async () => {
