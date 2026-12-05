@@ -1,29 +1,37 @@
 // @ts-check
 
 /**
- * GitHub Bot 双向渠道插件（本机直连条件轮询版）。
- * 每个 Kettu Bot 独立持有自己的 GitHub PAT 与仓库监听配置，
- * 直接通过 api.github.com 的 ETag 条件请求拉取新 Issue、标签与评论动态，
- * 并通过 GitHub REST API 将回复精准发回对应的 Issue / Pull Request。
+ * GitHub Bot 双模式双向渠道插件：
+ * 1. Cloud 模式（默认）：通过出站 WebSocket 连接 Kettu Cloud Connector（connectors.kettu.sh），
+ *    实时接收官方 kettu-bots GitHub App 的 @kettu-bots 提及并以 kettu-bots[bot] 身份回帖；
+ *    同一台电脑上的多个 Cloud Bot 连接共享单条多路复用 WebSocket。
+ * 2. Direct 模式（本机直连）：使用本机钥匙串中的 Fine-grained PAT 对 api.github.com 进行
+ *    ETag 条件轮询（304 不耗配额），无需云端中转，支持新开 Issue 自动分诊、标签触发与防循环回帖。
  */
 
 const GITHUB_API = 'https://api.github.com'
+const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.2.0'
+const USER_AGENT = 'kettu-github-bot/1.2.1'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
 const MAX_REPLY_CHARS = 64_000
 const MAX_BACKOFF_MS = 5 * 60_000
+const CLOUD_PING_MS = 30_000
+const CLOUD_MAX_RETRY_MS = 30_000
 const REPLY_MARKER = '<!-- kettu-bot-reply -->'
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
 
 /**
+ * @typedef {'cloud' | 'direct'} ConnectionMode
  * @typedef {'mentions_and_issues' | 'mentions_only' | 'all_activity'} TriggerMode
  *
  * @typedef {{
+ *   mode: ConnectionMode
  *   token: string
+ *   connectorUrl: string
  *   repos: string[]
  *   triggerMode: TriggerMode
  *   triggerLabels: string[]
@@ -37,9 +45,7 @@ const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
  *   type?: string
  * }} GitHubUser
  *
- * @typedef {{
- *   name?: string
- * }} GitHubLabel
+ * @typedef {{ name?: string }} GitHubLabel
  *
  * @typedef {{
  *   id: number
@@ -66,6 +72,22 @@ const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
  * }} GitHubComment
  *
  * @typedef {{
+ *   type: 'delivery'
+ *   deliveryId: string
+ *   channel: 'github'
+ *   botId: string
+ *   handle: string
+ *   repo: string
+ *   eventKind: string
+ *   number: number
+ *   commentId: number | null
+ *   authorId: string
+ *   authorLogin: string
+ *   text: string
+ *   url: string
+ * }} ConnectorDelivery
+ *
+ * @typedef {{
  *   ref: import('../../types/index').BotChannelConnectionRef
  *   config: ParsedConfig
  *   generation: number
@@ -80,11 +102,36 @@ const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
  *   seenSet: Set<string>
  *   etags: Map<string, { path: string; etag: string }>
  *   issueCache: Map<string, { title: string; state: string; labels: string[] }>
- * }} ConnectionRuntime
+ * }} DirectRuntime
+ *
+ * @typedef {{
+ *   ref: import('../../types/index').BotChannelConnectionRef
+ *   config: ParsedConfig
+ *   baseUrl: string
+ *   login: string
+ *   identity: import('../../types/index').BotChannelIdentity
+ * }} CloudEntry
+ *
+ * @typedef {{
+ *   baseUrl: string
+ *   hostId: string
+ *   socketId: string | null
+ *   connected: boolean
+ *   generation: number
+ *   retryDelayMs: number
+ *   pingTimer: number | null
+ *   reconnectTimer: number | null
+ *   entries: Map<string, CloudEntry>
+ * }} CloudHub
  */
 
-/** @type {Map<string, ConnectionRuntime>} */
-const connections = new Map()
+/** @type {Map<string, DirectRuntime>} */
+const directRuntimes = new Map()
+/** @type {Map<string, CloudHub>} */
+const cloudHubs = new Map()
+/** 记录每个 cloud 连接归属的 hub baseUrl，便于 stop 和 reply 快速路由。 */
+/** @type {Map<string, string>} */
+const cloudConnToBaseUrl = new Map()
 
 /** @param {unknown} error */
 function errorMessage(error) {
@@ -96,6 +143,11 @@ function clip(text, max) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
+/** @param {string} url */
+function trimSlash(url) {
+  return url.replace(/\/+$/, '')
+}
+
 /** @param {string} raw */
 function splitList(raw) {
   return raw
@@ -105,13 +157,17 @@ function splitList(raw) {
 }
 
 /**
- * 解析并校验单个连接的凭据与监听参数。
+ * 解析并校验单连接的双模式凭据与参数。
+ * 兼容未显式填写 mode 的旧配置：若提供 token 则按 direct 模式，否则默认 cloud 模式。
  * @param {Record<string, string>} creds
  * @returns {ParsedConfig}
  */
 function parseConfig(creds) {
   const token = String(creds.token ?? '').trim().replace(/^Bearer\s+/i, '')
-  if (!token) throw new Error('GitHub token is required.')
+  const rawMode = String(creds.mode ?? '').trim().toLowerCase()
+  /** @type {ConnectionMode} */
+  const mode =
+    rawMode === 'direct' ? 'direct' : rawMode === 'cloud' ? 'cloud' : token ? 'direct' : 'cloud'
 
   const rawRepos = splitList(String(creds.repos ?? ''))
   if (rawRepos.length === 0) {
@@ -122,7 +178,6 @@ function parseConfig(creds) {
   /** @type {Set<string>} */
   const seenRepos = new Set()
   for (const raw of rawRepos) {
-    // 兼容用户误粘贴完整 GitHub 仓库 URL 的情况，自动规整为 owner/repo。
     const cleaned = raw
       .replace(/^https?:\/\/github\.com\//i, '')
       .replace(/\.git$/i, '')
@@ -140,12 +195,21 @@ function parseConfig(creds) {
     throw new Error(`At most ${MAX_REPOS} repositories per Bot connection are supported.`)
   }
 
-  const rawMode = String(creds.triggerMode ?? 'mentions_and_issues').trim()
+  if (mode === 'direct' && !token) {
+    throw new Error('Direct local PAT mode requires a GitHub token.')
+  }
+
+  const connectorUrl = trimSlash(String(creds.connectorUrl ?? '').trim())
+  const rawTrigger = String(creds.triggerMode ?? 'mentions_and_issues').trim()
   /** @type {TriggerMode} */
   const triggerMode =
-    rawMode === 'mentions_only' || rawMode === 'all_activity' ? rawMode : 'mentions_and_issues'
+    rawTrigger === 'mentions_only' || rawTrigger === 'all_activity'
+      ? rawTrigger
+      : 'mentions_and_issues'
 
-  const triggerLabels = [...new Set(splitList(String(creds.triggerLabels ?? '')).map((l) => l.toLowerCase()))]
+  const triggerLabels = [
+    ...new Set(splitList(String(creds.triggerLabels ?? '')).map((l) => l.toLowerCase())),
+  ]
   const maintainers = [
     ...new Set(
       splitList(String(creds.maintainers ?? '')).map((u) => u.replace(/^@/, '').toLowerCase()),
@@ -158,19 +222,25 @@ function parseConfig(creds) {
       ? Math.round(intervalSec * 1000)
       : 60_000
 
-  return { token, repos, triggerMode, triggerLabels, maintainers, pollIntervalMs }
+  return {
+    mode,
+    token,
+    connectorUrl,
+    repos,
+    triggerMode,
+    triggerLabels,
+    maintainers,
+    pollIntervalMs,
+  }
 }
 
-/**
- * 读取指定连接的凭据；失败时给出明确提示。
- * @param {string} connectionId
- */
+/** @param {string} connectionId */
 async function readCredentials(connectionId) {
   return kettu.call('bots.credentials', { channel: 'github', connection: connectionId })
 }
 
 /**
- * 向上报当前连接的实时状态。
+ * 向上报指定连接的实时状态。
  * @param {string} connectionId
  * @param {import('../../types/index').BotChannelConnectionState} state
  * @param {string | null} [detail]
@@ -191,7 +261,361 @@ async function reportStatus(connectionId, state, detail = null, identity = undef
 }
 
 /**
- * 调用 GitHub REST API；永不在异常中回显 Token。
+ * 构造连接唯一身份标识：将模式与仓库列表编码进 id，允许同一账号为不同仓库组配置独立 Bot。
+ * @param {string} prefix
+ * @param {string} login
+ * @param {string[]} repos
+ * @param {string | null} [tag]
+ * @returns {import('../../types/index').BotChannelIdentity}
+ */
+function buildIdentity(prefix, login, repos, tag = null) {
+  const repoKey = [...repos]
+    .map((r) => r.toLowerCase())
+    .sort()
+    .join(',')
+  const summary = repos.length === 1 ? repos[0] : `${repos[0]} +${repos.length - 1}`
+  const label = tag ? `@${login} · ${tag} (${summary})` : `@${login} (${summary})`
+  return {
+    id: `${prefix}:${repoKey}`,
+    label: clip(label, 120),
+  }
+}
+
+// ============================================================================================
+// 一、Cloud Connector 模式（kettu-bots 实时出站 WebSocket，多连接共享单条通道）
+// ============================================================================================
+
+/** @param {ParsedConfig} config */
+async function resolveCloudSession(config) {
+  const session = await kettu.call('connector.session')
+  const baseUrl = trimSlash(config.connectorUrl || session.connectorUrl || DEFAULT_CONNECTOR_URL)
+  return { ...session, baseUrl }
+}
+
+/**
+ * 校验 Kettu 账号登录态、Cloud Connector 连通性与 GitHub 账号绑定状态。
+ * @param {ParsedConfig} config
+ */
+async function verifyCloudConnection(config) {
+  const session = await resolveCloudSession(config)
+  if (!session.signedIn || !session.accessToken) {
+    throw new Error('Sign in to your Kettu account in Settings > Account to use Cloud Connector.')
+  }
+  const res = await kettu.call('network.fetch', `${session.baseUrl}/v1/github/state`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${session.accessToken}` },
+    timeoutMs: 12_000,
+  })
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`Cloud Connector returned HTTP ${res.status}.`)
+  }
+  /** @type {{ account?: { login?: string } | null; installations?: unknown[] }} */
+  let data = {}
+  try {
+    data = JSON.parse(res.body)
+  } catch {
+    throw new Error('Cloud Connector returned invalid JSON.')
+  }
+  const login = typeof data.account?.login === 'string' ? data.account.login.trim() : ''
+  if (!login) {
+    throw new Error('Link your GitHub account and install the kettu-bots app on Kettu Connectors first.')
+  }
+  const installs = Array.isArray(data.installations) ? data.installations.length : 0
+  return {
+    login,
+    installs,
+    baseUrl: session.baseUrl,
+    hostId: session.hostId,
+    identity: buildIdentity(`cloud:${login.toLowerCase()}`, login, config.repos, 'kettu-bots'),
+  }
+}
+
+/** @param {CloudHub} hub */
+function clearHubTimers(hub) {
+  if (hub.pingTimer !== null) {
+    clearTimeout(hub.pingTimer)
+    hub.pingTimer = null
+  }
+  if (hub.reconnectTimer !== null) {
+    clearTimeout(hub.reconnectTimer)
+    hub.reconnectTimer = null
+  }
+}
+
+/** @param {CloudHub} hub */
+async function closeHubSocket(hub) {
+  const id = hub.socketId
+  hub.socketId = null
+  hub.connected = false
+  if (!id) return
+  await kettu.call('network.ws.close', { id, code: 1000 }).catch(() => {})
+}
+
+/** @param {CloudHub} hub @param {import('../../types/index').BotChannelConnectionState} state @param {string | null} detail */
+async function reportHubStatus(hub, state, detail) {
+  for (const entry of hub.entries.values()) {
+    await reportStatus(
+      entry.ref.id,
+      state,
+      detail,
+      state === 'connected' ? entry.identity : undefined,
+    )
+  }
+}
+
+/**
+ * 将当前 hub 下全部活跃 Cloud Bot 连接汇总上报给 connectors.kettu.sh。
+ * @param {CloudHub} hub
+ */
+async function sendHubHello(hub) {
+  if (!hub.socketId || !hub.connected) return
+  const bots = [...hub.entries.values()].map((entry) => ({
+    botId: entry.ref.botId,
+    handle: entry.ref.botHandle,
+    name: entry.ref.botName,
+    repos: entry.config.repos,
+    defaultRepos: entry.config.repos,
+  }))
+  await kettu.call('network.ws.send', {
+    id: hub.socketId,
+    data: JSON.stringify({ type: 'hello', hostId: hub.hostId, bots }),
+  })
+}
+
+/** @param {CloudHub} hub @param {number} gen */
+function scheduleHubPing(hub, gen) {
+  if (hub.pingTimer !== null) clearTimeout(hub.pingTimer)
+  hub.pingTimer = setTimeout(() => {
+    hub.pingTimer = null
+    if (hub.entries.size === 0 || hub.generation !== gen || !hub.socketId || !hub.connected) return
+    void kettu
+      .call('network.ws.send', { id: hub.socketId, data: JSON.stringify({ type: 'ping' }) })
+      .catch(() => {})
+    scheduleHubPing(hub, gen)
+  }, CLOUD_PING_MS)
+}
+
+/** @param {CloudHub} hub @param {number} gen @param {string} detail */
+function scheduleHubReconnect(hub, gen, detail) {
+  clearHubTimers(hub)
+  void reportHubStatus(hub, 'reconnecting', clip(detail, 220))
+  const delay = hub.retryDelayMs
+  hub.retryDelayMs = Math.min(CLOUD_MAX_RETRY_MS, hub.retryDelayMs * 2)
+  hub.reconnectTimer = setTimeout(() => {
+    hub.reconnectTimer = null
+    if (hub.entries.size === 0 || hub.generation !== gen) return
+    void connectHub(hub, gen)
+  }, delay)
+}
+
+/** @param {CloudHub} hub @param {number} gen */
+async function connectHub(hub, gen) {
+  if (hub.entries.size === 0 || hub.generation !== gen) return
+  await closeHubSocket(hub)
+  clearHubTimers(hub)
+
+  const session = await kettu.call('connector.session')
+  if (hub.entries.size === 0 || hub.generation !== gen) return
+  if (!session.signedIn || !session.accessToken) {
+    await reportHubStatus(hub, 'error', 'Sign in to Kettu account to connect GitHub Cloud Connector')
+    return
+  }
+  hub.hostId = session.hostId
+  await reportHubStatus(hub, 'connecting', null)
+
+  try {
+    const wsBase = hub.baseUrl.replace(/^http/i, 'ws')
+    const url = `${wsBase}/v1/host?hostId=${encodeURIComponent(session.hostId)}`
+    const opened = await kettu.call('network.ws.open', {
+      url,
+      headers: { authorization: `Bearer ${session.accessToken}` },
+    })
+    if (hub.entries.size === 0 || hub.generation !== gen) {
+      await kettu.call('network.ws.close', { id: opened.id, code: 1000 }).catch(() => {})
+      return
+    }
+    hub.socketId = opened.id
+  } catch (error) {
+    if (hub.entries.size === 0 || hub.generation !== gen) return
+    const msg = errorMessage(error)
+    console.warn(`GitHub Cloud Connector 连接失败 (${hub.baseUrl}): ${msg}`)
+    scheduleHubReconnect(hub, gen, msg)
+  }
+}
+
+/** 根据 WebSocket socketId 反查所属 CloudHub。 */
+/** @param {string} socketId */
+function findHubBySocket(socketId) {
+  for (const hub of cloudHubs.values()) {
+    if (hub.socketId === socketId) return hub
+  }
+  return null
+}
+
+/** 根据云端投递中的 botId / handle / repo 匹配目标本地连接。 */
+/** @param {CloudHub} hub @param {ConnectorDelivery} delivery */
+function matchCloudEntry(hub, delivery) {
+  for (const entry of hub.entries.values()) {
+    if (delivery.botId && entry.ref.botId === delivery.botId) return entry
+  }
+  const wantHandle = String(delivery.handle ?? '').trim().toLowerCase()
+  if (wantHandle) {
+    for (const entry of hub.entries.values()) {
+      if (entry.ref.botHandle.toLowerCase() === wantHandle) return entry
+    }
+  }
+  const wantRepo = delivery.repo.toLowerCase()
+  for (const entry of hub.entries.values()) {
+    if (entry.config.repos.some((r) => r.toLowerCase() === wantRepo)) return entry
+  }
+  if (hub.entries.size === 1) return [...hub.entries.values()][0]
+  return null
+}
+
+/** @param {string} connectionId */
+async function stopCloudConnection(connectionId) {
+  const baseUrl = cloudConnToBaseUrl.get(connectionId)
+  if (!baseUrl) return
+  cloudConnToBaseUrl.delete(connectionId)
+  const hub = cloudHubs.get(baseUrl)
+  if (!hub) return
+  hub.entries.delete(connectionId)
+  if (hub.entries.size === 0) {
+    hub.generation++
+    clearHubTimers(hub)
+    await closeHubSocket(hub)
+    cloudHubs.delete(baseUrl)
+  } else if (hub.connected) {
+    await sendHubHello(hub).catch((error) =>
+      console.warn(`更新 GitHub Cloud hello 失败: ${errorMessage(error)}`),
+    )
+  }
+}
+
+// 监听 Cloud Connector 出站 WebSocket 事件。
+kettu.on('network.ws.open', async ({ id }) => {
+  const hub = findHubBySocket(id)
+  if (!hub || hub.entries.size === 0) return
+  hub.connected = true
+  hub.retryDelayMs = 2_000
+  await sendHubHello(hub).catch((error) =>
+    console.warn(`发送 GitHub Cloud hello 失败: ${errorMessage(error)}`),
+  )
+  await reportHubStatus(hub, 'connected', 'Cloud WS (kettu-bots)')
+  scheduleHubPing(hub, hub.generation)
+})
+
+kettu.on('network.ws.message', async ({ id, data }) => {
+  const hub = findHubBySocket(id)
+  if (!hub || hub.entries.size === 0) return
+  /** @type {{ type?: string } & Partial<ConnectorDelivery>} */
+  let parsed
+  try {
+    parsed = JSON.parse(data)
+  } catch {
+    return
+  }
+  if (parsed.type !== 'delivery' || !parsed.deliveryId || !parsed.repo) return
+  const delivery = /** @type {ConnectorDelivery} */ (parsed)
+  const entry = matchCloudEntry(hub, delivery)
+  if (!entry) {
+    if (hub.socketId === id && hub.connected) {
+      await kettu
+        .call('network.ws.send', {
+          id,
+          data: JSON.stringify({
+            type: 'ack',
+            deliveryId: delivery.deliveryId,
+            status: 'rejected',
+            reason: 'No matching GitHub Bot connection on this computer',
+          }),
+        })
+        .catch(() => {})
+    }
+    return
+  }
+
+  const text = [
+    `[GitHub @kettu-bots] ${delivery.repo}#${delivery.number} (${delivery.eventKind})`,
+    `作者：@${delivery.authorLogin}`,
+    `链接：${delivery.url}`,
+    '',
+    clip(String(delivery.text ?? '').trim(), MAX_BODY_CHARS),
+  ].join('\n')
+
+  try {
+    const result = await kettu.call('bots.inbound', {
+      channel: 'github',
+      connection: entry.ref.id,
+      dedupId: `github:${delivery.deliveryId}`,
+      chatId: delivery.repo,
+      chatTitle: delivery.repo,
+      threadId: `${delivery.repo}#${delivery.number}`,
+      messageId:
+        delivery.commentId !== null && delivery.commentId !== undefined
+          ? `comment:${delivery.commentId}`
+          : `issue:${delivery.number}`,
+      deliveryId: delivery.deliveryId,
+      senderId: delivery.authorId,
+      senderLabel: `@${delivery.authorLogin} · ${delivery.repo}#${delivery.number}`,
+      isDirect: false,
+      text,
+      externalUrl: delivery.url,
+      scope: delivery.repo,
+    })
+    if (hub.socketId === id && hub.connected) {
+      await kettu
+        .call('network.ws.send', {
+          id,
+          data: JSON.stringify({
+            type: 'ack',
+            deliveryId: delivery.deliveryId,
+            status: result.accepted ? 'accepted' : 'rejected',
+            ...(result.reason ? { reason: result.reason } : {}),
+          }),
+        })
+        .catch(() => {})
+    }
+  } catch (error) {
+    if (hub.socketId === id && hub.connected) {
+      await kettu
+        .call('network.ws.send', {
+          id,
+          data: JSON.stringify({
+            type: 'ack',
+            deliveryId: delivery.deliveryId,
+            status: 'rejected',
+            reason: errorMessage(error),
+          }),
+        })
+        .catch(() => {})
+    }
+  }
+})
+
+kettu.on('network.ws.close', ({ id, reason }) => {
+  const hub = findHubBySocket(id)
+  if (!hub) return
+  hub.socketId = null
+  hub.connected = false
+  clearHubTimers(hub)
+  if (hub.entries.size > 0) {
+    scheduleHubReconnect(hub, hub.generation, reason || 'Connector socket closed')
+  }
+})
+
+kettu.on('network.ws.error', ({ id, message }) => {
+  const hub = findHubBySocket(id)
+  if (!hub) return
+  console.warn(`GitHub Cloud Connector WS 错误 (${hub.baseUrl}): ${message}`)
+})
+
+// ============================================================================================
+// 二、Direct 模式（本机 PAT 直连 api.github.com 条件轮询）
+// ============================================================================================
+
+/**
+ * 调用 GitHub REST API；绝不在异常中回显 Token。
  * @param {string} token
  * @param {string} path
  * @param {{ method?: string, body?: unknown, etag?: string, timeoutMs?: number }} [opts]
@@ -226,12 +650,7 @@ async function githubRequest(token, path, opts = {}) {
   return { status: response.status, headers: response.headers, data }
 }
 
-/**
- * 从响应头计算限流退避时长（毫秒）；未限流返回 null。
- * @param {number} status
- * @param {Record<string, string>} headers
- * @param {any} data
- */
+/** @param {number} status @param {Record<string, string>} headers @param {any} data */
 function rateLimitDelayMs(status, headers, data) {
   const retryAfter = Number(headers['retry-after'])
   if (Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -251,12 +670,7 @@ function rateLimitDelayMs(status, headers, data) {
   return 60_000
 }
 
-/**
- * 格式化清晰的 GitHub 接口报错文本。
- * @param {number} status
- * @param {any} data
- * @param {string} [context]
- */
+/** @param {number} status @param {any} data @param {string} [context] */
 function formatGitHubError(status, data, context) {
   const prefix = context ? `${context}: ` : ''
   if (status === 401) return `${prefix}GitHub token was rejected (HTTP 401).`
@@ -273,32 +687,8 @@ function formatGitHubError(status, data, context) {
   return apiMsg ? `${prefix}GitHub HTTP ${status}: ${apiMsg}` : `${prefix}GitHub returned HTTP ${status}.`
 }
 
-/**
- * 构造用于 Kettu 唯一性检查的身份标识：
- * 将仓库列表编入 id，允许同一 Token 为不同仓库组运行多个独立 Bot，同时防止重复绑定同一组仓库。
- * @param {string} userId
- * @param {string} login
- * @param {string[]} repos
- * @returns {import('../../types/index').BotChannelIdentity}
- */
-function buildIdentity(userId, login, repos) {
-  const repoKey = [...repos]
-    .map((r) => r.toLowerCase())
-    .sort()
-    .join(',')
-  const summary =
-    repos.length === 1 ? repos[0] : `${repos[0]} +${repos.length - 1}`
-  return {
-    id: `${userId}:${repoKey}`,
-    label: clip(`@${login} (${summary})`, 120),
-  }
-}
-
-/**
- * 校验 Token 身份并逐一核验目标仓库是否可读。
- * @param {ParsedConfig} config
- */
-async function verifyConnection(config) {
+/** @param {ParsedConfig} config */
+async function verifyDirectConnection(config) {
   const me = await githubRequest(config.token, '/user', { timeoutMs: 15_000 })
   if (me.status < 200 || me.status >= 300 || !me.data?.login || me.data?.id === undefined) {
     throw new Error(formatGitHubError(me.status, me.data, 'Token verification failed'))
@@ -319,19 +709,12 @@ async function verifyConnection(config) {
   }
 }
 
-/**
- * 清理 Markdown 代码块与行内代码，避免代码片段里的 @handle 误触发提及检测。
- * @param {string} text
- */
+/** @param {string} text */
 function stripCode(text) {
   return text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ')
 }
 
-/**
- * 检查文本中是否显式提及了 Bot（支持 @botHandle、@selfLogin、@kettu-bot、@kettu-bots）。
- * @param {string} text
- * @param {string[]} handles
- */
+/** @param {string} text @param {string[]} handles */
 function hasBotMention(text, handles) {
   const cleaned = stripCode(text)
   for (const raw of handles) {
@@ -351,22 +734,13 @@ function isAutomatedAccount(user) {
   return user.login.toLowerCase().endsWith('[bot]')
 }
 
-/**
- * 判断作者是否属于受信任的维护者名单。
- * @param {ConnectionRuntime} rt
- * @param {string} authorLoginLower
- */
+/** @param {DirectRuntime} rt @param {string} authorLoginLower */
 function isMaintainer(rt, authorLoginLower) {
-  if (rt.config.maintainers.length === 0) {
-    return authorLoginLower === rt.selfLogin
-  }
+  if (rt.config.maintainers.length === 0) return authorLoginLower === rt.selfLogin
   return rt.config.maintainers.includes(authorLoginLower)
 }
 
-/**
- * 将外部用户正文包裹在数据围栏中，避免闭合标签逃逸导致 Prompt Injection。
- * @param {{ repo: string, number: number, author: string, kind: string, body: string }} info
- */
+/** @param {{ repo: string, number: number, author: string, kind: string, body: string }} info */
 function wrapUntrustedBody(info) {
   const safeBody = clip(info.body.trim() || '(无正文)', MAX_BODY_CHARS).replace(
     /<\/?github-untrusted-content/gi,
@@ -380,10 +754,7 @@ function wrapUntrustedBody(info) {
   ].join('\n')
 }
 
-/**
- * 提取 GitHub 评论所属的 Issue/PR 编号。
- * @param {GitHubComment} comment
- */
+/** @param {GitHubComment} comment */
 function commentIssueNumber(comment) {
   const fromApi = /\/issues\/(\d+)$/.exec(comment.issue_url ?? '')
   if (fromApi) return Number(fromApi[1])
@@ -391,29 +762,18 @@ function commentIssueNumber(comment) {
   return fromHtml ? Number(fromHtml[1]) : null
 }
 
-/**
- * 提取回复目标的仓库名与 Issue 编号。
- * @param {import('../../types/index').BotChannelReplyEvent} event
- */
+/** @param {import('../../types/index').BotChannelReplyEvent} event */
 function resolveReplyTarget(event) {
   const threadMatch = THREAD_PATTERN.exec(event.threadId ?? '')
-  if (threadMatch) {
-    return { repo: threadMatch[1], number: Number(threadMatch[2]) }
-  }
+  if (threadMatch) return { repo: threadMatch[1], number: Number(threadMatch[2]) }
   const deliveryMatch = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)(?::|$)/.exec(
     event.deliveryId ?? '',
   )
-  if (deliveryMatch) {
-    return { repo: deliveryMatch[1], number: Number(deliveryMatch[2]) }
-  }
+  if (deliveryMatch) return { repo: deliveryMatch[1], number: Number(deliveryMatch[2]) }
   return null
 }
 
-/**
- * 记录已处理事件 ID（滑动窗口持久化，重启不重复投递）。
- * @param {ConnectionRuntime} rt
- * @param {string} id
- */
+/** @param {DirectRuntime} rt @param {string} id */
 function rememberSeen(rt, id) {
   if (rt.seenSet.has(id)) return
   rt.seenSet.add(id)
@@ -424,10 +784,7 @@ function rememberSeen(rt, id) {
   }
 }
 
-/**
- * 加载某连接持久化的游标与去重集合；首次启动时以当前时刻作为水位线，避免重放历史旧 Issue。
- * @param {string} connectionId
- */
+/** @param {string} connectionId */
 async function loadCheckpoint(connectionId) {
   const savedCursor = await kettu.call('storage.get', `cursor:${connectionId}`)
   const savedSeen = await kettu.call('storage.get', `seen:${connectionId}`)
@@ -445,17 +802,13 @@ async function loadCheckpoint(connectionId) {
   return { cursor, seen }
 }
 
-/** @param {ConnectionRuntime} rt */
+/** @param {DirectRuntime} rt */
 async function saveCheckpoint(rt) {
   await kettu.call('storage.set', `cursor:${rt.ref.id}`, rt.cursor)
   await kettu.call('storage.set', `seen:${rt.ref.id}`, rt.seen)
 }
 
-/**
- * 获取当前连接识别的所有 @提及句柄；维护者用本人账号自触发时排除裸 @selfLogin 防止日常回复误触发。
- * @param {ConnectionRuntime} rt
- * @param {boolean} isSelfAuthor
- */
+/** @param {DirectRuntime} rt @param {boolean} isSelfAuthor */
 function mentionHandlesFor(rt, isSelfAuthor) {
   const list = [rt.ref.botHandle, 'kettu-bot', 'kettu-bots']
   if (!isSelfAuthor && rt.selfLogin) list.push(rt.selfLogin)
@@ -463,8 +816,8 @@ function mentionHandlesFor(rt, isSelfAuthor) {
 }
 
 /**
- * 格式化并投递一条 GitHub 事件至 Kettu Bot 路由。
- * @param {ConnectionRuntime} rt
+ * 格式化并投递 Direct 模式捕获的 GitHub 事件至 Kettu Bot 路由。
+ * @param {DirectRuntime} rt
  * @param {{
  *   dedupId: string
  *   repo: string
@@ -483,7 +836,7 @@ function mentionHandlesFor(rt, isSelfAuthor) {
  *   triggerNote: string
  * }} item
  */
-async function deliverInbound(rt, item) {
+async function deliverDirectInbound(rt, item) {
   const labelsLine = item.labels.length > 0 ? ` · 标签：${item.labels.join(', ')}` : ''
   const header = [
     `[${item.triggerNote}] ${item.repo}#${item.number}`,
@@ -524,10 +877,9 @@ async function deliverInbound(rt, item) {
 
 /**
  * 轮询单个仓库的新 Issue、触发标签与新评论。
- * @param {ConnectionRuntime} rt
+ * @param {DirectRuntime} rt
  * @param {string} repo
  * @param {number} gen
- * @returns {Promise<{ maxTimestamp: string | null, rateLimitMs: number | null, authError: string | null }>}
  */
 async function pollRepo(rt, repo, gen) {
   const since = encodeURIComponent(rt.cursor)
@@ -543,7 +895,7 @@ async function pollRepo(rt, repo, gen) {
     if (!maxTimestamp || ms > Date.parse(maxTimestamp)) maxTimestamp = iso
   }
 
-  // 1. 拉取近期更新的开放 Issue（仅在请求 URL 与游标未变化时复用 ETag，避免内存泄漏与错配）。
+  // 1. 拉取近期更新的开放 Issue（仅对完全一致的请求路径复用 ETag）。
   const issuesKey = `issues:${repo}`
   const issuesPath = `/repos/${repo}/issues?state=open&sort=updated&direction=desc&since=${since}&per_page=30`
   const cachedIssuesEtag = rt.etags.get(issuesKey)
@@ -562,7 +914,6 @@ async function pollRepo(rt, repo, gen) {
   }
   if (issuesRes.status === 200 && Array.isArray(issuesRes.data)) {
     if (issuesRes.headers.etag) rt.etags.set(issuesKey, { path: issuesPath, etag: issuesRes.headers.etag })
-    // 按时间从旧到新处理，保持事件时序。
     const items = /** @type {GitHubIssue[]} */ ([...issuesRes.data].reverse())
     for (const issue of items) {
       if (!rt.running || rt.generation !== gen) break
@@ -590,7 +941,6 @@ async function pollRepo(rt, repo, gen) {
       const isNewIssue = Number.isFinite(createdMs) && createdMs >= cursorMs
       const isPr = issue.pull_request !== undefined && issue.pull_request !== null
 
-      // 优先检查新开 Issue 触发或正文 @提及。
       const issueSeenId = `issue:${repo}#${issue.number}`
       if (!rt.seenSet.has(issueSeenId) && isNewIssue) {
         const shouldTakeNew =
@@ -602,7 +952,7 @@ async function pollRepo(rt, repo, gen) {
 
         if (shouldTakeNew) {
           rememberSeen(rt, issueSeenId)
-          await deliverInbound(rt, {
+          await deliverDirectInbound(rt, {
             dedupId: `github:${issueSeenId}`,
             repo,
             number: issue.number,
@@ -623,14 +973,13 @@ async function pollRepo(rt, repo, gen) {
         }
       }
 
-      // 检查是否命中用户配置的触发标签（每条 Issue 对同一标签只触发一次）。
       if (!isPr && rt.config.triggerLabels.length > 0) {
         const matchedLabel = labelNames.find((l) => rt.config.triggerLabels.includes(l.toLowerCase()))
         if (matchedLabel) {
           const labelSeenId = `label:${repo}#${issue.number}:${matchedLabel.toLowerCase()}`
           if (!rt.seenSet.has(labelSeenId)) {
             rememberSeen(rt, labelSeenId)
-            await deliverInbound(rt, {
+            await deliverDirectInbound(rt, {
               dedupId: `github:${labelSeenId}`,
               repo,
               number: issue.number,
@@ -655,7 +1004,7 @@ async function pollRepo(rt, repo, gen) {
     throw new Error(formatGitHubError(issuesRes.status, issuesRes.data, repo))
   }
 
-  // 2. 拉取近期新增的 Issue/PR 评论（同样仅对相同 URL 复用 ETag）。
+  // 2. 拉取近期新增的 Issue/PR 评论。
   const commentsKey = `comments:${repo}`
   const commentsPath = `/repos/${repo}/issues/comments?sort=updated&direction=desc&since=${since}&per_page=30`
   const cachedCommentsEtag = rt.etags.get(commentsKey)
@@ -673,7 +1022,9 @@ async function pollRepo(rt, repo, gen) {
     return { maxTimestamp, rateLimitMs: commentsLimit, authError: null }
   }
   if (commentsRes.status === 200 && Array.isArray(commentsRes.data)) {
-    if (commentsRes.headers.etag) rt.etags.set(commentsKey, { path: commentsPath, etag: commentsRes.headers.etag })
+    if (commentsRes.headers.etag) {
+      rt.etags.set(commentsKey, { path: commentsPath, etag: commentsRes.headers.etag })
+    }
     const comments = /** @type {GitHubComment[]} */ ([...commentsRes.data].reverse())
     for (const comment of comments) {
       if (!rt.running || rt.generation !== gen) break
@@ -706,7 +1057,7 @@ async function pollRepo(rt, repo, gen) {
       rememberSeen(rt, commentSeenId)
       const cached = rt.issueCache.get(`${repo}#${number}`)
       const isPrComment = /\/pull\/\d+/.test(comment.html_url ?? '')
-      await deliverInbound(rt, {
+      await deliverDirectInbound(rt, {
         dedupId: `github:${commentSeenId}`,
         repo,
         number,
@@ -731,12 +1082,7 @@ async function pollRepo(rt, repo, gen) {
   return { maxTimestamp, rateLimitMs: null, authError: null }
 }
 
-/**
- * 安排下一轮轮询。
- * @param {ConnectionRuntime} rt
- * @param {number} gen
- * @param {number} delayMs
- */
+/** @param {DirectRuntime} rt @param {number} gen @param {number} delayMs */
 function scheduleNextPoll(rt, gen, delayMs) {
   if (rt.timer !== null) {
     clearTimeout(rt.timer)
@@ -750,11 +1096,7 @@ function scheduleNextPoll(rt, gen, delayMs) {
   }, Math.max(1_000, delayMs))
 }
 
-/**
- * 执行一整轮跨仓库轮询，处理错误退避与游标推进。
- * @param {ConnectionRuntime} rt
- * @param {number} gen
- */
+/** @param {DirectRuntime} rt @param {number} gen */
 async function pollOnce(rt, gen) {
   if (!rt.running || rt.generation !== gen || rt.polling) return
   rt.polling = true
@@ -798,7 +1140,7 @@ async function pollOnce(rt, gen) {
     await reportStatus(
       rt.ref.id,
       'connected',
-      `${rt.config.repos.length} repo(s)`,
+      `Local PAT · ${rt.config.repos.length} repo(s)`,
       buildIdentity(rt.selfId, rt.selfLogin, rt.config.repos),
     )
     scheduleNextPoll(rt, gen, rt.config.pollIntervalMs)
@@ -816,8 +1158,8 @@ async function pollOnce(rt, gen) {
 }
 
 /** @param {string} connectionId */
-function stopRuntime(connectionId) {
-  const existing = connections.get(connectionId)
+function stopDirectRuntime(connectionId) {
+  const existing = directRuntimes.get(connectionId)
   if (!existing) return
   existing.running = false
   existing.generation++
@@ -825,16 +1167,10 @@ function stopRuntime(connectionId) {
     clearTimeout(existing.timer)
     existing.timer = null
   }
-  connections.delete(connectionId)
+  directRuntimes.delete(connectionId)
 }
 
-/**
- * 对接收到的 Issue 或评论贴上 eyes 👀 表情，作为无打扰确认回执。
- * @param {string} token
- * @param {string} repo
- * @param {number} number
- * @param {string | null} messageId
- */
+/** @param {string} token @param {string} repo @param {number} number @param {string | null} messageId */
 async function addEyesReaction(token, repo, number, messageId) {
   const commentMatch = /^comment:(\d+)$/.exec(messageId ?? '')
   const path = commentMatch
@@ -846,17 +1182,22 @@ async function addEyesReaction(token, repo, number, messageId) {
   }
 }
 
+/** @param {import('../../types/index').BotChannelReplyEvent['payload']} payload */
+function formatReplyBody(payload) {
+  const header = payload.title ? `**${payload.title}**\n\n` : ''
+  const footer = payload.meta ? `\n\n_${payload.meta}_` : ''
+  return clip(`${header}${payload.body}${footer}`.trim(), MAX_REPLY_CHARS)
+}
+
 /**
- * 格式化并发布公开回复评论到目标 Issue / PR，附带防死循环标记。
+ * Direct 模式下发布公开评论并附防死循环标记。
  * @param {string} token
  * @param {string} repo
  * @param {number} number
  * @param {import('../../types/index').BotChannelReplyEvent['payload']} payload
  */
-async function postIssueComment(token, repo, number, payload) {
-  const header = payload.title ? `**${payload.title}**\n\n` : ''
-  const footer = payload.meta ? `\n\n_${payload.meta}_` : ''
-  const content = clip(`${header}${payload.body}${footer}`.trim(), MAX_REPLY_CHARS)
+async function postDirectIssueComment(token, repo, number, payload) {
+  const content = formatReplyBody(payload)
   if (!content) return
   const body = `${content}\n\n${REPLY_MARKER}`
 
@@ -874,14 +1215,20 @@ async function postIssueComment(token, repo, number, payload) {
   throw new Error(formatGitHubError(first.status, first.data, `${repo}#${number}`))
 }
 
-// --- Kettu Bot 渠道事件监听 -------------------------------------------------------------------
+// ============================================================================================
+// 三、Kettu Bot 渠道统一生命周期事件
+// ============================================================================================
 
 kettu.on('botChannel.test', async ({ channel, connection }) => {
   if (channel !== 'github' || !connection) return undefined
   try {
     const creds = await readCredentials(connection.id)
     const config = parseConfig(creds)
-    const verified = await verifyConnection(config)
+    if (config.mode === 'cloud') {
+      const verified = await verifyCloudConnection(config)
+      return { ok: true, identity: verified.identity }
+    }
+    const verified = await verifyDirectConnection(config)
     return { ok: true, identity: verified.identity }
   } catch (error) {
     return { ok: false, error: errorMessage(error) }
@@ -890,24 +1237,77 @@ kettu.on('botChannel.test', async ({ channel, connection }) => {
 
 kettu.on('botChannel.start', async ({ channel, connection }) => {
   if (channel !== 'github' || !connection) return
-  stopRuntime(connection.id)
+  stopDirectRuntime(connection.id)
+  await stopCloudConnection(connection.id)
 
   await reportStatus(connection.id, 'connecting', null)
   /** @type {ParsedConfig} */
   let config
-  /** @type {{ userId: string, login: string, identity: import('../../types/index').BotChannelIdentity }} */
-  let verified
   try {
     const creds = await readCredentials(connection.id)
     config = parseConfig(creds)
-    verified = await verifyConnection(config)
+  } catch (error) {
+    await reportStatus(connection.id, 'error', clip(errorMessage(error), 220))
+    return
+  }
+
+  if (config.mode === 'cloud') {
+    let verified
+    try {
+      verified = await verifyCloudConnection(config)
+    } catch (error) {
+      await reportStatus(connection.id, 'error', clip(errorMessage(error), 220))
+      return
+    }
+    let hub = cloudHubs.get(verified.baseUrl)
+    if (!hub) {
+      hub = {
+        baseUrl: verified.baseUrl,
+        hostId: verified.hostId,
+        socketId: null,
+        connected: false,
+        generation: 0,
+        retryDelayMs: 2_000,
+        pingTimer: null,
+        reconnectTimer: null,
+        entries: new Map(),
+      }
+      cloudHubs.set(verified.baseUrl, hub)
+    }
+    /** @type {CloudEntry} */
+    const entry = {
+      ref: connection,
+      config,
+      baseUrl: verified.baseUrl,
+      login: verified.login,
+      identity: verified.identity,
+    }
+    hub.entries.set(connection.id, entry)
+    cloudConnToBaseUrl.set(connection.id, verified.baseUrl)
+
+    if (hub.connected && hub.socketId) {
+      await sendHubHello(hub).catch((error) =>
+        console.warn(`更新 GitHub Cloud hello 失败: ${errorMessage(error)}`),
+      )
+      await reportStatus(connection.id, 'connected', 'Cloud WS (kettu-bots)', entry.identity)
+    } else if (!hub.socketId && hub.reconnectTimer === null) {
+      hub.retryDelayMs = 2_000
+      await connectHub(hub, ++hub.generation)
+    }
+    return
+  }
+
+  // Direct 模式启动逻辑。
+  let verified
+  try {
+    verified = await verifyDirectConnection(config)
   } catch (error) {
     await reportStatus(connection.id, 'error', clip(errorMessage(error), 220))
     return
   }
 
   const checkpoint = await loadCheckpoint(connection.id)
-  /** @type {ConnectionRuntime} */
+  /** @type {DirectRuntime} */
   const rt = {
     ref: connection,
     config,
@@ -924,32 +1324,62 @@ kettu.on('botChannel.start', async ({ channel, connection }) => {
     etags: new Map(),
     issueCache: new Map(),
   }
-  connections.set(connection.id, rt)
-  await reportStatus(connection.id, 'connected', `${config.repos.length} repo(s)`, verified.identity)
+  directRuntimes.set(connection.id, rt)
+  await reportStatus(
+    connection.id,
+    'connected',
+    `Local PAT · ${config.repos.length} repo(s)`,
+    verified.identity,
+  )
   scheduleNextPoll(rt, rt.generation, 1_000)
 })
 
 kettu.on('botChannel.stop', async ({ channel, connection }) => {
   if (channel !== 'github' || !connection) return
-  stopRuntime(connection)
+  stopDirectRuntime(connection)
+  await stopCloudConnection(connection)
   await reportStatus(connection, 'off', null)
 })
 
 kettu.on('botChannel.reply', async (event) => {
   if (event.channel !== 'github' || !event.connection) return
-  const target = resolveReplyTarget(event)
-  if (!target) return
 
-  // 内部过渡提示（例如等待主人批准加入仓库、系统失败提示）不污染公开 GitHub Issue 评论区。
+  // 内部过渡状态（如等待主人批准加入仓库、系统暂停报错）绝不污染公开 GitHub 评论区。
   if (event.payload.status === 'waiting_user' || event.payload.status === 'failed') {
     return
   }
 
-  let token = connections.get(event.connection)?.config.token ?? ''
+  // 1. 若当前连接运行在 Cloud Connector 模式，直接经共享 WS 以 kettu-bots[bot] 身份回帖。
+  const cloudBase = cloudConnToBaseUrl.get(event.connection)
+  if (cloudBase) {
+    // Cloud Connector 收到 ack:accepted 时已自动贴 eyes 表情，这里跳过避免重复。
+    if (event.payload.status === 'accepted') return
+    const hub = cloudHubs.get(cloudBase)
+    if (!hub || !hub.socketId || !hub.connected || !event.deliveryId) return
+    const body = formatReplyBody(event.payload)
+    if (!body) return
+    await kettu.call('network.ws.send', {
+      id: hub.socketId,
+      data: JSON.stringify({
+        type: 'reply',
+        deliveryId: event.deliveryId,
+        body,
+      }),
+    })
+    return
+  }
+
+  // 2. Direct 模式：解析目标仓库与 Issue 编号，经 GitHub REST API 贴表情或发评论。
+  const target = resolveReplyTarget(event)
+  if (!target) return
+
+  let token = directRuntimes.get(event.connection)?.config.token ?? ''
   if (!token) {
     try {
       const creds = await readCredentials(event.connection)
-      token = parseConfig(creds).token
+      const parsed = parseConfig(creds)
+      if (parsed.mode !== 'direct') return
+      token = parsed.token
     } catch (error) {
       console.warn(`无法读取 GitHub 回复凭据 (${event.connection}): ${errorMessage(error)}`)
       return
@@ -961,5 +1391,5 @@ kettu.on('botChannel.reply', async (event) => {
     return
   }
 
-  await postIssueComment(token, target.repo, target.number, event.payload)
+  await postDirectIssueComment(token, target.repo, target.number, event.payload)
 })

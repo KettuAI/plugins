@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.2.0",
-  "description": "Bidirectional local GitHub Bot channel for Kettu Bots via conditional REST polling. No public domain, webhook, or cloud relay required.",
+  "version": "1.2.1",
+  "description": "Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push) and direct local PAT conditional polling.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
-  "keywords": ["github", "bot", "issues", "pull-requests", "triage", "channel"],
+  "keywords": ["github", "bot", "issues", "pull-requests", "triage", "channel", "kettu-bots"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
@@ -15,14 +15,17 @@
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot 渠道" },
       "description": {
-        "en": "Poll GitHub Issues and PR comments directly from this computer with ETag conditional requests, triage new issues, respond to mentions, and post replies back.",
-        "zh-CN": "本机直连 GitHub API 条件轮询仓库 Issue 与 PR 评论，自动分诊新 Issue、响应 @提及并按策略精准回帖。"
+        "en": "Connect Kettu Bots to GitHub Issues and PRs via Kettu Cloud Connector (@kettu-bots real-time push) or direct local PAT polling with ETag caching.",
+        "zh-CN": "将 Kettu Bots 接入 GitHub Issue 与 PR：支持 Kettu Cloud Connector（@kettu-bots 实时推送）与本机 PAT 直连条件轮询双模式。"
       },
       "script": "./sh.kettu/main.js",
       "api": 1,
       "permissions": [
         "bots.bridge",
-        "network:api.github.com"
+        "kettu.connector",
+        "network:api.github.com",
+        "network:connectors.kettu.sh",
+        "network.custom"
       ],
       "botChannels": [
         {
@@ -30,10 +33,10 @@
           "shortLabel": "GH",
           "title": { "en": "GitHub", "zh-CN": "GitHub" },
           "description": {
-            "en": "Direct local polling against api.github.com with ETag caching — no public webhook or cloud relay needed.",
-            "zh-CN": "本机直连 api.github.com 条件轮询，无需公网 Webhook 或云端中转。"
+            "en": "Dual-mode GitHub channel: real-time @kettu-bots push via Cloud Connector or zero-cloud local PAT polling.",
+            "zh-CN": "双模式 GitHub 渠道：支持 Cloud Connector 实时 @kettu-bots 推送，或零云端本机 PAT 直连轮询。"
           },
-          "howToAsk": "@{{handle}} <task>",
+          "howToAsk": "@kettu-bots {{handle}} <task>",
           "capabilities": {
             "direct": false,
             "group": true,
@@ -44,38 +47,66 @@
           "connection": {
             "noun": { "en": "GitHub bot", "zh-CN": "GitHub 机器人" },
             "help": {
-              "en": "Create a Fine-grained PAT on GitHub with Issues and Pull requests read/write access on target repos. Stored in this computer's key store.",
-              "zh-CN": "在 GitHub 生成 Fine-grained PAT（仅授予目标仓库 Issues 与 Pull requests 读写权限）并填入，凭据仅存于本机钥匙串。"
+              "en": "Use Cloud Connector (@kettu-bots) for real-time push with your signed-in Kettu account, or switch to Local PAT mode to poll api.github.com directly.",
+              "zh-CN": "可选 Cloud Connector（登录 Kettu 账号即可实时接收 @kettu-bots 推送），或切换本机 PAT 模式直连 api.github.com 条件轮询。"
             },
             "fields": [
               {
-                "key": "token",
-                "type": "secret",
-                "required": true,
-                "title": { "en": "GitHub token", "zh-CN": "GitHub Token" },
+                "key": "mode",
+                "type": "select",
+                "default": "cloud",
+                "title": { "en": "Connection mode", "zh-CN": "连接模式" },
                 "description": {
-                  "en": "Fine-grained or classic Personal Access Token. Sent only to api.github.com and kept in this computer's key store.",
-                  "zh-CN": "Fine-grained 或经典 Personal Access Token，仅发往 api.github.com，保存在本机钥匙串中。"
-                }
+                  "en": "Cloud Connector receives real-time @kettu-bots mentions and replies as kettu-bots[bot]. Local PAT polls api.github.com directly without cloud relay.",
+                  "zh-CN": "Cloud Connector 实时接收 @kettu-bots 提及并以 kettu-bots[bot] 身份回帖；本机 PAT 直连轮询无需云端中转并支持新 Issue 自动分诊。"
+                },
+                "options": [
+                  {
+                    "value": "cloud",
+                    "title": { "en": "Kettu Cloud Connector (@kettu-bots)", "zh-CN": "Kettu Cloud Connector（@kettu-bots 实时推送）" }
+                  },
+                  {
+                    "value": "direct",
+                    "title": { "en": "Direct local PAT polling", "zh-CN": "本机 PAT 直连轮询（零云端）" }
+                  }
+                ]
               },
               {
                 "key": "repos",
                 "type": "string",
                 "required": true,
-                "title": { "en": "Repositories", "zh-CN": "监听仓库" },
+                "title": { "en": "Repositories", "zh-CN": "负责仓库" },
                 "description": {
                   "en": "Comma-separated owner/repo list (up to 10), e.g. KettuAI/Kettu, KettuAI/plugins.",
                   "zh-CN": "逗号分隔的 owner/repo 仓库列表（最多 10 个），例如 KettuAI/Kettu, KettuAI/plugins。"
                 }
               },
               {
+                "key": "token",
+                "type": "secret",
+                "title": { "en": "GitHub token (Local PAT mode)", "zh-CN": "GitHub Token（本机模式必填）" },
+                "description": {
+                  "en": "Required only for Local PAT mode. Fine-grained PAT with Issues and Pull requests read/write access; kept in this computer's key store.",
+                  "zh-CN": "仅本机 PAT 模式需要：填入授予目标仓库 Issues 与 Pull requests 读写权限的 Fine-grained PAT，仅存于本机钥匙串。"
+                }
+              },
+              {
+                "key": "connectorUrl",
+                "type": "url",
+                "title": { "en": "Connector URL (Cloud mode, optional)", "zh-CN": "Connector 地址（云端模式可选）" },
+                "description": {
+                  "en": "Leave empty for https://connectors.kettu.sh, or enter your self-hosted connector URL.",
+                  "zh-CN": "留空默认连接 https://connectors.kettu.sh，也可填写自托管连接器地址。"
+                }
+              },
+              {
                 "key": "triggerMode",
                 "type": "select",
                 "default": "mentions_and_issues",
-                "title": { "en": "Trigger mode", "zh-CN": "触发模式" },
+                "title": { "en": "Trigger mode (Local PAT mode)", "zh-CN": "触发模式（本机模式）" },
                 "description": {
-                  "en": "Choose which GitHub events wake this Bot. New external issues are wrapped as untrusted data for triage.",
-                  "zh-CN": "选择哪些 GitHub 动态唤醒此 Bot。外部用户新开 Issue 会自动标注为不可信数据供分诊。"
+                  "en": "Choose which GitHub events wake this Bot in Local PAT mode. External issues are wrapped as untrusted data.",
+                  "zh-CN": "本机 PAT 模式下选择唤醒此 Bot 的事件；外部用户新开 Issue 会自动包裹为不可信数据供分诊。"
                 },
                 "options": [
                   {
@@ -95,29 +126,29 @@
               {
                 "key": "triggerLabels",
                 "type": "string",
-                "title": { "en": "Trigger labels (optional)", "zh-CN": "触发标签（可选）" },
+                "title": { "en": "Trigger labels (Local PAT mode)", "zh-CN": "触发标签（本机模式可选）" },
                 "description": {
-                  "en": "Comma-separated labels that also trigger this Bot on open issues, e.g. triage, bot.",
-                  "zh-CN": "逗号分隔的标签名（如 triage, bot）；开放中的 Issue 带有这些标签时也会触发一次分诊。"
+                  "en": "Comma-separated labels that trigger triage on open issues in Local PAT mode, e.g. triage, bot.",
+                  "zh-CN": "本机 PAT 模式下逗号分隔的触发标签（如 triage, bot）；开放 Issue 命中时自动触发一次分诊。"
                 }
               },
               {
                 "key": "maintainers",
                 "type": "string",
-                "title": { "en": "Maintainer logins (optional)", "zh-CN": "维护者白名单（可选）" },
+                "title": { "en": "Maintainer logins (Local PAT mode)", "zh-CN": "维护者白名单（本机模式可选）" },
                 "description": {
-                  "en": "Comma-separated GitHub usernames trusted for @mention commands. Defaults to the token owner when left empty.",
-                  "zh-CN": "允许通过 @提及 直接下达指令的 GitHub 用户名（逗号分隔）；留空默认仅信任当前 Token 所属账号。"
+                  "en": "Comma-separated GitHub usernames trusted for @mention commands in Local PAT mode. Defaults to the token owner.",
+                  "zh-CN": "本机 PAT 模式下允许通过 @提及 直接下达指令的 GitHub 用户名（逗号分隔）；留空默认仅信任 Token 所属账号。"
                 }
               },
               {
                 "key": "pollInterval",
                 "type": "select",
                 "default": "60",
-                "title": { "en": "Poll interval", "zh-CN": "轮询间隔" },
+                "title": { "en": "Poll interval (Local PAT mode)", "zh-CN": "轮询间隔（本机模式）" },
                 "description": {
-                  "en": "How often to check for new activity. Conditional ETag 304 replies do not consume GitHub API rate limit.",
-                  "zh-CN": "检查仓库新动态的频率；使用 ETag 条件请求，无更新返回 304 不消耗 GitHub API 配额。"
+                  "en": "Polling cadence in Local PAT mode. Conditional ETag 304 replies do not consume GitHub API rate limit.",
+                  "zh-CN": "本机 PAT 模式检查新动态的频率；使用 ETag 条件请求，304 无更新不消耗 GitHub API 配额。"
                 },
                 "options": [
                   { "value": "30", "title": { "en": "Every 30 seconds", "zh-CN": "每 30 秒" } },
