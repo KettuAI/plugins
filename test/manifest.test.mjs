@@ -153,7 +153,7 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
   test(`${name}: each Bot connects its own bot or app with the old settings' keys`, () => {
     const manifest = read(name)
     const entry = manifest.extensions['sh.kettu']
-    assert.equal(manifest.version, '2.0.0')
+    assert.equal(manifest.version, '1.1.0')
     assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
     const [channel] = entry.botChannels
     const { connection } = channel

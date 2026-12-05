@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "custom-bridge",
-  "version": "2.0.0",
+  "version": "1.1.0",
   "description": "Connect Kettu Bots to any self-hosted HTTP or WebSocket gateway such as internal chat tools, DingTalk, WeCom, Discord, Matrix, or custom scripts.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/custom-bridge",
