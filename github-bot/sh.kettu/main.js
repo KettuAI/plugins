@@ -307,7 +307,7 @@ kettu.on('botChannel.test', async ({ channel }) => {
 
 kettu.on('botChannel.reply', async (event) => {
   if (event.channel !== 'github') return
-  if (event.replyMode === 'kettu_only') return
+  // Kettu decides whether a reply is posted, so every reply it sends goes out.
   if (!event.deliveryId || !socketId || !connected) return
   const header = event.payload.title ? `**${event.payload.title}**\n\n` : ''
   const footer = event.payload.meta ? `\n\n_${event.payload.meta}_` : ''
