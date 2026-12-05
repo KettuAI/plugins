@@ -1020,7 +1020,13 @@ test('github-bot (Cloud 模式): 校验 Kettu 登录态与 GitHub 绑定，支�
   const unlinkedRes = await unlinked.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
   assert.equal(unlinkedRes.ok, false)
   assert.match(unlinkedRes.error, /Link your GitHub account/)
-  assert.match(unlinkedRes.error, /https:\/\/github\.com\/login\/oauth\/authorize/)
+  assert.ok(unlinkedRes.error.length < 300, '错误提示长度不超过 Kettu 300 字符上限')
+
+  // 插件首页 status 视图在未关联账号时返回完整无截断的 Markdown OAuth 授权链接。
+  const unlinkedView = await unlinked.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
+  assert.match(unlinkedView.body, /https:\/\/github\.com\/login\/oauth\/authorize\?client_id=test&state=abc/)
+  const refreshed = await unlinked.hook('view.action', { view: 'status', action: 'refresh', params: {}, locale: 'zh-CN' })
+  assert.match(refreshed.notice, /已刷新/)
 
   const directMissingToken = loadPlugin('github-bot', {
     credentials: { c1: { mode: 'direct', repos: 'KettuAI/Kettu' } },

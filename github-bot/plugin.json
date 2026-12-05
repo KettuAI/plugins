@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push) and direct local PAT conditional polling.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
@@ -160,6 +160,19 @@
             ],
             "ownerIdentity": "connection"
           }
+        }
+      ],
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": { "en": "Cloud Connector status", "zh-CN": "Cloud Connector 状态与绑定" },
+          "description": {
+            "en": "Check Kettu Cloud Connector status, link your GitHub account via OAuth, and manage kettu-bots app installations.",
+            "zh-CN": "查看 Kettu Cloud Connector 连接状态、一键跳转 GitHub OAuth 账号关联与 kettu-bots App 安装入口。"
+          },
+          "icon": "globe",
+          "page": true
         }
       ]
     }
