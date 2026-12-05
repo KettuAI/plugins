@@ -51,27 +51,36 @@
               {
                 "key": "domain",
                 "type": "select",
-                "title": "Service region",
-                "description": "Choose Feishu (China) or Lark (International).",
+                "title": { "en": "Service region", "zh-CN": "服务区域" },
+                "description": {
+                  "en": "Choose Feishu (China) or Lark (International).",
+                  "zh-CN": "选飞书（国内版）或 Lark（国际版）。"
+                },
                 "default": "feishu",
                 "options": [
-                  { "value": "feishu", "title": "Feishu (CN)" },
-                  { "value": "lark", "title": "Lark (Global)" }
+                  { "value": "feishu", "title": { "en": "Feishu (CN)", "zh-CN": "飞书（国内）" } },
+                  { "value": "lark", "title": { "en": "Lark (Global)", "zh-CN": "Lark（国际）" } }
                 ]
               },
               {
                 "key": "appId",
                 "type": "string",
                 "required": true,
-                "title": "App ID",
-                "description": "Self-built application ID from the developer console (starts with cli_)."
+                "title": { "en": "App ID", "zh-CN": "App ID" },
+                "description": {
+                  "en": "Self-built application ID from the developer console (starts with cli_).",
+                  "zh-CN": "开发者后台里自建应用的 App ID（以 cli_ 开头）。"
+                }
               },
               {
                 "key": "appSecret",
                 "type": "secret",
                 "required": true,
-                "title": "App Secret",
-                "description": "Application secret from the developer console. Kept in this computer's key store."
+                "title": { "en": "App Secret", "zh-CN": "App Secret" },
+                "description": {
+                  "en": "Application secret from the developer console. Kept in this computer's key store.",
+                  "zh-CN": "开发者后台里的应用密钥，存在这台电脑的钥匙串里。"
+                }
               }
             ],
             "ownerIdentity": "connection"
