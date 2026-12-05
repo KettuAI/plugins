@@ -204,17 +204,19 @@ const CONNECTIONS = {
     required: ['botToken'],
   },
   'github-bot': {
-    version: '1.2.0',
+    version: '1.2.1',
     ownerIdentity: 'connection',
     fields: {
-      token: 'secret',
+      mode: 'select',
       repos: 'string',
+      token: 'secret',
+      connectorUrl: 'url',
       triggerMode: 'select',
       triggerLabels: 'string',
       maintainers: 'string',
       pollInterval: 'select',
     },
-    required: ['token', 'repos'],
+    required: ['repos'],
   },
   'custom-bridge': {
     ownerIdentity: 'connection',

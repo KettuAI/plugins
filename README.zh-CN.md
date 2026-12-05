@@ -53,7 +53,7 @@
 | [Telegram Bot](telegram-bot/README.md)    | Bots          | 通过长轮询接入 Kettu Bots 双向 Telegram 渠道，无需公网 Webhook 或云端转发        |
 | [Feishu / Lark Bot](feishu-bot/README.md) | Bots          | 通过飞书 / Lark 官方 WebSocket 长连接与交互卡片 2.0 接入 Kettu Bots 双向渠道     |
 | [Discord Bot](discord-bot/README.md)      | Bots          | 通过本机直连 Discord 官方 Gateway 长连接接入 Kettu Bots 双向渠道，无需公网回调或云端中转 |
-| [GitHub Bot](github-bot/README.md)        | Bots          | 本机直连 GitHub API 条件轮询，自动分诊新 Issue、响应 `@提及` 并按策略回帖，无需公网或云端中转 |
+| [GitHub Bot](github-bot/README.md)        | Bots          | 双模式 GitHub Bot 渠道：支持 Kettu Cloud Connector（`@kettu-bots` 实时推送）与本机 PAT 直连条件轮询 |
 | [Custom Bridge](custom-bridge/README.md)  | Bots          | 使用 `network.custom` 权限连接任意自托管 HTTP/WebSocket 网关的 Bot 渠道参考实现  |
 
 <a id="开发新插件"></a>

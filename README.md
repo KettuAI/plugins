@@ -53,7 +53,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | [Telegram Bot](telegram-bot/README.md)   | Bots          | Bidirectional Telegram Bot channel for Kettu Bots over direct long polling — no public webhook or cloud relay needed.                                |
 | [Feishu / Lark Bot](feishu-bot/README.md) | Bots          | Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.                |
 | [Discord Bot](discord-bot/README.md)     | Bots          | Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket — no public endpoint or cloud relay needed.                     |
-| [GitHub Bot](github-bot/README.md)       | Bots          | Bidirectional local GitHub Bot channel via conditional REST polling — triage new issues, answer `@mentions`, and post replies with no cloud relay.  |
+| [GitHub Bot](github-bot/README.md)       | Bots          | Dual-mode GitHub Bot channel: real-time `@kettu-bots` push via Kettu Cloud Connector or direct local PAT conditional polling.                        |
 | [Custom Bridge](custom-bridge/README.md) | Bots          | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                              |
 
 <a id="writing-a-plugin"></a>

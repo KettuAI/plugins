@@ -991,6 +991,173 @@ test('github-bot: 触发 429 限流时自动按 Retry-After 退避并恢复连�
   assert.equal(plugin.pendingTimers(), 0)
 })
 
+test('github-bot (Cloud 模式): 校验 Kettu 登录态与 GitHub 绑定，支持自定义 connectorUrl', async () => {
+  const signedOut = loadPlugin('github-bot', {
+    credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
+    connectorSession: () => ({
+      signedIn: false,
+      connectorUrl: 'https://connectors.kettu.sh',
+      hostId: 'host-1',
+      accessToken: null,
+    }),
+  })
+  const outRes = await signedOut.hook('botChannel.test', { channel: 'github', connection: ref('c1'), draft: true })
+  assert.equal(outRes.ok, false)
+  assert.match(outRes.error, /Sign in/)
+
+  const unlinked = loadPlugin('github-bot', {
+    credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
+    fetch: () => ({ body: { account: null, installations: [] } }),
+  })
+  const unlinkedRes = await unlinked.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
+  assert.equal(unlinkedRes.ok, false)
+  assert.match(unlinkedRes.error, /Link your GitHub account/)
+
+  const directMissingToken = loadPlugin('github-bot', {
+    credentials: { c1: { mode: 'direct', repos: 'KettuAI/Kettu' } },
+  })
+  const directErr = await directMissingToken.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
+  assert.equal(directErr.ok, false)
+  assert.match(directErr.error, /requires a GitHub token/)
+
+  const custom = loadPlugin('github-bot', {
+    credentials: {
+      c1: { mode: 'cloud', repos: 'KettuAI/Kettu, KettuAI/plugins', connectorUrl: 'https://conn.example.test/' },
+    },
+    fetch: (req) => {
+      if (req.url === 'https://conn.example.test/v1/github/state') {
+        return { body: { account: { login: 'Amigoer' }, installations: [{ id: 189510707 }] } }
+      }
+      return { status: 404, body: {} }
+    },
+  })
+  const ok = await custom.hook('botChannel.test', { channel: 'github', connection: ref('c1'), draft: true })
+  assert.deepEqual(ok, {
+    ok: true,
+    identity: {
+      id: 'cloud:amigoer:kettuai/kettu,kettuai/plugins',
+      label: '@Amigoer · kettu-bots (KettuAI/Kettu +1)',
+    },
+  })
+})
+
+test('github-bot (Cloud 模式): 多 Bot 共享单条出站 WS，按 botId 分发、ack、经 WS 回帖并优雅重连/停机', async () => {
+  const plugin = loadPlugin('github-bot', {
+    credentials: {
+      c1: { mode: 'cloud', repos: 'KettuAI/Kettu' },
+      c2: { mode: 'cloud', repos: 'KettuAI/plugins' },
+    },
+    fetch: (req) => {
+      if (req.url === 'https://connectors.kettu.sh/v1/github/state') {
+        return { body: { account: { login: 'Amigoer' }, installations: [{ id: 189510707 }] } }
+      }
+      return { status: 404, body: {} }
+    },
+  })
+
+  await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c1', 'bot-issue') })
+  assert.equal(plugin.wsSockets.size, 1)
+  const [wsId] = [...plugin.wsSockets.keys()]
+  await plugin.emit('network.ws.open', { id: wsId })
+
+  // 启动第二个 Cloud Bot 连接，应复用同一条出站 WS 并刷新 hello 列表。
+  await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c2', 'bot-plugins') })
+  assert.equal(plugin.wsSockets.size, 1, '多个 Cloud 连接应复用单条共享 WebSocket')
+
+  const helloFrames = plugin.wsSent.map((f) => JSON.parse(f.data)).filter((f) => f.type === 'hello')
+  assert.equal(helloFrames.length, 2)
+  assert.deepEqual(
+    helloFrames[1].bots.map((b) => b.botId).sort(),
+    ['bot-issue', 'bot-plugins'],
+  )
+
+  // 收到云端 delivery 推送，按 botId 精确投递至 c2 并回 ack。
+  await plugin.emit('network.ws.message', {
+    id: wsId,
+    encoding: 'text',
+    data: JSON.stringify({
+      type: 'delivery',
+      deliveryId: 'del-cloud-9',
+      channel: 'github',
+      botId: 'bot-plugins',
+      handle: 'hc2',
+      repo: 'KettuAI/plugins',
+      eventKind: 'issue_comment',
+      number: 14,
+      commentId: 777,
+      authorId: '101',
+      authorLogin: 'Amigoer',
+      text: '帮我核对 PR 14 的测试',
+      url: 'https://github.com/KettuAI/plugins/pull/14#issuecomment-777',
+    }),
+  })
+  assert.equal(plugin.inbounds.length, 1)
+  assert.equal(plugin.inbounds[0].connection, 'c2')
+  assert.equal(plugin.inbounds[0].threadId, 'KettuAI/plugins#14')
+  const ack = JSON.parse(plugin.wsSent.at(-1).data)
+  assert.deepEqual(ack, { type: 'ack', deliveryId: 'del-cloud-9', status: 'accepted' })
+
+  // Cloud 模式 accepted / waiting_user 不重复发 reply；done 通过 WS 发回 kettu-bots[bot]。
+  const beforeReply = plugin.wsSent.length
+  await plugin.emit(
+    'botChannel.reply',
+    replyEvent({
+      channel: 'github',
+      connection: 'c2',
+      chatId: 'KettuAI/plugins',
+      threadId: 'KettuAI/plugins#14',
+      deliveryId: 'del-cloud-9',
+      payload: { body: 'Received', status: 'accepted' },
+    }),
+  )
+  await plugin.emit(
+    'botChannel.reply',
+    replyEvent({
+      channel: 'github',
+      connection: 'c2',
+      chatId: 'KettuAI/plugins',
+      threadId: 'KettuAI/plugins#14',
+      deliveryId: 'del-cloud-9',
+      payload: { body: 'Waiting for admission', status: 'waiting_user' },
+    }),
+  )
+  assert.equal(plugin.wsSent.length, beforeReply)
+
+  await plugin.emit(
+    'botChannel.reply',
+    replyEvent({
+      channel: 'github',
+      connection: 'c2',
+      chatId: 'KettuAI/plugins',
+      threadId: 'KettuAI/plugins#14',
+      deliveryId: 'del-cloud-9',
+      payload: { body: '全部 140 项测试已通过。', status: 'done' },
+    }),
+  )
+  const sentReply = JSON.parse(plugin.wsSent.at(-1).data)
+  assert.deepEqual(sentReply, {
+    type: 'reply',
+    deliveryId: 'del-cloud-9',
+    body: '全部 140 项测试已通过。',
+  })
+
+  // 停掉 c1 后 WS 保持在线且重发 hello 仅保留 c2；断线后自动重连；全部停掉后零残留定时器。
+  await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
+  assert.equal(plugin.wsSockets.size, 1)
+  const afterStopHello = JSON.parse(plugin.wsSent.at(-1).data)
+  assert.equal(afterStopHello.type, 'hello')
+  assert.deepEqual(afterStopHello.bots.map((b) => b.botId), ['bot-plugins'])
+
+  await plugin.emit('network.ws.close', { id: wsId, reason: 'network drop' })
+  await plugin.advance(2_500)
+  const reopenedId = [...plugin.wsSockets.keys()].find((id) => id !== wsId)
+  assert.ok(reopenedId, '断线后应自动重连并建立新共享 WS')
+
+  await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c2' })
+  assert.equal(plugin.wsSockets.has(reopenedId), false)
+  assert.equal(plugin.pendingTimers(), 0)
+})
+
 // --- Custom Bridge --------------------------------------------------------------------------
 
 test('custom-bridge: each connection uses its own endpoint, token and mode', async () => {
