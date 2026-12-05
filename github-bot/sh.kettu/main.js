@@ -12,7 +12,7 @@
 const GITHUB_API = 'https://api.github.com'
 const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.2.1'
+const USER_AGENT = 'kettu-github-bot/1.2.2'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
@@ -146,6 +146,19 @@ function clip(text, max) {
 /** @param {string} url */
 function trimSlash(url) {
   return url.replace(/\/+$/, '')
+}
+
+/**
+ * 将本机 hostId 规范化为 connectors.kettu.sh 允许的 `[a-zA-Z0-9._-]{1,128}`。
+ * @param {string} raw
+ */
+function normalizeHostId(raw) {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 128)
+  return cleaned || 'kettu-host'
 }
 
 /** @param {string} raw */
@@ -293,6 +306,29 @@ async function resolveCloudSession(config) {
 }
 
 /**
+ * 向 connectors.kettu.sh 申请 GitHub OAuth 授权地址，便于未绑定用户一步完成账号关联。
+ * @param {string} baseUrl
+ * @param {string} accessToken
+ * @returns {Promise<string | null>}
+ */
+async function fetchCloudOAuthUrl(baseUrl, accessToken) {
+  try {
+    const res = await kettu.call('network.fetch', `${baseUrl}/v1/github/oauth/start`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${accessToken}` },
+      timeoutMs: 12_000,
+    })
+    if (res.status < 200 || res.status >= 300) return null
+    const parsed = JSON.parse(res.body)
+    return typeof parsed?.authorizeUrl === 'string' && parsed.authorizeUrl.startsWith('https://')
+      ? parsed.authorizeUrl
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * 校验 Kettu 账号登录态、Cloud Connector 连通性与 GitHub 账号绑定状态。
  * @param {ParsedConfig} config
  */
@@ -309,23 +345,47 @@ async function verifyCloudConnection(config) {
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`Cloud Connector returned HTTP ${res.status}.`)
   }
-  /** @type {{ account?: { login?: string } | null; installations?: unknown[] }} */
+  /** @type {{ accounts?: Array<{ githubLogin?: string; login?: string }>; account?: { login?: string; githubLogin?: string } | null; installations?: unknown[] }} */
   let data = {}
   try {
     data = JSON.parse(res.body)
   } catch {
     throw new Error('Cloud Connector returned invalid JSON.')
   }
-  const login = typeof data.account?.login === 'string' ? data.account.login.trim() : ''
+  const accounts = Array.isArray(data.accounts) ? data.accounts : []
+  const firstAccount = accounts.find(
+    (item) =>
+      item &&
+      typeof item === 'object' &&
+      ((typeof item.githubLogin === 'string' && item.githubLogin.trim().length > 0) ||
+        (typeof item.login === 'string' && item.login.trim().length > 0)),
+  )
+  const login =
+    (firstAccount && typeof firstAccount.githubLogin === 'string'
+      ? firstAccount.githubLogin.trim()
+      : firstAccount && typeof firstAccount.login === 'string'
+        ? firstAccount.login.trim()
+        : '') ||
+    (typeof data.account?.githubLogin === 'string' ? data.account.githubLogin.trim() : '') ||
+    (typeof data.account?.login === 'string' ? data.account.login.trim() : '')
+
   if (!login) {
-    throw new Error('Link your GitHub account and install the kettu-bots app on Kettu Connectors first.')
+    const authUrl = await fetchCloudOAuthUrl(session.baseUrl, session.accessToken)
+    if (authUrl) {
+      throw new Error(
+        `Link your GitHub account on Kettu Connectors first by opening: ${authUrl}`,
+      )
+    }
+    throw new Error(
+      'Link your GitHub account and install the kettu-bots app on Kettu Connectors first.',
+    )
   }
   const installs = Array.isArray(data.installations) ? data.installations.length : 0
   return {
     login,
     installs,
     baseUrl: session.baseUrl,
-    hostId: session.hostId,
+    hostId: normalizeHostId(session.hostId),
     identity: buildIdentity(`cloud:${login.toLowerCase()}`, login, config.repos, 'kettu-bots'),
   }
 }
@@ -420,12 +480,13 @@ async function connectHub(hub, gen) {
     await reportHubStatus(hub, 'error', 'Sign in to Kettu account to connect GitHub Cloud Connector')
     return
   }
-  hub.hostId = session.hostId
+  const hostId = normalizeHostId(session.hostId)
+  hub.hostId = hostId
   await reportHubStatus(hub, 'connecting', null)
 
   try {
     const wsBase = hub.baseUrl.replace(/^http/i, 'ws')
-    const url = `${wsBase}/v1/host?hostId=${encodeURIComponent(session.hostId)}`
+    const url = `${wsBase}/v1/host?hostId=${encodeURIComponent(hostId)}`
     const opened = await kettu.call('network.ws.open', {
       url,
       headers: { authorization: `Bearer ${session.accessToken}` },
@@ -508,11 +569,19 @@ kettu.on('network.ws.open', async ({ id }) => {
 kettu.on('network.ws.message', async ({ id, data }) => {
   const hub = findHubBySocket(id)
   if (!hub || hub.entries.size === 0) return
-  /** @type {{ type?: string } & Partial<ConnectorDelivery>} */
+  /** @type {{ type?: string; ok?: boolean; error?: string } & Omit<Partial<ConnectorDelivery>, 'type'>} */
   let parsed
   try {
     parsed = JSON.parse(data)
   } catch {
+    return
+  }
+  if (parsed.type === 'reply_result') {
+    if (!parsed.ok) {
+      console.warn(
+        `GitHub Cloud Connector 回帖失败 (${parsed.deliveryId ?? 'unknown'}): ${parsed.error ?? 'unknown'}`,
+      )
+    }
     return
   }
   if (parsed.type !== 'delivery' || !parsed.deliveryId || !parsed.repo) return
@@ -535,12 +604,13 @@ kettu.on('network.ws.message', async ({ id, data }) => {
     return
   }
 
+  const instruction = clip(String(delivery.text ?? '').trim(), MAX_BODY_CHARS)
   const text = [
     `[GitHub @kettu-bots] ${delivery.repo}#${delivery.number} (${delivery.eventKind})`,
     `作者：@${delivery.authorLogin}`,
     `链接：${delivery.url}`,
     '',
-    clip(String(delivery.text ?? '').trim(), MAX_BODY_CHARS),
+    instruction || '请读取该 Issue/PR 的完整内容并按角色职责处理。',
   ].join('\n')
 
   try {
@@ -563,6 +633,13 @@ kettu.on('network.ws.message', async ({ id, data }) => {
       externalUrl: delivery.url,
       scope: delivery.repo,
     })
+    // 首次接入新仓库时 Kettu 会暂存消息等待主人点“允许”后自动重放，此时须先 ack:accepted，
+    // 否则放行后的首条回帖会被 connectors.kettu.sh 拒收（delivery_not_accepted）。
+    const pendingOwnerApproval =
+      !result.accepted &&
+      typeof result.reason === 'string' &&
+      /waiting for the owner/i.test(result.reason)
+    const ackAccepted = Boolean(result.accepted || pendingOwnerApproval)
     if (hub.socketId === id && hub.connected) {
       await kettu
         .call('network.ws.send', {
@@ -570,8 +647,8 @@ kettu.on('network.ws.message', async ({ id, data }) => {
           data: JSON.stringify({
             type: 'ack',
             deliveryId: delivery.deliveryId,
-            status: result.accepted ? 'accepted' : 'rejected',
-            ...(result.reason ? { reason: result.reason } : {}),
+            status: ackAccepted ? 'accepted' : 'rejected',
+            ...(!ackAccepted && result.reason ? { reason: result.reason } : {}),
           }),
         })
         .catch(() => {})

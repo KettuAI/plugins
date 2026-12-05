@@ -1007,11 +1007,20 @@ test('github-bot (Cloud 模式): 校验 Kettu 登录态与 GitHub 绑定，支�
 
   const unlinked = loadPlugin('github-bot', {
     credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
-    fetch: () => ({ body: { account: null, installations: [] } }),
+    fetch: (req) => {
+      if (req.url.endsWith('/v1/github/state')) {
+        return { body: { accounts: [], installations: [] } }
+      }
+      if (req.url.endsWith('/v1/github/oauth/start') && req.method === 'POST') {
+        return { body: { authorizeUrl: 'https://github.com/login/oauth/authorize?client_id=test&state=abc' } }
+      }
+      return { status: 404, body: {} }
+    },
   })
   const unlinkedRes = await unlinked.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
   assert.equal(unlinkedRes.ok, false)
   assert.match(unlinkedRes.error, /Link your GitHub account/)
+  assert.match(unlinkedRes.error, /https:\/\/github\.com\/login\/oauth\/authorize/)
 
   const directMissingToken = loadPlugin('github-bot', {
     credentials: { c1: { mode: 'direct', repos: 'KettuAI/Kettu' } },
@@ -1026,7 +1035,13 @@ test('github-bot (Cloud 模式): 校验 Kettu 登录态与 GitHub 绑定，支�
     },
     fetch: (req) => {
       if (req.url === 'https://conn.example.test/v1/github/state') {
-        return { body: { account: { login: 'Amigoer' }, installations: [{ id: 189510707 }] } }
+        return {
+          body: {
+            mention: '@kettu-bots',
+            accounts: [{ githubUserId: '266790742', githubLogin: 'Amigoer', defaultBotId: null }],
+            installations: [{ installationId: 189510707 }],
+          },
+        }
       }
       return { status: 404, body: {} }
     },
@@ -1049,7 +1064,12 @@ test('github-bot (Cloud 模式): 多 Bot 共享单条出站 WS，按 botId 分�
     },
     fetch: (req) => {
       if (req.url === 'https://connectors.kettu.sh/v1/github/state') {
-        return { body: { account: { login: 'Amigoer' }, installations: [{ id: 189510707 }] } }
+        return {
+          body: {
+            accounts: [{ githubUserId: '266790742', githubLogin: 'Amigoer', defaultBotId: null }],
+            installations: [{ installationId: 189510707 }],
+          },
+        }
       }
       return { status: 404, body: {} }
     },
@@ -1156,6 +1176,49 @@ test('github-bot (Cloud 模式): 多 Bot 共享单条出站 WS，按 botId 分�
   await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c2' })
   assert.equal(plugin.wsSockets.has(reopenedId), false)
   assert.equal(plugin.pendingTimers(), 0)
+})
+
+test('github-bot (Cloud 模式): 新仓库等待主人审批时回 ack:accepted，确保放行后首条回帖不丢', async () => {
+  const plugin = loadPlugin('github-bot', {
+    credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
+    inbound: () => ({
+      accepted: false,
+      action: 'ignored',
+      reason: 'Waiting for the owner to let this group in',
+    }),
+    fetch: (req) => {
+      if (req.url === 'https://connectors.kettu.sh/v1/github/state') {
+        return { body: { accounts: [{ githubLogin: 'Amigoer' }], installations: [] } }
+      }
+      return { status: 404, body: {} }
+    },
+  })
+  await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c1', 'bot-issue') })
+  const [wsId] = [...plugin.wsSockets.keys()]
+  await plugin.emit('network.ws.open', { id: wsId })
+  await plugin.emit('network.ws.message', {
+    id: wsId,
+    encoding: 'text',
+    data: JSON.stringify({
+      type: 'delivery',
+      deliveryId: 'del-first-group',
+      channel: 'github',
+      botId: 'bot-issue',
+      handle: 'issue-bot',
+      repo: 'KettuAI/Kettu',
+      eventKind: 'issue_comment',
+      number: 99,
+      commentId: 123,
+      authorId: '266790742',
+      authorLogin: 'Amigoer',
+      text: '',
+      url: 'https://github.com/KettuAI/Kettu/issues/99#issuecomment-123',
+    }),
+  })
+  const ack = JSON.parse(plugin.wsSent.at(-1).data)
+  assert.deepEqual(ack, { type: 'ack', deliveryId: 'del-first-group', status: 'accepted' })
+  assert.match(plugin.inbounds[0].text, /请读取该 Issue\/PR 的完整内容/)
+  await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
 })
 
 // --- Custom Bridge --------------------------------------------------------------------------
