@@ -7,31 +7,11 @@ const POLL_FETCH_TIMEOUT_MS = 25_000
 const TELEGRAM_MAX_CHARS = 3900
 const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
-// network.fetch reads at most 256 KB of UTF-8 text, so only text files can be carried in.
-const MAX_TEXT_FILE_BYTES = 256 * 1024
-// Keeps one bots.inbound call well under the plugin message limit.
-const MAX_FILES_BASE64_CHARS = 700_000
+// The largest file Kettu holds for a plugin that downloads it.
+const MAX_FILE_BYTES = 10 * 1024 * 1024
+const DOWNLOAD_TIMEOUT_MS = 60_000
 const ACK_REACTION = '👌'
 const CONTROL_COMMANDS = new Set(['pair', 'status', 'stop', 'new'])
-const TEXT_MIME = new Set([
-  'application/json',
-  'application/x-ndjson',
-  'application/xml',
-  'application/yaml',
-  'application/x-yaml',
-  'application/toml',
-  'application/javascript',
-  'application/x-sh',
-  'application/sql',
-  'application/csv',
-])
-const TEXT_EXTENSIONS = new Set(
-  (
-    'txt md markdown json jsonl ndjson csv tsv log yaml yml toml xml html css js mjs ts tsx jsx ' +
-    'py rb go rs java kt swift c h cc cpp hpp cs php sh zsh sql ini conf cfg diff patch'
-  ).split(' '),
-)
-const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
 /**
  * @typedef {{
@@ -48,6 +28,7 @@ const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  * }} TelegramChat
  * @typedef {{ type: string; offset: number; length: number; user?: TelegramUser }} TelegramEntity
  * @typedef {{ file_id: string; file_name?: string; mime_type?: string; file_size?: number }} TelegramDocument
+ * @typedef {{ file_id: string; width: number; height: number; file_size?: number }} TelegramPhotoSize
  * @typedef {{
  *   message_id: number
  *   message_thread_id?: number
@@ -60,6 +41,7 @@ const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  *   entities?: TelegramEntity[]
  *   caption_entities?: TelegramEntity[]
  *   document?: TelegramDocument
+ *   photo?: TelegramPhotoSize[]
  *   quote?: { text?: string }
  *   forum_topic_created?: unknown
  *   reply_to_message?: TelegramMessage
@@ -115,40 +97,6 @@ function splitChunks(text, maxChars) {
 /** @param {string} text */
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** @param {string} text */
-function utf8Encode(text) {
-  /** @type {number[]} */
-  const out = []
-  for (const ch of text) {
-    const code = /** @type {number} */ (ch.codePointAt(0))
-    if (code < 0x80) out.push(code)
-    else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 63))
-    else if (code < 0x10000) {
-      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63))
-    } else {
-      out.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 63),
-        0x80 | ((code >> 6) & 63),
-        0x80 | (code & 63),
-      )
-    }
-  }
-  return out
-}
-
-/** @param {number[]} bytes */
-function base64Encode(bytes) {
-  let out = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63]
-    out += i + 1 < bytes.length ? B64_CHARS[(n >> 6) & 63] : '='
-    out += i + 2 < bytes.length ? B64_CHARS[n & 63] : '='
-  }
-  return out
 }
 
 /** @param {unknown} value */
@@ -308,40 +256,51 @@ function quotedOf(conn, msg) {
   return authorLabel && text ? { authorLabel, text } : null
 }
 
-/** @param {TelegramDocument} doc */
-function isTextFile(doc) {
-  const mime = (doc.mime_type ?? '').toLowerCase()
-  if (mime.startsWith('text/') || TEXT_MIME.has(mime)) return true
-  const dot = (doc.file_name ?? '').lastIndexOf('.')
-  return dot >= 0 && TEXT_EXTENSIONS.has((doc.file_name ?? '').slice(dot + 1).toLowerCase())
-}
+/** @param {number | undefined} size */
+const fits = (size) => typeof size !== 'number' || size <= MAX_FILE_BYTES
 
 /**
- * A sent document as a file for Kettu. Only UTF-8 text survives network.fetch, so photos and
- * other binary files are left out.
+ * What a message brings to hand to Kettu: its photo at the largest size that fits and its
+ * document, any kind, each up to 10 MB; Kettu holds the bytes and the plugin passes on their
+ * handles.
  * @param {string} token @param {TelegramMessage} msg
- * @returns {Promise<{ name: string; base64: string }[]>}
+ * @returns {Promise<{ name: string; handle: string }[]>}
  */
 async function filesOf(token, msg) {
-  const doc = msg.document
-  if (!doc || !isTextFile(doc)) return []
-  if (typeof doc.file_size === 'number' && doc.file_size > MAX_TEXT_FILE_BYTES) return []
-  try {
-    const file = /** @type {{ file_path?: string } | undefined} */ (
-      await tgRequest(token, 'getFile', { file_id: doc.file_id }, 10_000)
-    )
-    if (!file?.file_path) return []
-    const res = await kettu.call('network.fetch', `${TELEGRAM_API}/file/bot${token}/${file.file_path}`, {
-      timeoutMs: 20_000,
+  /** @type {{ fileId: string; name: string; size?: number }[]} */
+  const wanted = []
+  const photo = (msg.photo ?? []).reduce(
+    /** @param {TelegramPhotoSize | null} best @param {TelegramPhotoSize} size */
+    (best, size) =>
+      fits(size.file_size) && (!best || size.width * size.height > best.width * best.height) ? size : best,
+    null,
+  )
+  if (photo) wanted.push({ fileId: photo.file_id, name: `photo-${msg.message_id}.jpg`, size: photo.file_size })
+  if (msg.document) {
+    wanted.push({
+      fileId: msg.document.file_id,
+      name: msg.document.file_name || `file-${msg.message_id}`,
+      size: msg.document.file_size,
     })
-    if (res.status !== 200 || !res.body || res.body.includes('�')) return []
-    const base64 = base64Encode(utf8Encode(res.body))
-    if (base64.length > MAX_FILES_BASE64_CHARS) return []
-    return [{ name: doc.file_name || 'file.txt', base64 }]
-  } catch (error) {
-    console.warn(`Could not read a Telegram file: ${errorMessage(error).split(token).join('<token>')}`)
-    return []
   }
+  /** @type {{ name: string; handle: string }[]} */
+  const files = []
+  for (const item of wanted) {
+    if (!fits(item.size)) continue
+    try {
+      const file = /** @type {{ file_path?: string } | undefined} */ (
+        await tgRequest(token, 'getFile', { file_id: item.fileId }, 10_000)
+      )
+      if (!file?.file_path) continue
+      const res = await kettu.call('network.download', `${TELEGRAM_API}/file/bot${token}/${file.file_path}`, {
+        timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      })
+      if (res.file) files.push({ name: item.name, handle: res.file.handle })
+    } catch (error) {
+      console.warn(`Could not read a Telegram file: ${errorMessage(error).split(token).join('<token>')}`)
+    }
+  }
+  return files
 }
 
 /** @param {Connection} conn @param {TelegramMessage} msg */
