@@ -179,7 +179,7 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('custom-bridge'), [])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy']) {
+  for (const name of ['feishu', 'ntfy', 'github-bot']) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)
@@ -204,7 +204,7 @@ const CONNECTIONS = {
     required: ['botToken'],
   },
   'github-bot': {
-    version: '1.2.2',
+    version: '1.2.3',
     ownerIdentity: 'connection',
     fields: {
       mode: 'select',

@@ -12,7 +12,7 @@
 const GITHUB_API = 'https://api.github.com'
 const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.2.2'
+const USER_AGENT = 'kettu-github-bot/1.2.3'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
@@ -370,14 +370,8 @@ async function verifyCloudConnection(config) {
     (typeof data.account?.login === 'string' ? data.account.login.trim() : '')
 
   if (!login) {
-    const authUrl = await fetchCloudOAuthUrl(session.baseUrl, session.accessToken)
-    if (authUrl) {
-      throw new Error(
-        `Link your GitHub account on Kettu Connectors first by opening: ${authUrl}`,
-      )
-    }
     throw new Error(
-      'Link your GitHub account and install the kettu-bots app on Kettu Connectors first.',
+      'Link your GitHub account first: open Marketplace > GitHub Bot to click the GitHub OAuth link, then test again.',
     )
   }
   const installs = Array.isArray(data.installations) ? data.installations.length : 0
@@ -1469,4 +1463,208 @@ kettu.on('botChannel.reply', async (event) => {
   }
 
   await postDirectIssueComment(token, target.repo, target.number, event.payload)
+})
+
+// ============================================================================================
+// 四、插件首页状态与一键 OAuth 关联视图
+// ============================================================================================
+
+/**
+ * 渲染内嵌在插件首页的 Cloud Connector 状态详情页：
+ * 未绑定 GitHub 账号时自动申请完整无截断的 OAuth 授权链接，用户点一下即可完成绑定。
+ * @param {'en' | 'zh-CN'} locale
+ */
+async function buildStatusView(locale) {
+  const isZh = locale === 'zh-CN'
+  const session = await kettu.call('connector.session')
+  const baseUrl = trimSlash(session.connectorUrl || DEFAULT_CONNECTOR_URL)
+  const hostId = normalizeHostId(session.hostId)
+  const activeCloud = [...cloudHubs.values()].reduce((sum, hub) => sum + hub.entries.size, 0)
+  const activeDirect = directRuntimes.size
+  /** @type {import('../../types/index').ViewAction[]} */
+  const actions = [
+    {
+      id: 'refresh',
+      label: isZh ? '刷新状态' : 'Refresh status',
+      icon: 'reload',
+      primary: true,
+    },
+  ]
+
+  if (!session.signedIn || !session.accessToken) {
+    return {
+      title: isZh ? 'Cloud Connector（未登录 Kettu 账号）' : 'Cloud Connector (Not signed in)',
+      subtitle: baseUrl,
+      icon: /** @type {'globe'} */ ('globe'),
+      fields: [
+        { label: isZh ? '中继服务' : 'Connector', value: baseUrl, mono: true },
+        { label: isZh ? '本机标识' : 'Host ID', value: hostId, mono: true },
+        {
+          label: isZh ? '本地活跃连接' : 'Active connections',
+          value: isZh
+            ? `Cloud ${activeCloud} · Direct ${activeDirect}`
+            : `Cloud ${activeCloud} · Direct ${activeDirect}`,
+        },
+      ],
+      body: isZh
+        ? '请先在 **Settings › Account** 登录你的 Kettu 账号，再回来关联 GitHub 账号以启用 `@kettu-bots` 云端实时推送（或直接在 Bot 渠道中选择「本机 PAT 直连轮询」）。'
+        : 'Sign in to your Kettu account in **Settings › Account** to link GitHub for real-time `@kettu-bots` push (or pick Direct local PAT polling on a Bot channel).',
+      actions,
+    }
+  }
+
+  let stateRes
+  try {
+    stateRes = await kettu.call('network.fetch', `${baseUrl}/v1/github/state`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${session.accessToken}` },
+      timeoutMs: 12_000,
+    })
+  } catch (error) {
+    return {
+      title: isZh ? 'Cloud Connector 连接异常' : 'Cloud Connector unreachable',
+      subtitle: baseUrl,
+      icon: /** @type {'alert'} */ ('alert'),
+      body: clip(errorMessage(error), 500),
+      actions,
+    }
+  }
+
+  if (stateRes.status < 200 || stateRes.status >= 300) {
+    return {
+      title: isZh ? `Cloud Connector 返回 HTTP ${stateRes.status}` : `Cloud Connector HTTP ${stateRes.status}`,
+      subtitle: baseUrl,
+      icon: /** @type {'alert'} */ ('alert'),
+      body: isZh
+        ? '请确认 Kettu 账号登录态有效后点击「刷新状态」。'
+        : 'Verify your Kettu sign-in state and click Refresh status.',
+      actions,
+    }
+  }
+
+  /** @type {{ mention?: string; installUrl?: string; accounts?: Array<{ githubLogin?: string; login?: string }>; account?: { login?: string; githubLogin?: string } | null; onlineHostIds?: string[] }} */
+  let data = {}
+  try {
+    data = JSON.parse(stateRes.body)
+  } catch {
+    data = {}
+  }
+
+  const mention = typeof data.mention === 'string' && data.mention ? data.mention : '@kettu-bots'
+  const installUrl =
+    typeof data.installUrl === 'string' && data.installUrl.startsWith('https://')
+      ? data.installUrl
+      : 'https://github.com/apps/kettu-bots/installations/new'
+  const accounts = Array.isArray(data.accounts) ? data.accounts : []
+  const logins = accounts
+    .map((item) =>
+      typeof item?.githubLogin === 'string'
+        ? item.githubLogin.trim()
+        : typeof item?.login === 'string'
+          ? item.login.trim()
+          : '',
+    )
+    .filter(Boolean)
+  if (logins.length === 0) {
+    const legacy =
+      (typeof data.account?.githubLogin === 'string' && data.account.githubLogin.trim()) ||
+      (typeof data.account?.login === 'string' && data.account.login.trim()) ||
+      ''
+    if (legacy) logins.push(legacy)
+  }
+  const onlineHosts = Array.isArray(data.onlineHostIds) ? data.onlineHostIds : []
+  const isHostOnline = onlineHosts.includes(hostId)
+
+  const fields = [
+    { label: isZh ? '中继服务' : 'Connector', value: baseUrl, mono: true },
+    { label: isZh ? '触发提及' : 'Mention', value: mention, mono: true },
+    { label: isZh ? '本机标识' : 'Host ID', value: hostId, mono: true },
+    {
+      label: isZh ? 'GitHub 账号' : 'GitHub account',
+      value: logins.length > 0 ? logins.map((u) => `@${u}`).join(', ') : isZh ? '未关联' : 'Not linked',
+    },
+    {
+      label: isZh ? '云端通道' : 'Cloud relay',
+      value: isHostOnline
+        ? isZh
+          ? `在线（Cloud ${activeCloud} · Direct ${activeDirect}）`
+          : `Online (Cloud ${activeCloud} · Direct ${activeDirect})`
+        : isZh
+          ? `未连接（Cloud ${activeCloud} · Direct ${activeDirect}）`
+          : `Offline (Cloud ${activeCloud} · Direct ${activeDirect})`,
+    },
+  ]
+
+  if (logins.length === 0) {
+    const authUrl = await fetchCloudOAuthUrl(baseUrl, session.accessToken)
+    const body = isZh
+      ? [
+          '完成以下两步即可让本机 Bot 实时接收 GitHub 推送并以 `kettu-bots[bot]` 身份回帖：',
+          '',
+          authUrl
+            ? `1. **[点击前往 GitHub 授权关联账号](${authUrl})**（授权后点上方「刷新状态」）`
+            : '1. 暂时未能生成 GitHub OAuth 授权链接，请点击「刷新状态」重试。',
+          `2. **[安装或管理 kettu-bots GitHub App 仓库权限](${installUrl})**`,
+          '3. 在任意 Bot 的 **外部渠道** 中添加 **GitHub**（选择 Cloud Connector 模式并填写仓库 `owner/repo`）。',
+        ].join('\n')
+      : [
+          'Complete these steps to receive real-time GitHub push events and reply as `kettu-bots[bot]`:',
+          '',
+          authUrl
+            ? `1. **[Authorize and link your GitHub account](${authUrl})** (then click Refresh status above)`
+            : '1. Could not generate the GitHub OAuth URL right now; click Refresh status to retry.',
+          `2. **[Install or manage the kettu-bots GitHub App](${installUrl})**`,
+          '3. Add the **GitHub** channel on your Bot (Cloud Connector mode) with your `owner/repo` list.',
+        ].join('\n')
+
+    return {
+      title: isZh ? '尚未关联 GitHub 账号' : 'GitHub account not linked',
+      subtitle: isZh ? '点击下方链接完成一次 OAuth 授权即可启用' : 'Authorize once below to enable Cloud Connector',
+      icon: /** @type {'globe'} */ ('globe'),
+      fields,
+      body,
+      actions,
+    }
+  }
+
+  const body = isZh
+    ? [
+        `已关联 GitHub 账号 **${logins.map((u) => `@${u}`).join(', ')}**。`,
+        '',
+        `- 在任意 Bot 的外部渠道中添加 **GitHub**（Cloud Connector 模式）并填入仓库列表（如 \`KettuAI/Kettu\`），然后在 Issue 或评论中提及 \`${mention} <botHandle> ...\` 即可实时触发分诊与回帖。`,
+        `- [管理 kettu-bots 仓库安装权限](${installUrl})`,
+      ].join('\n')
+    : [
+        `Linked GitHub account: **${logins.map((u) => `@${u}`).join(', ')}**.`,
+        '',
+        `- Add the **GitHub** channel (Cloud Connector mode) to any Bot with your repositories, then mention \`${mention} <botHandle> ...\` on GitHub.`,
+        `- [Manage kettu-bots repository installations](${installUrl})`,
+      ].join('\n')
+
+  return {
+    title: isZh ? `已关联 @${logins[0]}` : `Linked as @${logins[0]}`,
+    subtitle: isHostOnline
+      ? isZh
+        ? '本机已接入 Cloud Connector 实时通道'
+        : 'This computer is connected to Cloud Connector'
+      : isZh
+        ? '请在 Bot 外部渠道添加并启用 GitHub 连接'
+        : 'Add and start a GitHub connection on a Bot to go online',
+    icon: /** @type {'check'} */ ('check'),
+    fields,
+    body,
+    actions,
+  }
+}
+
+kettu.on('view.data', async (request) => {
+  if (request.view !== 'status') return undefined
+  return buildStatusView(request.locale)
+})
+
+kettu.on('view.action', async ({ action, locale }) => {
+  if (action === 'refresh') {
+    return { notice: locale === 'zh-CN' ? '已刷新 Cloud Connector 状态' : 'Refreshed Cloud Connector status' }
+  }
+  return { error: `Unknown action "${action}"` }
 })
