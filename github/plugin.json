@@ -1,0 +1,210 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "github",
+  "version": "1.0.0",
+  "description": "Manage GitHub Issues and Pull Requests from Kettu. Mention issues in chat, preview GitHub links as cards, browse open issues beside your session, and give Bots and agents structured issue triage tools.",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/github",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["github", "issues", "pull-requests", "triage", "bot", "development"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "title": { "en": "GitHub Issues", "zh-CN": "GitHub Issues" },
+      "description": {
+        "en": "Mention GitHub Issues and PRs in chat, draw reference cards for links, browse open issues in a side panel, and give Bots and agents tools to search, read, triage, label, and comment on issues.",
+        "zh-CN": "在对话中 @ 引用 GitHub Issue 与 PR、渲染链接引用卡片、在侧边栏浏览开放 Issue，并为 Bot 与所有智能体提供检索、分诊、打标与评论工具。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network:api.github.com",
+        "network:github.com",
+        "tools",
+        "prompt.attach"
+      ],
+      "settings": [
+        {
+          "key": "token",
+          "type": "secret",
+          "required": true,
+          "title": "Personal access token",
+          "description": "Create a Fine-grained PAT on GitHub with Issues (Read and write) and Metadata (Read-only) on the repositories you manage. Sent only to api.github.com."
+        },
+        {
+          "key": "defaultRepo",
+          "type": "string",
+          "title": "Default repository (optional)",
+          "description": "Repository used when a tool or the panel does not name one, as owner/repo (for example KettuAI/Kettu)."
+        },
+        {
+          "key": "protectedLabels",
+          "type": "string",
+          "default": "ready",
+          "title": "Protected labels (optional)",
+          "description": "Comma-separated labels that tools refuse to add or remove automatically (for example ready). Maintainers still change them manually on GitHub."
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_issues",
+          "description": "Lists GitHub issues in a repository by state, labels, or assignee. Excludes pull requests unless include_prs is true.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "repo": { "type": "string", "description": "Repository as owner/repo. Uses the default repository setting when omitted." },
+              "state": { "type": "string", "enum": ["open", "closed", "all"], "description": "Issue state filter; open by default." },
+              "labels": { "type": "string", "description": "Comma-separated label names to filter by." },
+              "assignee": { "type": "string", "description": "Assignee login, 'none', or '*'." },
+              "include_prs": { "type": "boolean", "description": "Include pull requests in the list; false by default." },
+              "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of issues to return (20 by default)." }
+            }
+          }
+        },
+        {
+          "name": "search_issues",
+          "description": "Searches GitHub issues and pull requests by keywords or GitHub search qualifiers. Useful for duplicate detection and finding related context.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string", "description": "Search words or GitHub search qualifiers (e.g. 'is:open label:bug crash')." },
+              "repo": { "type": "string", "description": "Optional owner/repo to scope the search. Uses the default repository if query does not specify repo:." },
+              "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Maximum number of results (10 by default)." }
+            },
+            "required": ["query"]
+          }
+        },
+        {
+          "name": "read_issue",
+          "description": "Reads one GitHub issue or pull request: state, author, labels, assignees, milestone, body, and recent comments. Wraps external bodies as untrusted data.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": { "type": "string", "description": "Issue number (e.g. 123 or #123), owner/repo#123, or full github.com issue/PR URL." },
+              "repo": { "type": "string", "description": "Repository as owner/repo when issue is a bare number. Uses the default repository when omitted." }
+            },
+            "required": ["issue"]
+          }
+        },
+        {
+          "name": "create_issue",
+          "description": "Creates a new GitHub issue in a repository and returns its number and URL. Refuses protected labels configured in plugin settings.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "Issue title." },
+              "body": { "type": "string", "description": "Issue description in Markdown." },
+              "repo": { "type": "string", "description": "Repository as owner/repo. Uses the default repository when omitted." },
+              "labels": {
+                "type": "string",
+                "description": "Optional comma-separated label names to apply (e.g. 'bug, needs-design')."
+              },
+              "assignees": {
+                "type": "string",
+                "description": "Optional comma-separated GitHub usernames to assign."
+              }
+            },
+            "required": ["title"]
+          }
+        },
+        {
+          "name": "update_issue",
+          "description": "Updates a GitHub issue's title, body, state (open/closed with optional state_reason), assignees, or labels (add_labels / remove_labels). Refuses changes to protected labels.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": { "type": "string", "description": "Issue number, owner/repo#123, or full github.com issue URL." },
+              "repo": { "type": "string", "description": "Repository as owner/repo when issue is a bare number." },
+              "title": { "type": "string", "description": "New title." },
+              "body": { "type": "string", "description": "New body in Markdown." },
+              "state": { "type": "string", "enum": ["open", "closed"], "description": "Target state." },
+              "state_reason": { "type": "string", "enum": ["completed", "not_planned", "reopened"], "description": "Optional GitHub close/reopen reason." },
+              "add_labels": {
+                "type": "string",
+                "description": "Comma-separated label names to add to the issue."
+              },
+              "remove_labels": {
+                "type": "string",
+                "description": "Comma-separated label names to remove from the issue."
+              },
+              "assignees": {
+                "type": "string",
+                "description": "Comma-separated GitHub usernames replacing assignees (pass 'none' to clear all assignees)."
+              }
+            },
+            "required": ["issue"]
+          }
+        },
+        {
+          "name": "add_comment",
+          "description": "Posts a Markdown comment on a GitHub issue or pull request and returns the comment URL.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": { "type": "string", "description": "Issue/PR number, owner/repo#123, or full github.com URL." },
+              "repo": { "type": "string", "description": "Repository as owner/repo when issue is a bare number." },
+              "body": { "type": "string", "description": "Comment body in Markdown." }
+            },
+            "required": ["issue", "body"]
+          }
+        },
+        {
+          "name": "list_labels",
+          "description": "Lists available labels and their descriptions in a GitHub repository so triage picks real repository labels.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "repo": { "type": "string", "description": "Repository as owner/repo. Uses the default repository when omitted." }
+            }
+          }
+        }
+      ],
+      "mentions": [
+        {
+          "id": "issues",
+          "title": { "en": "GitHub issues", "zh-CN": "GitHub Issue" },
+          "icon": "tag"
+        }
+      ],
+      "links": [
+        {
+          "id": "issue",
+          "patterns": ["https://github.com/{owner}/{repo}/issues/{number}/**"],
+          "icon": "tag"
+        },
+        {
+          "id": "pull",
+          "patterns": ["https://github.com/{owner}/{repo}/pull/{number}/**"],
+          "icon": "pull-request"
+        }
+      ],
+      "views": [
+        {
+          "id": "issues",
+          "kind": "list",
+          "title": { "en": "GitHub issues", "zh-CN": "GitHub Issues" },
+          "description": {
+            "en": "Open GitHub issues in your default repository or assigned to you.",
+            "zh-CN": "默认仓库或分配给你的开放 GitHub Issues。"
+          },
+          "icon": "tag",
+          "pane": true
+        },
+        {
+          "id": "issue",
+          "kind": "detail",
+          "title": { "en": "GitHub issue", "zh-CN": "GitHub Issue" }
+        }
+      ],
+      "actions": [
+        {
+          "id": "show-issues",
+          "title": { "en": "Show GitHub issues", "zh-CN": "查看 GitHub Issues" },
+          "icon": "tag"
+        }
+      ]
+    }
+  }
+}

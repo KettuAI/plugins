@@ -8,6 +8,7 @@ const ROOT = path.resolve(import.meta.dirname, '..')
 const NAMES = [
   'ntfy',
   'feishu',
+  'github',
   'linear',
   'sentry',
   'telegram-bot',
@@ -34,6 +35,7 @@ const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 const EXPECTED_CATEGORIES = {
   ntfy: 'notifications',
   feishu: 'notifications',
+  github: 'development',
   linear: 'development',
   sentry: 'development',
   'telegram-bot': 'bots',
@@ -166,6 +168,7 @@ test('required settings and page views match each plugin', () => {
   const requiredOf = (name) =>
     (entryOf(name).settings ?? []).filter((s) => s.required === true).map((s) => s.key)
   assert.deepEqual(requiredOf('feishu'), ['webhook'])
+  assert.deepEqual(requiredOf('github'), ['token'])
   assert.deepEqual(requiredOf('linear'), ['apiKey'])
   assert.deepEqual(requiredOf('sentry'), ['token', 'organization'])
   assert.deepEqual(requiredOf('ntfy'), [])
@@ -176,11 +179,12 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('custom-bridge'), [])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy', 'github-bot']) {
+  for (const name of ['feishu', 'ntfy']) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)
   }
+  assert.equal(viewOf('github', 'issues')?.pane, true)
   assert.equal(viewOf('linear', 'assigned')?.pane, true)
   assert.equal(viewOf('sentry', 'issues')?.pane, true)
 })
@@ -198,6 +202,19 @@ const CONNECTIONS = {
     ownerIdentity: 'platform',
     fields: { botToken: 'secret' },
     required: ['botToken'],
+  },
+  'github-bot': {
+    version: '1.2.0',
+    ownerIdentity: 'connection',
+    fields: {
+      token: 'secret',
+      repos: 'string',
+      triggerMode: 'select',
+      triggerLabels: 'string',
+      maintainers: 'string',
+      pollInterval: 'select',
+    },
+    required: ['token', 'repos'],
   },
   'custom-bridge': {
     ownerIdentity: 'connection',
@@ -243,12 +260,3 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
     assert.ok(channel.capabilities.replyModes.every((mode) => mode === 'summary' || mode === 'full'))
   })
 }
-
-test('github-bot: stays the one shared app and needs Kettu with Bot v2', () => {
-  const entry = entryOf('github-bot')
-  const [channel] = entry.botChannels
-  assert.equal(channel.capabilities.sharedApp, true)
-  assert.equal(channel.connection, undefined)
-  assert.equal(entry.kettu, BOT_V2)
-  assert.equal(read('github-bot').version, '1.1.1')
-})
