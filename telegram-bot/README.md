@@ -8,7 +8,7 @@ Set it up
 3. Get a pairing code there and send /pair followed by the code to the bot in a private chat. Your Telegram account is the same for every bot, so your other Bots' bots know you without pairing again.
 4. Add the bot to a group if you like. The first time you mention it there, Kettu asks you whether the Bot may join that group.
 
-Text files you send to the bot, up to 256 KB, reach the Bot as files. Photos and other binary files do not come through yet.
+Photos (at their largest size) and documents of any kind you send to the bot, up to 10 MB each, reach the Bot as files; larger ones are left out.
 
 One Telegram bot can only be polled from one place. If the bot also sends its updates to a webhook or another program, Kettu says so on the Bot's Entries page.
 

@@ -36,8 +36,9 @@ function customOrigin(raw) {
  *
  * options.settings and options.secrets are the user's values by key, options.credentials holds
  * each Bot channel connection's credentials by connection id, options.fetch answers
- * `network.fetch` with `{ status, headers?, body }` (an object body is sent as JSON), and
- * options.answer answers `requests.answer`.
+ * `network.fetch` and `network.download` with `{ status, headers?, body }` (an object body is sent
+ * as JSON, a Buffer as its bytes; a download's request has `download: true`), and options.answer
+ * answers `requests.answer`.
  */
 export function loadPlugin(name, options = {}) {
   const dir = path.join(ROOT, name)
@@ -60,6 +61,10 @@ export function loadPlugin(name, options = {}) {
   const requests = []
   const answers = []
   const inbounds = []
+  // What `network.download` holds by handle, as the host does: once, for this plugin, up to 10 MB.
+  const downloads = new Map()
+  const used = new Map()
+  let nextDownload = 1
   const channelStatuses = []
   const wsSockets = new Map()
   const wsSent = []
@@ -154,6 +159,30 @@ export function loadPlugin(name, options = {}) {
       const text = typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body ?? {})
       return json({ status: reply.status ?? 200, headers: reply.headers ?? {}, body: text })
     },
+    'network.download': async (target, init = {}) => {
+      assertAllowedUrl(target, false)
+      if (init.method !== undefined && String(init.method).toUpperCase() !== 'GET') {
+        throw new Error('A download is a GET request')
+      }
+      const headers = Object.fromEntries(
+        Object.entries(init.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+      )
+      const sent = { url: target, method: 'GET', headers, download: true, timeoutMs: init.timeoutMs }
+      requests.push(sent)
+      const reply = await options.fetch?.(sent)
+      if (!reply) throw new Error(`No fake answer for GET ${target}`)
+      const bytes = Buffer.isBuffer(reply.body)
+        ? reply.body
+        : Buffer.from(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body ?? {}))
+      if (bytes.length > 10 * 1024 * 1024) throw new Error('The response is larger than 10240 KB')
+      const status = reply.status ?? 200
+      const result = { status, headers: reply.headers ?? {}, file: null, body: '' }
+      if (status < 200 || status > 299) return json({ ...result, body: bytes.subarray(0, 4096).toString('utf8') })
+      if (bytes.length === 0) return json(result)
+      const handle = `pf_test${String(nextDownload++).padStart(4, '0')}`
+      downloads.set(handle, { url: target, bytes })
+      return json({ ...result, file: { handle, size: bytes.length } })
+    },
     'network.ws.open': async (opts = {}) => {
       assertAllowedUrl(opts.url, true)
       const id = `ws-${nextSocketId++}`
@@ -189,6 +218,15 @@ export function loadPlugin(name, options = {}) {
     },
     'bots.inbound': async (msg) => {
       need('bots.bridge')
+      for (const file of msg.files ?? []) {
+        if (file.handle !== undefined && !downloads.has(file.handle)) {
+          throw new Error('A file handle is unknown, already used or expired')
+        }
+      }
+      for (const file of msg.files ?? []) {
+        if (file.handle !== undefined) used.set(file.handle, downloads.get(file.handle))
+        if (file.handle !== undefined) downloads.delete(file.handle)
+      }
       inbounds.push(json(msg))
       return json((await options.inbound?.(msg)) ?? { accepted: true, action: 'routed', botId: 'bot-1' })
     },
@@ -276,6 +314,8 @@ export function loadPlugin(name, options = {}) {
     requests,
     answers,
     inbounds,
+    /** What a handle a message passed on to `bots.inbound` held: `{ url, bytes }`. */
+    handed: (handle) => used.get(handle),
     channelStatuses,
     wsSockets,
     wsSent,

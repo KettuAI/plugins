@@ -10,16 +10,11 @@ const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
 const NAME_TTL_MS = 60 * 60_000
 const CHAT_TTL_MS = 10 * 60_000
-// network.fetch reads at most 256 KB of UTF-8 text, so only text files can be carried in.
-const MAX_FILES_BASE64_CHARS = 700_000
+// Kettu holds a downloaded file of at most 10 MB for the plugin and takes at most 5 per message.
+const MAX_FILES = 5
+const DOWNLOAD_TIMEOUT_MS = 60_000
 const ACK_EMOJI = 'OK'
 const CONTROL_COMMAND = /^\/(?:pair|status|stop|new)\b/i
-const TEXT_EXTENSIONS = new Set(
-  (
-    'txt md markdown json jsonl ndjson csv tsv log yaml yml toml xml html css js mjs ts tsx jsx ' +
-    'py rb go rs java kt swift c h cc cpp hpp cs php sh zsh sql ini conf cfg diff patch'
-  ).split(' '),
-)
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
 /**
@@ -676,37 +671,66 @@ async function quotedOf(conn, parentId, senderOpenId, chatId) {
   }
 }
 
-/** @param {string} name */
-function isTextFile(name) {
-  const dot = name.lastIndexOf('.')
-  return dot >= 0 && TEXT_EXTENSIONS.has(name.slice(dot + 1).toLowerCase())
+/**
+ * The resources a message brings: an image message's image, a file message's file and the images
+ * of a rich text message.
+ * @param {string} messageType @param {string} contentJson
+ * @returns {{ key: string; type: 'image' | 'file'; name: string | null }[]}
+ */
+function resourcesOf(messageType, contentJson) {
+  const content = parseJson(contentJson)
+  if (messageType === 'image' && typeof content.image_key === 'string') {
+    return [{ key: content.image_key, type: 'image', name: null }]
+  }
+  if (messageType === 'file' && typeof content.file_key === 'string') {
+    const name = typeof content.file_name === 'string' && content.file_name ? content.file_name : null
+    return [{ key: content.file_key, type: 'file', name }]
+  }
+  if (messageType !== 'post' || !Array.isArray(content.content)) return []
+  /** @type {{ key: string; type: 'image'; name: null }[]} */
+  const images = []
+  for (const row of content.content) {
+    if (!Array.isArray(row)) continue
+    for (const node of row) {
+      if (node?.tag === 'img' && typeof node.image_key === 'string') {
+        images.push({ key: node.image_key, type: 'image', name: null })
+      }
+    }
+  }
+  return images
+}
+
+/** @param {string} contentType */
+function imageExtension(contentType) {
+  const sub = /^image\/([a-z0-9.+-]+)/i.exec(contentType)?.[1]?.toLowerCase()
+  if (!sub) return ''
+  return sub === 'jpeg' ? '.jpg' : sub === 'svg+xml' ? '.svg' : `.${sub}`
 }
 
 /**
- * A file message as a file for Kettu. Only UTF-8 text survives network.fetch, so images and other
- * binary files are left out.
+ * What a message brings to hand to Kettu, each file up to 10 MB: Kettu holds the bytes and the
+ * plugin passes on their handles.
  * @param {Connection} conn @param {string} messageId @param {string} messageType @param {string} contentJson
- * @returns {Promise<{ name: string; base64: string }[]>}
+ * @returns {Promise<{ name: string; handle: string }[]>}
  */
 async function filesOf(conn, messageId, messageType, contentJson) {
-  if (messageType !== 'file') return []
-  const content = parseJson(contentJson)
-  const key = typeof content.file_key === 'string' ? content.file_key : ''
-  const name = typeof content.file_name === 'string' ? content.file_name : ''
-  if (!key || !name || !isTextFile(name)) return []
-  try {
-    const res = await kettu.call(
-      'network.fetch',
-      `${conn.origin}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(key)}?type=file`,
-      { method: 'GET', headers: { authorization: `Bearer ${await tenantToken(conn)}` }, timeoutMs: 20_000 },
-    )
-    if (res.status !== 200 || !res.body || res.body.includes('�')) return []
-    const base64 = base64Encode(utf8Encode(res.body))
-    return base64.length <= MAX_FILES_BASE64_CHARS ? [{ name, base64 }] : []
-  } catch (error) {
-    console.warn(`Could not read a Feishu file: ${errorMessage(error)}`)
-    return []
+  /** @type {{ name: string; handle: string }[]} */
+  const files = []
+  for (const item of resourcesOf(messageType, contentJson).slice(0, MAX_FILES)) {
+    try {
+      const res = await kettu.call(
+        'network.download',
+        `${conn.origin}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(item.key)}?type=${item.type}`,
+        { headers: { authorization: `Bearer ${await tenantToken(conn)}` }, timeoutMs: DOWNLOAD_TIMEOUT_MS },
+      )
+      if (!res.file) continue
+      const name = item.name ?? `${item.key}${imageExtension(res.headers['content-type'] ?? '')}`
+      files.push({ name, handle: res.file.handle })
+    } catch (error) {
+      console.warn(`Could not read a Feishu ${item.type}: ${errorMessage(error)}`)
+    }
   }
+  return files
 }
 
 /** @param {Connection} conn @param {FeishuReceiveEvent} envelope */

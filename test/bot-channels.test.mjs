@@ -317,7 +317,8 @@ test('telegram-bot: 409 from getUpdates is reported as a conflict and retried', 
   assert.equal(plugin.pendingTimers(), 0)
 })
 
-test('telegram-bot: text documents come in as files, photos and large files do not', async () => {
+test('telegram-bot: photos at their largest size and documents come in as files, large ones do not', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0])
   const plugin = loadPlugin('telegram-bot', {
     credentials: { c1: { botToken: 'tok-a' } },
     fetch: telegram({
@@ -336,31 +337,36 @@ test('telegram-bot: text documents come in as files, photos and large files do n
               update_id: 2,
               message: tgMessage({
                 message_id: 31,
-                document: { file_id: 'notes', file_name: 'notes.md', file_size: 12 },
+                photo: [
+                  { file_id: 'p-small', width: 90, height: 60, file_size: 1000 },
+                  { file_id: 'p-large', width: 1280, height: 853, file_size: 90_000 },
+                  { file_id: 'p-medium', width: 320, height: 213, file_size: 9000 },
+                  { file_id: 'p-huge', width: 9000, height: 9000, file_size: 11 * 1024 * 1024 },
+                ],
               }),
             },
-            { update_id: 3, message: tgMessage({ message_id: 32, photo: [{ file_id: 'p1', file_size: 1000 }] }) },
+            {
+              update_id: 3,
+              message: tgMessage({
+                message_id: 32,
+                document: { file_id: 'pdf', file_name: 'spec.pdf', mime_type: 'application/pdf', file_size: 5 },
+              }),
+            },
             {
               update_id: 4,
               message: tgMessage({
                 message_id: 33,
-                document: { file_id: 'big', file_name: 'dump.txt', mime_type: 'text/plain', file_size: 300 * 1024 },
+                document: { file_id: 'big', file_name: 'dump.bin', file_size: 11 * 1024 * 1024 },
               }),
             },
-            {
-              update_id: 5,
-              message: tgMessage({
-                message_id: 34,
-                document: { file_id: 'bin', file_name: 'data.json', mime_type: 'application/json', file_size: 4 },
-              }),
-            },
+            { update_id: 5, message: tgMessage({ message_id: 34, document: { file_id: 'gone', file_name: 'gone.txt' } }) },
           ],
         ],
       },
       documents: {
         'docs/log1': { body: 'error: ✗ step 3\n' },
-        'docs/notes': { body: '# Notes\nok\n' },
-        'docs/bin': { body: '��' },
+        'docs/p-large': { headers: { 'content-type': 'image/jpeg' }, body: jpeg },
+        'docs/pdf': { body: Buffer.from('%PDF-') },
       },
     }),
   })
@@ -369,14 +375,20 @@ test('telegram-bot: text documents come in as files, photos and large files do n
 
   assert.deepEqual(
     plugin.inbounds.map((m) => m.messageId),
-    ['30', '31'],
+    ['30', '31', '32'],
+    'a message whose only file could not be read is not delivered',
   )
-  const [log, notes] = plugin.inbounds
+  const [log, photo, pdf] = plugin.inbounds
   assert.equal(log.text, 'what failed?')
-  assert.deepEqual(log.files, [{ name: 'build.log', base64: Buffer.from('error: ✗ step 3\n').toString('base64') }])
-  assert.equal(notes.text, '', 'a file may come without text')
-  assert.equal(Buffer.from(notes.files[0].base64, 'base64').toString('utf8'), '# Notes\nok\n')
-  assert.ok(!plugin.requests.some((r) => r.url.includes('docs/big')), 'a file over the limit is not fetched')
+  assert.equal(log.files[0].name, 'build.log')
+  assert.equal(plugin.handed(log.files[0].handle).bytes.toString('utf8'), 'error: ✗ step 3\n')
+  assert.equal(photo.text, '', 'a photo may come without text')
+  assert.equal(photo.files[0].name, 'photo-31.jpg')
+  assert.deepEqual(plugin.handed(photo.files[0].handle).bytes, jpeg)
+  const fetched = plugin.requests.filter((r) => r.download).map((r) => r.url.split('/').pop())
+  assert.deepEqual(fetched, ['log1', 'p-large', 'pdf', 'gone'], 'only the largest photo that fits is fetched, nothing over 10 MB')
+  assert.equal(pdf.files[0].name, 'spec.pdf')
+  assert.ok(plugin.inbounds.every((m) => m.files.every((f) => f.handle && !('base64' in f))))
   await plugin.emit('botChannel.stop', { channel: 'telegram', connection: 'c1' })
 })
 
@@ -411,6 +423,15 @@ function feishu({ parent, reactions = true } = {}) {
     if (path === '/open-apis/im/v1/chats/oc_group') return { body: { code: 0, data: { name: 'Release war room' } } }
     if (path === '/open-apis/im/v1/messages/om_parent') return parent ? { body: { code: 0, data: { items: [parent] } } } : { body: { code: 230002 } }
     if (path === '/open-apis/im/v1/messages/om_file/resources/file_v1?type=file') return { body: 'step 1 ok\nstep 2 failed\n' }
+    if (path === '/open-apis/im/v1/messages/om_img/resources/img_1?type=image') {
+      return { headers: { 'content-type': 'image/png' }, body: Buffer.from([0x89, 0x50, 0x4e, 0x47]) }
+    }
+    if (path === '/open-apis/im/v1/messages/om_post/resources/img_2?type=image') {
+      return { headers: { 'content-type': 'image/jpeg' }, body: Buffer.from([0xff, 0xd8]) }
+    }
+    if (path === '/open-apis/im/v1/messages/om_post_big/resources/img_big?type=image') {
+      return { body: Buffer.alloc(10 * 1024 * 1024 + 1) }
+    }
     if (path.endsWith('/reactions')) return reactions ? { body: { code: 0, data: {} } } : { body: { code: 231001, msg: 'no permission' } }
     if (path.startsWith('/open-apis/im/v1/messages')) return { body: { code: 0, data: {} } }
     return { status: 404, body: { code: 404 } }
@@ -545,19 +566,19 @@ test('feishu-bot: group mentions come in per connection with names, group title,
   assert.equal(plugin.wsSockets.size, 0)
 })
 
-test('feishu-bot: a text file comes in as a file', async () => {
+test('feishu-bot: files, images and the images of rich text come in as files', async () => {
   const plugin = loadPlugin('feishu-bot', {
     credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } },
     fetch: feishu(),
   })
   const socket = await startFeishu(plugin, 'c1')
+  const dm = { chat_id: 'oc_dm', chat_type: 'p2p' }
   await sendEvent(
     plugin,
     socket,
     fsEvent({
+      ...dm,
       message_id: 'om_file',
-      chat_id: 'oc_dm',
-      chat_type: 'p2p',
       message_type: 'file',
       content: JSON.stringify({ file_key: 'file_v1', file_name: 'deploy.log' }),
     }),
@@ -565,13 +586,34 @@ test('feishu-bot: a text file comes in as a file', async () => {
   await sendEvent(
     plugin,
     socket,
-    fsEvent({ message_id: 'om_img', chat_id: 'oc_dm', chat_type: 'p2p', message_type: 'image', content: JSON.stringify({ image_key: 'img_1' }) }),
+    fsEvent({ ...dm, message_id: 'om_img', message_type: 'image', content: JSON.stringify({ image_key: 'img_1' }) }),
   )
-  assert.equal(plugin.inbounds.length, 1)
-  assert.equal(plugin.inbounds[0].text, '')
-  assert.deepEqual(plugin.inbounds[0].files, [
-    { name: 'deploy.log', base64: Buffer.from('step 1 ok\nstep 2 failed\n').toString('base64') },
-  ])
+  const post = (key) =>
+    JSON.stringify({ title: '', content: [[{ tag: 'text', text: 'see this' }, { tag: 'img', image_key: key }]] })
+  await sendEvent(plugin, socket, fsEvent({ ...dm, message_id: 'om_post', message_type: 'post', content: post('img_2') }))
+  await sendEvent(
+    plugin,
+    socket,
+    fsEvent({ ...dm, message_id: 'om_post_big', message_type: 'post', content: post('img_big') }),
+  )
+
+  assert.deepEqual(
+    plugin.inbounds.map((m) => m.messageId),
+    ['om_file', 'om_img', 'om_post', 'om_post_big'],
+  )
+  const [file, image, withText, tooBig] = plugin.inbounds
+  assert.equal(file.text, '')
+  assert.equal(file.files[0].name, 'deploy.log')
+  assert.equal(plugin.handed(file.files[0].handle).bytes.toString('utf8'), 'step 1 ok\nstep 2 failed\n')
+  assert.equal(image.files[0].name, 'img_1.png')
+  assert.deepEqual(plugin.handed(image.files[0].handle).bytes, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  assert.equal(withText.text, 'see this')
+  assert.equal(withText.files[0].name, 'img_2.jpg')
+  assert.equal(tooBig.text, 'see this', 'the text still comes when a file cannot')
+  assert.equal(tooBig.files, undefined)
+  for (const request of plugin.requests.filter((r) => r.download)) {
+    assert.equal(request.headers.authorization, 'Bearer t-dev')
+  }
   await plugin.emit('botChannel.stop', { channel: 'feishu', connection: 'c1' })
 })
 

@@ -9,7 +9,7 @@ Set it up
 4. Get a pairing code there and send /pair followed by the code to the app in a private chat. Your identity differs in each app, so every Bot's app is paired on its own.
 5. Add the app to a group if you like. The first time you mention it there, Kettu asks you whether the Bot may join that group.
 
-Text files you send to the app, up to 256 KB, reach the Bot as files. Images and other binary files do not come through yet. One computer holds the long connections of up to four apps at once.
+Files, images and the images in rich text messages you send to the app, up to 10 MB each and 5 per message, reach the Bot as files; larger ones are left out. One computer holds the long connections of up to four apps at once.
 
 What it may do
 It may only connect to Feishu and Lark endpoints and pass messages between your apps and your Kettu Bots. It cannot read local files, run commands, or approve permission requests from chat: approvals always happen inside Kettu.
