@@ -1,0 +1,70 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "discord-bot",
+  "version": "1.0.0",
+  "description": "Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket. No public endpoint, webhook, or cloud relay required.",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/discord-bot",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["kettu", "bot", "bot-channel", "discord", "messaging"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "bots",
+      "kettu": ">=0.1.50 || 0.0.0",
+      "title": { "en": "Discord Bot", "zh-CN": "Discord Bot 渠道" },
+      "description": {
+        "en": "Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket directly from this computer.",
+        "zh-CN": "通过本机直连 Discord 官方 Gateway 长连接，把 Discord 接入 Kettu Bots 进行双向对话与任务分派。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "bots.bridge",
+        "network:discord.com",
+        "network:*.discord.gg",
+        "network:cdn.discordapp.com",
+        "network:media.discordapp.net"
+      ],
+      "botChannels": [
+        {
+          "id": "discord",
+          "shortLabel": "DC",
+          "title": { "en": "Discord", "zh-CN": "Discord" },
+          "description": {
+            "en": "Direct Discord Gateway WebSocket from this computer — no public endpoint or cloud relay needed.",
+            "zh-CN": "本机直连 Discord Gateway 长连接，无需公网回调地址或云端中转。"
+          },
+          "howToAsk": "@{{handle}} <task>",
+          "capabilities": {
+            "direct": true,
+            "group": true,
+            "pairing": true,
+            "replyModes": ["summary", "full"]
+          },
+          "connection": {
+            "noun": { "en": "bot", "zh-CN": "机器人" },
+            "help": {
+              "en": "Create an application in the Discord Developer Portal, turn on Message Content Intent under Bot, and paste its Bot Token here. Each Bot needs a Discord bot of its own.",
+              "zh-CN": "在 Discord 开发者后台创建应用，在 Bot 页开启 Message Content Intent 并复制 Bot Token 粘贴到这里。每个 Bot 用一个自己的 Discord 机器人。"
+            },
+            "fields": [
+              {
+                "key": "botToken",
+                "type": "secret",
+                "required": true,
+                "title": { "en": "Bot token", "zh-CN": "机器人 Token" },
+                "description": {
+                  "en": "Bot token from the Discord Developer Portal. Kept in this computer's key store.",
+                  "zh-CN": "Discord 开发者后台里的 Bot Token，存在这台电脑的钥匙串里。"
+                }
+              }
+            ],
+            "ownerIdentity": "platform"
+          }
+        }
+      ]
+    }
+  }
+}

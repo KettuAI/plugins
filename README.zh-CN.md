@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-8%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="8 款官方插件"></a>
+  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-9%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="9 款官方插件"></a>
   <a href="#开发新插件"><img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-QuickJS%20Wasm%20%E6%B2%99%E7%AE%B1-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm 沙箱"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/plugins?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=3f3f46&color=71717a" alt="MIT 许可证"></a>
 </p>
@@ -51,6 +51,7 @@
 | [Sentry](sentry/README.md)                | Development   | 在对话中提及 Sentry 问题，让 Agent 检索与处理异常，并在会话旁浏览未解决事件      |
 | [Telegram Bot](telegram-bot/README.md)    | Bots          | 通过长轮询接入 Kettu Bots 双向 Telegram 渠道，无需公网 Webhook 或云端转发        |
 | [Feishu / Lark Bot](feishu-bot/README.md) | Bots          | 通过飞书 / Lark 官方 WebSocket 长连接与交互卡片 2.0 接入 Kettu Bots 双向渠道     |
+| [Discord Bot](discord-bot/README.md)      | Bots          | 通过本机直连 Discord 官方 Gateway 长连接接入 Kettu Bots 双向渠道，无需公网回调或云端中转 |
 | [GitHub Bot](github-bot/README.md)        | Bots          | 接收 GitHub Issues 与 PR 中的 `@kettu-bots` 提及，按 Bot 策略自动派发并回复      |
 | [Custom Bridge](custom-bridge/README.md)  | Bots          | 使用 `network.custom` 权限连接任意自托管 HTTP/WebSocket 网关的 Bot 渠道参考实现  |
 

@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-8%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="8 official plugins"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-9%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="9 official plugins"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20sandbox-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/plugins?style=flat-square&labelColor=3f3f46&color=71717a" alt="MIT License"></a>
 </p>
@@ -50,7 +50,8 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | [Linear](linear/README.md)               | Development   | Mention Linear issues, see them as references in replies, let agents search, read, create and comment on issues, and list the issues assigned to you. |
 | [Sentry](sentry/README.md)               | Development   | Mention Sentry issues, see them as references in replies, let agents list, read and resolve issues, and browse unresolved issues beside the session.  |
 | [Telegram Bot](telegram-bot/README.md)   | Bots          | Bidirectional Telegram Bot channel for Kettu Bots over direct long polling — no public webhook or cloud relay needed.                                |
-| [Feishu / Lark Bot](feishu-bot/README.md) | Bots         | Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.                |
+| [Feishu / Lark Bot](feishu-bot/README.md) | Bots          | Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.                |
+| [Discord Bot](discord-bot/README.md)     | Bots          | Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket — no public endpoint or cloud relay needed.                     |
 | [GitHub Bot](github-bot/README.md)       | Bots          | Receives `@kettu-bots` mentions on GitHub Issues and PRs over Kettu Cloud Connector and posts replies back according to each Bot's policy.           |
 | [Custom Bridge](custom-bridge/README.md) | Bots          | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                              |
 
