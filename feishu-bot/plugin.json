@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "feishu-bot",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/feishu-bot",
@@ -10,6 +10,7 @@
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Feishu / Lark Bot", "zh-CN": "飞书 / Lark Bot 渠道" },
       "description": {
         "en": "Bidirectional Feishu / Lark Bot channel over the official WebSocket long connection directly from this computer.",
@@ -23,33 +24,6 @@
         "network:open.larksuite.com",
         "network:*.feishu.cn",
         "network:*.larksuite.com"
-      ],
-      "settings": [
-        {
-          "key": "domain",
-          "type": "select",
-          "title": "Service region",
-          "description": "Choose Feishu (China) or Lark (International).",
-          "default": "feishu",
-          "options": [
-            { "value": "feishu", "title": "Feishu (CN)" },
-            { "value": "lark", "title": "Lark (Global)" }
-          ]
-        },
-        {
-          "key": "appId",
-          "type": "string",
-          "required": true,
-          "title": "App ID",
-          "description": "Feishu or Lark self-built application ID (starts with cli_)."
-        },
-        {
-          "key": "appSecret",
-          "type": "secret",
-          "required": true,
-          "title": "App Secret",
-          "description": "Application secret from the Feishu or Lark developer console. Stored in the system key store."
-        }
       ],
       "botChannels": [
         {
@@ -66,6 +40,50 @@
             "group": true,
             "pairing": true,
             "replyModes": ["summary", "full"]
+          },
+          "connection": {
+            "noun": { "en": "app", "zh-CN": "应用" },
+            "help": {
+              "en": "Create a self-built app in the Feishu or Lark developer console, turn on its bot, receive message events over the long connection, and paste its App ID and App Secret. Each Bot needs an app of its own.",
+              "zh-CN": "在飞书或 Lark 开发者后台创建企业自建应用，开启机器人能力，用长连接接收消息事件，再把 App ID 和 App Secret 粘贴到这里。每个 Bot 用一个自己的应用。"
+            },
+            "fields": [
+              {
+                "key": "domain",
+                "type": "select",
+                "title": { "en": "Service region", "zh-CN": "服务区域" },
+                "description": {
+                  "en": "Choose Feishu (China) or Lark (International).",
+                  "zh-CN": "选飞书（国内版）或 Lark（国际版）。"
+                },
+                "default": "feishu",
+                "options": [
+                  { "value": "feishu", "title": { "en": "Feishu (CN)", "zh-CN": "飞书（国内）" } },
+                  { "value": "lark", "title": { "en": "Lark (Global)", "zh-CN": "Lark（国际）" } }
+                ]
+              },
+              {
+                "key": "appId",
+                "type": "string",
+                "required": true,
+                "title": { "en": "App ID", "zh-CN": "App ID" },
+                "description": {
+                  "en": "Self-built application ID from the developer console (starts with cli_).",
+                  "zh-CN": "开发者后台里自建应用的 App ID（以 cli_ 开头）。"
+                }
+              },
+              {
+                "key": "appSecret",
+                "type": "secret",
+                "required": true,
+                "title": { "en": "App Secret", "zh-CN": "App Secret" },
+                "description": {
+                  "en": "Application secret from the developer console. Kept in this computer's key store.",
+                  "zh-CN": "开发者后台里的应用密钥，存在这台电脑的钥匙串里。"
+                }
+              }
+            ],
+            "ownerIdentity": "connection"
           }
         }
       ]

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "custom-bridge",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Connect Kettu Bots to any self-hosted HTTP or WebSocket gateway such as internal chat tools, DingTalk, WeCom, Discord, Matrix, or custom scripts.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/custom-bridge",
@@ -10,6 +10,7 @@
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Custom Bridge", "zh-CN": "自定义桥接渠道" },
       "description": {
         "en": "Connect Kettu Bots to your own HTTP or WebSocket gateway using a simple JSON protocol.",
@@ -18,32 +19,6 @@
       "script": "./sh.kettu/main.js",
       "api": 1,
       "permissions": ["bots.bridge", "network.custom"],
-      "settings": [
-        {
-          "key": "endpoint",
-          "type": "url",
-          "required": true,
-          "title": "Bridge endpoint URL",
-          "description": "Base URL of your self-hosted bridge (for example http://127.0.0.1:8787 or https://bot.internal)."
-        },
-        {
-          "key": "token",
-          "type": "secret",
-          "title": "Bearer token (optional)",
-          "description": "Optional bearer token sent in the Authorization header. Stored in the system key store."
-        },
-        {
-          "key": "mode",
-          "type": "select",
-          "title": "Transport mode",
-          "description": "Receive inbound messages over WebSocket push or HTTP long polling.",
-          "default": "ws",
-          "options": [
-            { "value": "ws", "title": "WebSocket push (/ws)" },
-            { "value": "poll", "title": "HTTP polling (/poll)" }
-          ]
-        }
-      ],
       "botChannels": [
         {
           "id": "custom",
@@ -58,7 +33,50 @@
             "direct": true,
             "group": true,
             "pairing": true,
-            "replyModes": ["summary", "full", "auto"]
+            "replyModes": ["summary", "full"]
+          },
+          "connection": {
+            "noun": { "en": "bridge", "zh-CN": "桥接" },
+            "help": {
+              "en": "Enter the address of your bridge. Each Bot connects to a bridge of its own; one bridge can serve several Bots when its /health answers a different id for each address or token.",
+              "zh-CN": "填写你的桥接服务地址。每个 Bot 连接自己的桥接；一个桥接服务给多个 Bot 用时，让它的 /health 对每个地址或 token 答出不同的 id。"
+            },
+            "fields": [
+              {
+                "key": "endpoint",
+                "type": "url",
+                "required": true,
+                "title": { "en": "Bridge endpoint URL", "zh-CN": "桥接服务地址" },
+                "description": {
+                  "en": "Base URL of your self-hosted bridge (for example http://127.0.0.1:8787 or https://bot.internal).",
+                  "zh-CN": "你自建桥接服务的根地址（例如 http://127.0.0.1:8787 或 https://bot.internal）。"
+                }
+              },
+              {
+                "key": "token",
+                "type": "secret",
+                "title": { "en": "Bearer token (optional)", "zh-CN": "Bearer Token（可选）" },
+                "description": {
+                  "en": "Sent in the Authorization header. Kept in this computer's key store.",
+                  "zh-CN": "放在 Authorization 请求头里发送，存在这台电脑的钥匙串里。"
+                }
+              },
+              {
+                "key": "mode",
+                "type": "select",
+                "title": { "en": "Transport mode", "zh-CN": "收消息的方式" },
+                "description": {
+                  "en": "Receive inbound messages over WebSocket push or HTTP long polling.",
+                  "zh-CN": "用 WebSocket 推送或 HTTP 长轮询收消息。"
+                },
+                "default": "ws",
+                "options": [
+                  { "value": "ws", "title": { "en": "WebSocket push (/ws)", "zh-CN": "WebSocket 推送（/ws）" } },
+                  { "value": "poll", "title": { "en": "HTTP polling (/poll)", "zh-CN": "HTTP 轮询（/poll）" } }
+                ]
+              }
+            ],
+            "ownerIdentity": "connection"
           }
         }
       ]

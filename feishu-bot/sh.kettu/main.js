@@ -4,7 +4,17 @@ const OPEN_ORIGIN = {
   feishu: 'https://open.feishu.cn',
   lark: 'https://open.larksuite.com',
 }
+const CHANNEL = 'feishu'
 const MAX_CARD_CHARS = 3600
+const RETRY_MIN_MS = 2_000
+const RETRY_MAX_MS = 30_000
+const NAME_TTL_MS = 60 * 60_000
+const CHAT_TTL_MS = 10 * 60_000
+// Kettu holds a downloaded file of at most 10 MB for the plugin and takes at most 5 per message.
+const MAX_FILES = 5
+const DOWNLOAD_TIMEOUT_MS = 60_000
+const ACK_EMOJI = 'OK'
+const CONTROL_COMMAND = /^\/(?:pair|status|stop|new)\b/i
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
 /**
@@ -27,14 +37,37 @@ const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  *       message_id?: string
  *       root_id?: string
  *       parent_id?: string
+ *       thread_id?: string
  *       chat_id?: string
  *       chat_type?: string
  *       message_type?: string
  *       content?: string
- *       mentions?: { key?: string; id?: { open_id?: string }; name?: string }[]
+ *       mentions?: FeishuMention[]
  *     }
  *   }
  * }} FeishuReceiveEvent
+ * @typedef {{ key?: string; id?: { open_id?: string } | string; name?: string }} FeishuMention
+ * @typedef {{
+ *   id: string
+ *   gen: number
+ *   origin: string
+ *   regionLabel: string
+ *   appId: string
+ *   appSecret: string
+ *   appName: string | null
+ *   botOpenId: string | null
+ *   socketId: string | null
+ *   connected: boolean
+ *   pingTimer: number | null
+ *   reconnectTimer: number | null
+ *   pingIntervalMs: number
+ *   retryDelayMs: number
+ *   serviceId: number
+ *   seq: bigint
+ *   token: { value: string; expiresAt: number } | null
+ *   names: Map<string, { label: string; at: number }>
+ *   chats: Map<string, { title: string | null; at: number }>
+ * }} Connection
  */
 
 // Pure-JS UTF-8, Base64, query parsing and pbbp2 protobuf framing (QuickJS sandbox has no Web APIs).
@@ -261,12 +294,27 @@ function decodeFrame(buf) {
   return frame
 }
 
-/** @param {string} messageType @param {string} contentJson */
-function extractMessageText(messageType, contentJson) {
+
+/** @param {FeishuMention} mention */
+function mentionOpenId(mention) {
+  return typeof mention.id === 'string' ? mention.id : (mention.id?.open_id ?? null)
+}
+
+/**
+ * The message's text with each `@_user_N` placeholder written as the person's `@name`.
+ * @param {string} messageType @param {string} contentJson @param {FeishuMention[] | undefined} mentions
+ */
+function extractMessageText(messageType, contentJson, mentions) {
+  /** @param {string} text */
+  const named = (text) =>
+    text.replace(/@_user_\d+/g, (key) => {
+      const mention = (mentions ?? []).find((item) => item.key === key)
+      return mention?.name ? `@${mention.name}` : key
+    })
   try {
     const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(contentJson))
     if (messageType === 'text' && typeof parsed.text === 'string') {
-      return parsed.text.replace(/@_user_\d+/g, '').trim()
+      return named(parsed.text).trim()
     }
     if (messageType === 'post') {
       /** @type {string[]} */
@@ -278,11 +326,11 @@ function extractMessageText(messageType, contentJson) {
         /** @type {string[]} */
         const parts = []
         for (const node of row) {
-          if (typeof node === 'object' && node !== null && typeof node.text === 'string') {
-            parts.push(node.text)
-          }
+          if (typeof node !== 'object' || node === null) continue
+          if (node.tag === 'at' && typeof node.user_name === 'string') parts.push(`@${node.user_name}`)
+          else if (typeof node.text === 'string') parts.push(node.text)
         }
-        const line = parts.join('').replace(/@_user_\d+/g, '').trim()
+        const line = named(parts.join('')).trim()
         if (line) lines.push(line)
       }
       return lines.join('\n').trim()
@@ -291,6 +339,18 @@ function extractMessageText(messageType, contentJson) {
     // Ignore malformed content payloads.
   }
   return ''
+}
+
+/**
+ * A control command that only reaches the bot with a mention in front of it, as the bare command.
+ * @param {string} text @param {string | null} botName
+ */
+function commandAfterMention(text, botName) {
+  if (!botName) return text
+  const prefix = `@${botName}`
+  if (!text.startsWith(prefix)) return text
+  const rest = text.slice(prefix.length).trim()
+  return CONTROL_COMMAND.test(rest) ? rest : text
 }
 
 /** @param {string} text @param {number} maxChars */
@@ -315,208 +375,425 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-let running = false
-let generation = 0
-/** @type {string | null} */
-let socketId = null
-/** @type {number | null} */
-let pingTimer = null
-/** @type {number | null} */
-let reconnectTimer = null
-let pingIntervalMs = 120_000
-let retryDelayMs = 2_000
-let serviceId = 0
-let seq = 1n
-/** @type {{ value: string; expiresAt: number } | null} */
-let cachedToken = null
-
-async function readCredentials() {
-  const domainRaw = String(await kettu.call('settings.get', 'domain')).trim()
-  const domain = domainRaw === 'lark' ? 'lark' : 'feishu'
-  const appId = String(await kettu.call('settings.get', 'appId')).trim()
-  const secretRaw = await kettu.call('settings.secret', 'appSecret')
-  const appSecret = typeof secretRaw === 'string' ? secretRaw.trim() : ''
-  return { domain, origin: OPEN_ORIGIN[domain], appId, appSecret }
-}
-
-/** @param {'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'} state @param {string | null} [detail] */
-async function reportStatus(state, detail = null) {
+/** @param {string} body */
+function parseJson(body) {
   try {
-    await kettu.call('bots.channelStatus', { channel: 'feishu', state, detail })
-  } catch (error) {
-    console.warn(`Could not report Feishu status: ${errorMessage(error)}`)
+    return /** @type {Record<string, any>} */ (JSON.parse(body))
+  } catch {
+    return /** @type {Record<string, any>} */ ({})
   }
 }
 
-function clearTimers() {
-  if (pingTimer !== null) {
-    clearTimeout(pingTimer)
-    pingTimer = null
-  }
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer)
-    reconnectTimer = null
+/** @type {Map<string, Connection>} Running connections by id, one per Bot's own Feishu or Lark app. */
+const connections = new Map()
+/** @type {Map<string, string>} socket id to connection id */
+const socketOwners = new Map()
+let generation = 0
+
+/** @param {string} connectionId */
+async function readCredentials(connectionId) {
+  const creds = await kettu.call('bots.credentials', { channel: CHANNEL, connection: connectionId })
+  const domain = (creds.domain ?? '').trim() === 'lark' ? 'lark' : 'feishu'
+  return {
+    origin: OPEN_ORIGIN[domain],
+    regionLabel: domain === 'lark' ? 'Lark' : 'Feishu',
+    appId: (creds.appId ?? '').trim(),
+    appSecret: (creds.appSecret ?? '').trim(),
   }
 }
 
-async function closeSocket() {
-  const id = socketId
-  socketId = null
-  if (!id) return
-  await kettu.call('network.ws.close', { id, code: 1000 }).catch(() => {})
-}
-
-async function tenantAccessToken() {
-  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
-    return cachedToken.value
-  }
-  const { origin, appId, appSecret } = await readCredentials()
-  if (!appId || !appSecret) throw new Error('Missing Feishu App ID or App Secret')
+/** @param {string} origin @param {string} appId @param {string} appSecret */
+async function fetchTenantToken(origin, appId, appSecret) {
   const res = await kettu.call('network.fetch', `${origin}/open-apis/auth/v3/tenant_access_token/internal`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
     timeoutMs: 10_000,
   })
-  /** @type {{ code?: number; msg?: string; tenant_access_token?: string; expire?: number }} */
-  const json = JSON.parse(res.body)
-  if (res.status < 200 || res.status >= 300 || json.code !== 0 || !json.tenant_access_token) {
+  const json = parseJson(res.body)
+  if (res.status < 200 || res.status >= 300 || json.code !== 0 || typeof json.tenant_access_token !== 'string') {
     throw new Error(json.msg ?? `Feishu auth failed (HTTP ${res.status})`)
   }
-  cachedToken = {
-    value: json.tenant_access_token,
-    expiresAt: Date.now() + (json.expire ?? 7200) * 1000,
-  }
-  return cachedToken.value
+  return { value: json.tenant_access_token, expiresAt: Date.now() + (Number(json.expire) || 7200) * 1000 }
 }
 
-/** @param {number} gen */
-function schedulePing(gen) {
-  if (pingTimer !== null) clearTimeout(pingTimer)
-  pingTimer = setTimeout(() => {
-    pingTimer = null
-    if (!running || gen !== generation || !socketId) return
+/**
+ * The app's bot: its name, and its open id that marks mentions of it.
+ * @param {string} origin @param {string} token
+ */
+async function fetchBotInfo(origin, token) {
+  const res = await kettu.call('network.fetch', `${origin}/open-apis/bot/v3/info`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${token}` },
+    timeoutMs: 10_000,
+  })
+  const json = parseJson(res.body)
+  const bot = json.bot ?? json.data?.bot
+  if (res.status < 200 || res.status >= 300 || json.code !== 0 || !bot) {
+    throw new Error(json.msg ?? `Feishu bot info failed (HTTP ${res.status})`)
+  }
+  return {
+    name: typeof bot.app_name === 'string' && bot.app_name.trim() ? bot.app_name.trim() : null,
+    openId: typeof bot.open_id === 'string' ? bot.open_id : null,
+  }
+}
+
+/** @param {Connection} conn */
+async function tenantToken(conn) {
+  if (conn.token && Date.now() < conn.token.expiresAt - 60_000) return conn.token.value
+  conn.token = await fetchTenantToken(conn.origin, conn.appId, conn.appSecret)
+  return conn.token.value
+}
+
+/** @param {Connection} conn */
+function identityOf(conn) {
+  return { id: conn.appId, label: conn.appName ?? conn.appId }
+}
+
+/**
+ * @param {string} connectionId
+ * @param {import('../../types/index').BotChannelConnectionState} state
+ * @param {string | null} [detail]
+ * @param {{ id: string; label: string }} [identity]
+ */
+async function reportStatus(connectionId, state, detail = null, identity) {
+  try {
+    await kettu.call('bots.channelStatus', {
+      channel: CHANNEL,
+      connection: connectionId,
+      state,
+      detail,
+      ...(identity ? { identity } : {}),
+    })
+  } catch (error) {
+    console.warn(`Could not report Feishu status: ${errorMessage(error)}`)
+  }
+}
+
+/** @param {Connection} conn */
+function clearTimers(conn) {
+  if (conn.pingTimer !== null) {
+    clearTimeout(conn.pingTimer)
+    conn.pingTimer = null
+  }
+  if (conn.reconnectTimer !== null) {
+    clearTimeout(conn.reconnectTimer)
+    conn.reconnectTimer = null
+  }
+}
+
+/** @param {Connection} conn */
+async function closeSocket(conn) {
+  const id = conn.socketId
+  conn.socketId = null
+  conn.connected = false
+  if (!id) return
+  socketOwners.delete(id)
+  await kettu.call('network.ws.close', { id, code: 1000 }).catch(() => {})
+}
+
+/** @param {Connection} conn @param {number} gen */
+function isCurrent(conn, gen) {
+  return connections.get(conn.id) === conn && conn.gen === gen
+}
+
+/** @param {string} socketId */
+function connectionOfSocket(socketId) {
+  const id = socketOwners.get(socketId)
+  const conn = id ? connections.get(id) : undefined
+  return conn && conn.socketId === socketId ? conn : null
+}
+
+/** @param {Connection} conn @param {number} gen */
+function schedulePing(conn, gen) {
+  if (conn.pingTimer !== null) clearTimeout(conn.pingTimer)
+  conn.pingTimer = setTimeout(() => {
+    conn.pingTimer = null
+    if (!isCurrent(conn, gen) || !conn.socketId) return
     const frame = encodeFrame({
-      seqId: seq++,
+      seqId: conn.seq++,
       logId: 0n,
-      service: serviceId,
+      service: conn.serviceId,
       method: 0,
       headers: [{ key: 'type', value: 'ping' }],
     })
     void kettu
-      .call('network.ws.send', { id: socketId, data: base64Encode(frame), encoding: 'base64' })
+      .call('network.ws.send', { id: conn.socketId, data: base64Encode(frame), encoding: 'base64' })
       .catch(() => {})
-    schedulePing(gen)
-  }, pingIntervalMs)
+    schedulePing(conn, gen)
+  }, conn.pingIntervalMs)
 }
 
-/** @param {number} gen @param {string} detail */
-function scheduleReconnect(gen, detail) {
-  clearTimers()
-  void reportStatus('reconnecting', detail)
-  const delay = retryDelayMs
-  retryDelayMs = Math.min(30_000, retryDelayMs * 2)
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null
-    if (!running || gen !== generation) return
-    void connect(gen)
+/** @param {Connection} conn @param {number} gen @param {string} detail */
+function scheduleReconnect(conn, gen, detail) {
+  clearTimers(conn)
+  void reportStatus(conn.id, 'reconnecting', detail)
+  const delay = conn.retryDelayMs
+  conn.retryDelayMs = Math.min(RETRY_MAX_MS, conn.retryDelayMs * 2)
+  conn.reconnectTimer = setTimeout(() => {
+    conn.reconnectTimer = null
+    if (isCurrent(conn, gen)) void connect(conn, gen)
   }, delay)
 }
 
-/** @param {number} gen */
-async function connect(gen) {
-  if (!running || gen !== generation) return
-  await closeSocket()
-  clearTimers()
-
-  const { domain, origin, appId, appSecret } = await readCredentials()
-  if (!appId || !appSecret) {
-    running = false
-    await reportStatus('error', 'Missing Feishu App ID or App Secret')
-    return
-  }
-
-  await reportStatus('connecting', null)
+/** @param {Connection} conn @param {number} gen */
+async function connect(conn, gen) {
+  if (!isCurrent(conn, gen)) return
+  await closeSocket(conn)
+  clearTimers(conn)
   try {
-    const res = await kettu.call('network.fetch', `${origin}/callback/ws/endpoint`, {
+    if (conn.appName === null || conn.botOpenId === null) {
+      const bot = await fetchBotInfo(conn.origin, await tenantToken(conn))
+      conn.appName = bot.name
+      conn.botOpenId = bot.openId
+    }
+    const res = await kettu.call('network.fetch', `${conn.origin}/callback/ws/endpoint`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ AppID: appId, AppSecret: appSecret }),
+      body: JSON.stringify({ AppID: conn.appId, AppSecret: conn.appSecret }),
       timeoutMs: 12_000,
     })
-    /** @type {{ code?: number; msg?: string; data?: { URL?: string; ClientConfig?: { PingInterval?: number } } }} */
-    const json = JSON.parse(res.body)
-    if (res.status < 200 || res.status >= 300 || json.code !== 0 || !json.data?.URL) {
+    const json = parseJson(res.body)
+    if (res.status < 200 || res.status >= 300 || json.code !== 0 || typeof json.data?.URL !== 'string') {
       throw new Error(json.msg ?? `Feishu WS endpoint error (HTTP ${res.status})`)
     }
-    if (!running || gen !== generation) return
+    if (!isCurrent(conn, gen)) return
 
     const wsUrl = json.data.URL
-    serviceId = Number(queryParam(wsUrl, 'service_id') ?? '0') || 0
-    pingIntervalMs = Math.max(15, json.data.ClientConfig?.PingInterval ?? 120) * 1000
+    conn.serviceId = Number(queryParam(wsUrl, 'service_id') ?? '0') || 0
+    conn.pingIntervalMs = Math.max(15, Number(json.data.ClientConfig?.PingInterval) || 120) * 1000
 
     const opened = await kettu.call('network.ws.open', { url: wsUrl })
-    if (!running || gen !== generation) {
+    if (!isCurrent(conn, gen)) {
       await kettu.call('network.ws.close', { id: opened.id, code: 1000 }).catch(() => {})
       return
     }
-    socketId = opened.id
-    void domain
+    conn.socketId = opened.id
+    socketOwners.set(opened.id, conn.id)
   } catch (error) {
-    if (!running || gen !== generation) return
+    if (!isCurrent(conn, gen)) return
     const msg = errorMessage(error)
     console.warn(`Feishu connect failed: ${msg}`)
-    scheduleReconnect(gen, msg)
+    scheduleReconnect(conn, gen, msg)
   }
 }
 
-/** @param {FeishuReceiveEvent} envelope */
-async function handleReceiveEvent(envelope) {
+/** @param {Connection} conn @param {string} path */
+async function openGet(conn, path) {
+  const res = await kettu.call('network.fetch', `${conn.origin}${path}`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${await tenantToken(conn)}` },
+    timeoutMs: 10_000,
+  })
+  const json = parseJson(res.body)
+  return res.status >= 200 && res.status < 300 && json.code === 0 ? json.data ?? {} : null
+}
+
+/**
+ * A person's display name: from the contact directory, else the chat's member list, else a short
+ * form of the id when the app may read neither.
+ * @param {Connection} conn @param {string} openId @param {string} chatId
+ */
+async function nameOf(conn, openId, chatId) {
+  const cached = conn.names.get(openId)
+  if (cached && Date.now() - cached.at < NAME_TTL_MS) return cached.label
+  /** @param {string} label */
+  const keep = (label) => {
+    conn.names.set(openId, { label, at: Date.now() })
+    return label
+  }
+  try {
+    const data = await openGet(conn, `/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`)
+    const name = data?.user?.name
+    if (typeof name === 'string' && name.trim()) return keep(name.trim())
+  } catch {
+    // Falls through to the member list.
+  }
+  try {
+    let pageToken = ''
+    for (let page = 0; page < 3; page++) {
+      const query = `member_id_type=open_id&page_size=100${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`
+      const data = await openGet(conn, `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?${query}`)
+      if (!data) break
+      for (const item of Array.isArray(data.items) ? data.items : []) {
+        if (typeof item?.member_id === 'string' && typeof item.name === 'string' && item.name.trim()) {
+          conn.names.set(item.member_id, { label: item.name.trim(), at: Date.now() })
+        }
+      }
+      const found = conn.names.get(openId)
+      if (found) return found.label
+      if (!data.has_more || typeof data.page_token !== 'string') break
+      pageToken = data.page_token
+    }
+  } catch {
+    // Falls through to the id.
+  }
+  return openId.slice(0, 12)
+}
+
+/** @param {Connection} conn @param {string} chatId */
+async function chatTitleOf(conn, chatId) {
+  const cached = conn.chats.get(chatId)
+  if (cached && Date.now() - cached.at < CHAT_TTL_MS) return cached.title
+  let title = null
+  try {
+    const data = await openGet(conn, `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`)
+    if (typeof data?.name === 'string' && data.name.trim()) title = data.name.trim()
+  } catch {
+    // A group the app may not read keeps no title.
+  }
+  conn.chats.set(chatId, { title, at: Date.now() })
+  return title
+}
+
+/**
+ * The message this one replies to, when someone other than the sender and this app wrote it.
+ * @param {Connection} conn @param {string} parentId @param {string} senderOpenId @param {string} chatId
+ */
+async function quotedOf(conn, parentId, senderOpenId, chatId) {
+  try {
+    const data = await openGet(conn, `/open-apis/im/v1/messages/${encodeURIComponent(parentId)}`)
+    const item = Array.isArray(data?.items) ? data.items[0] : null
+    if (!item || typeof item.body?.content !== 'string') return null
+    const author = item.sender ?? {}
+    if (typeof author.id !== 'string' || author.id === senderOpenId) return null
+    let authorLabel
+    if (author.sender_type === 'app') {
+      if (author.id === conn.appId) return null
+      authorLabel = author.id
+    } else {
+      authorLabel = await nameOf(conn, author.id, chatId)
+    }
+    const text = extractMessageText(item.msg_type ?? 'text', item.body.content, item.mentions)
+    return text ? { authorLabel, text } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The resources a message brings: an image message's image, a file message's file and the images
+ * of a rich text message.
+ * @param {string} messageType @param {string} contentJson
+ * @returns {{ key: string; type: 'image' | 'file'; name: string | null }[]}
+ */
+function resourcesOf(messageType, contentJson) {
+  const content = parseJson(contentJson)
+  if (messageType === 'image' && typeof content.image_key === 'string') {
+    return [{ key: content.image_key, type: 'image', name: null }]
+  }
+  if (messageType === 'file' && typeof content.file_key === 'string') {
+    const name = typeof content.file_name === 'string' && content.file_name ? content.file_name : null
+    return [{ key: content.file_key, type: 'file', name }]
+  }
+  if (messageType !== 'post' || !Array.isArray(content.content)) return []
+  /** @type {{ key: string; type: 'image'; name: null }[]} */
+  const images = []
+  for (const row of content.content) {
+    if (!Array.isArray(row)) continue
+    for (const node of row) {
+      if (node?.tag === 'img' && typeof node.image_key === 'string') {
+        images.push({ key: node.image_key, type: 'image', name: null })
+      }
+    }
+  }
+  return images
+}
+
+/** @param {string} contentType */
+function imageExtension(contentType) {
+  const sub = /^image\/([a-z0-9.+-]+)/i.exec(contentType)?.[1]?.toLowerCase()
+  if (!sub) return ''
+  return sub === 'jpeg' ? '.jpg' : sub === 'svg+xml' ? '.svg' : `.${sub}`
+}
+
+/**
+ * What a message brings to hand to Kettu, each file up to 10 MB: Kettu holds the bytes and the
+ * plugin passes on their handles.
+ * @param {Connection} conn @param {string} messageId @param {string} messageType @param {string} contentJson
+ * @returns {Promise<{ name: string; handle: string }[]>}
+ */
+async function filesOf(conn, messageId, messageType, contentJson) {
+  /** @type {{ name: string; handle: string }[]} */
+  const files = []
+  for (const item of resourcesOf(messageType, contentJson).slice(0, MAX_FILES)) {
+    try {
+      const res = await kettu.call(
+        'network.download',
+        `${conn.origin}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(item.key)}?type=${item.type}`,
+        { headers: { authorization: `Bearer ${await tenantToken(conn)}` }, timeoutMs: DOWNLOAD_TIMEOUT_MS },
+      )
+      if (!res.file) continue
+      const name = item.name ?? `${item.key}${imageExtension(res.headers['content-type'] ?? '')}`
+      files.push({ name, handle: res.file.handle })
+    } catch (error) {
+      console.warn(`Could not read a Feishu ${item.type}: ${errorMessage(error)}`)
+    }
+  }
+  return files
+}
+
+/** @param {Connection} conn @param {FeishuReceiveEvent} envelope */
+async function handleReceiveEvent(conn, envelope) {
   if (envelope.header?.event_type !== 'im.message.receive_v1') return
   const msg = envelope.event?.message
   const sender = envelope.event?.sender
-  if (!msg?.chat_id || !msg.message_id || !msg.content || !sender?.sender_id?.open_id) return
-  if (sender.sender_type === 'app' || sender.sender_type === 'bot') return
+  const senderOpenId = sender?.sender_id?.open_id
+  if (!msg?.chat_id || !msg.message_id || !senderOpenId) return
+  if (sender?.sender_type === 'app' || sender?.sender_type === 'bot') return
 
   const isDirect = msg.chat_type === 'p2p'
   const isGroup = msg.chat_type === 'group'
   if (!isDirect && !isGroup) return
 
-  const text = extractMessageText(msg.message_type ?? 'text', msg.content)
-  if (!text) return
+  const messageType = msg.message_type ?? 'text'
+  const content = msg.content ?? '{}'
+  let text = extractMessageText(messageType, content, msg.mentions)
 
   if (isGroup) {
-    const hasMention = Array.isArray(msg.mentions) && msg.mentions.length > 0
-    const isControl = /^\/(pair|status|stop)\b/i.test(text)
-    if (!hasMention && !isControl) return
+    const mentions = msg.mentions ?? []
+    // Without the bot's open id, any mention counts, as an app only gets group messages that mention it.
+    const mentioned = conn.botOpenId
+      ? mentions.some((mention) => mentionOpenId(mention) === conn.botOpenId)
+      : mentions.length > 0
+    if (!mentioned && !CONTROL_COMMAND.test(text)) return
+    const botMention = mentions.find((mention) => mentionOpenId(mention) === conn.botOpenId)
+    text = commandAfterMention(text, botMention?.name ?? conn.appName)
   }
 
-  const eventId = envelope.header.event_id ?? msg.message_id
-  const threadId = isDirect ? null : msg.root_id || msg.parent_id || msg.message_id
+  const files = await filesOf(conn, msg.message_id, messageType, content)
+  if (!text && files.length === 0) return
 
+  const eventId = envelope.header.event_id ?? msg.message_id
   await kettu.call('bots.inbound', {
-    channel: 'feishu',
+    channel: CHANNEL,
+    connection: conn.id,
     dedupId: `feishu:${eventId}`,
     chatId: msg.chat_id,
-    threadId,
+    threadId: isGroup && msg.thread_id ? msg.thread_id : null,
     messageId: msg.message_id,
-    senderId: sender.sender_id.open_id,
-    senderLabel: sender.sender_id.open_id.slice(0, 12),
+    senderId: senderOpenId,
+    senderLabel: await nameOf(conn, senderOpenId, msg.chat_id),
     isDirect,
     text,
+    chatTitle: isGroup ? await chatTitleOf(conn, msg.chat_id) : null,
+    quoted: msg.parent_id ? await quotedOf(conn, msg.parent_id, senderOpenId, msg.chat_id) : null,
+    ...(files.length > 0 ? { files } : {}),
   })
 }
 
 kettu.on('network.ws.open', async ({ id }) => {
-  if (!running || id !== socketId) return
-  const { domain } = await readCredentials()
-  retryDelayMs = 2_000
-  await reportStatus('connected', `${domain === 'lark' ? 'Lark' : 'Feishu'} WS`)
-  schedulePing(generation)
+  const conn = connectionOfSocket(id)
+  if (!conn) return
+  conn.connected = true
+  conn.retryDelayMs = RETRY_MIN_MS
+  await reportStatus(conn.id, 'connected', `${conn.regionLabel} WS`, identityOf(conn))
+  schedulePing(conn, conn.gen)
 })
 
 kettu.on('network.ws.message', async ({ id, data, encoding }) => {
-  if (!running || id !== socketId) return
+  const conn = connectionOfSocket(id)
+  if (!conn) return
   try {
     const bytes = encoding === 'base64' ? base64Decode(data) : utf8Encode(data)
     const frame = decodeFrame(bytes)
@@ -539,82 +816,149 @@ kettu.on('network.ws.message', async ({ id, data, encoding }) => {
         .catch(() => {})
 
       const parsed = /** @type {FeishuReceiveEvent} */ (JSON.parse(utf8Decode(frame.payload)))
-      await handleReceiveEvent(parsed)
+      await handleReceiveEvent(conn, parsed)
     }
   } catch (error) {
-    console.warn(`Feishu frame decode failed: ${errorMessage(error)}`)
+    console.warn(`Feishu event not delivered: ${errorMessage(error)}`)
   }
 })
 
 kettu.on('network.ws.close', ({ id, reason }) => {
-  if (id !== socketId) return
-  socketId = null
-  clearTimers()
-  if (running) {
-    scheduleReconnect(generation, reason || 'Connection closed')
-  }
+  const conn = connectionOfSocket(id)
+  socketOwners.delete(id)
+  if (!conn) return
+  conn.socketId = null
+  conn.connected = false
+  clearTimers(conn)
+  scheduleReconnect(conn, conn.gen, reason || 'Connection closed')
 })
 
 kettu.on('network.ws.error', ({ id, message }) => {
-  if (id !== socketId) return
+  if (!connectionOfSocket(id)) return
   console.warn(`Feishu WS error: ${message}`)
 })
 
-kettu.on('botChannel.start', async ({ channel }) => {
-  if (channel !== 'feishu') return
-  const gen = ++generation
-  running = true
-  retryDelayMs = 2_000
-  cachedToken = null
-  await connect(gen)
+/** @param {string} connectionId */
+async function stopConnection(connectionId) {
+  const conn = connections.get(connectionId)
+  if (!conn) return
+  connections.delete(connectionId)
+  clearTimers(conn)
+  await closeSocket(conn)
+}
+
+kettu.on('botChannel.start', async ({ channel, connection }) => {
+  if (channel !== CHANNEL) return
+  if (!connection) {
+    console.warn('Feishu channel started without a connection; this Kettu is too old for the plugin')
+    return
+  }
+  await stopConnection(connection.id)
+  const creds = await readCredentials(connection.id)
+  if (!creds.appId || !creds.appSecret) {
+    await reportStatus(connection.id, 'error', 'Missing Feishu App ID or App Secret')
+    return
+  }
+  /** @type {Connection} */
+  const conn = {
+    id: connection.id,
+    gen: ++generation,
+    ...creds,
+    appName: null,
+    botOpenId: null,
+    socketId: null,
+    connected: false,
+    pingTimer: null,
+    reconnectTimer: null,
+    pingIntervalMs: 120_000,
+    retryDelayMs: RETRY_MIN_MS,
+    serviceId: 0,
+    seq: 1n,
+    token: null,
+    names: new Map(),
+    chats: new Map(),
+  }
+  connections.set(conn.id, conn)
+  await reportStatus(conn.id, 'connecting', null)
+  await connect(conn, conn.gen)
 })
 
-kettu.on('botChannel.stop', async ({ channel }) => {
-  if (channel !== 'feishu') return
-  generation++
-  running = false
-  clearTimers()
-  await closeSocket()
-  await reportStatus('off', null)
+kettu.on('botChannel.stop', async ({ channel, connection }) => {
+  if (channel !== CHANNEL || !connection) return
+  await stopConnection(connection)
+  await reportStatus(connection, 'off', null)
 })
 
-kettu.on('botChannel.test', async ({ channel }) => {
-  if (channel !== 'feishu') return undefined
-  const { domain, origin, appId, appSecret } = await readCredentials()
+kettu.on('botChannel.test', async ({ channel, connection }) => {
+  if (channel !== CHANNEL) return undefined
+  if (!connection) return { ok: false, error: 'Update Kettu to connect a Feishu app to a Bot.' }
+  const { origin, appId, appSecret } = await readCredentials(connection.id)
   if (!appId || !appSecret) return { ok: false, error: 'Missing Feishu App ID or App Secret.' }
   try {
-    const res = await kettu.call('network.fetch', `${origin}/open-apis/auth/v3/tenant_access_token/internal`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
-      timeoutMs: 10_000,
-    })
-    /** @type {{ code?: number; msg?: string; tenant_access_token?: string }} */
-    const json = JSON.parse(res.body)
-    if (res.status < 200 || res.status >= 300 || json.code !== 0 || !json.tenant_access_token) {
-      return { ok: false, error: json.msg ?? `HTTP ${res.status}` }
+    const token = await fetchTenantToken(origin, appId, appSecret)
+    let bot
+    try {
+      bot = await fetchBotInfo(origin, token.value)
+    } catch (error) {
+      return { ok: false, error: `Turn on the app's bot capability first. ${errorMessage(error)}` }
     }
-    return { ok: true, label: `${domain === 'lark' ? 'Lark' : 'Feishu'} · ${appId}` }
+    return { ok: true, identity: { id: appId, label: bot.name ?? appId } }
   } catch (error) {
     return { ok: false, error: errorMessage(error) }
   }
 })
 
+/**
+ * What a reply is sent with: the running connection, else the connection's kept credentials.
+ * @param {string} connectionId
+ */
+async function senderFor(connectionId) {
+  const conn = connections.get(connectionId)
+  if (conn) return { origin: conn.origin, token: await tenantToken(conn) }
+  const { origin, appId, appSecret } = await readCredentials(connectionId)
+  if (!appId || !appSecret) throw new Error('Missing Feishu App ID or App Secret')
+  return { origin, token: (await fetchTenantToken(origin, appId, appSecret)).value }
+}
+
+/** @param {string} origin @param {string} token @param {string} url @param {Record<string, unknown>} body */
+async function postOpen(origin, token, url, body) {
+  const res = await kettu.call('network.fetch', `${origin}${url}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+    timeoutMs: 15_000,
+  })
+  return { status: res.status, code: parseJson(res.body).code }
+}
+
 kettu.on('botChannel.reply', async (event) => {
-  if (event.channel !== 'feishu') return
-  const token = await tenantAccessToken()
-  const { origin } = await readCredentials()
+  if (event.channel !== CHANNEL) return
+  if (!event.connection) throw new Error('No Feishu connection to reply on')
+  const { origin, token } = await senderFor(event.connection)
+  const messageId = typeof event.messageId === 'string' && event.messageId ? event.messageId : null
+  const inThread = Boolean(event.threadId)
+
+  if (event.payload.status === 'accepted' && messageId) {
+    const reacted = await postOpen(
+      origin,
+      token,
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+      { reaction_type: { emoji_type: ACK_EMOJI } },
+    ).catch(() => null)
+    if (reacted && reacted.status >= 200 && reacted.status < 300 && reacted.code === 0) return
+  }
+
+  const template =
+    event.payload.status === 'failed'
+      ? 'red'
+      : event.payload.status === 'waiting_user'
+        ? 'orange'
+        : event.payload.status === 'done'
+          ? 'green'
+          : 'blue'
   const chunks = splitChunks(event.payload.body, MAX_CARD_CHARS)
 
   for (let i = 0; i < chunks.length; i++) {
-    const template =
-      event.payload.status === 'failed'
-        ? 'red'
-        : event.payload.status === 'waiting_user'
-          ? 'orange'
-          : event.payload.status === 'done'
-            ? 'green'
-            : 'blue'
     /** @type {Record<string, unknown>} */
     const card = {
       schema: '2.0',
@@ -635,51 +979,24 @@ kettu.on('botChannel.reply', async (event) => {
       }
     }
 
-    const useReplyApi = i === 0 && typeof event.messageId === 'string' && event.messageId.length > 0
+    // The first part quotes the message; in a thread every part stays in it.
+    const useReplyApi = messageId !== null && (i === 0 || inThread)
     const url = useReplyApi
-      ? `${origin}/open-apis/im/v1/messages/${encodeURIComponent(/** @type {string} */ (event.messageId))}/reply`
-      : `${origin}/open-apis/im/v1/messages?receive_id_type=chat_id`
-    const cardBody = useReplyApi
-      ? { msg_type: 'interactive', content: JSON.stringify(card), reply_in_thread: Boolean(event.threadId) }
-      : { receive_id: event.chatId, msg_type: 'interactive', content: JSON.stringify(card) }
+      ? `/open-apis/im/v1/messages/${encodeURIComponent(/** @type {string} */ (messageId))}/reply`
+      : '/open-apis/im/v1/messages?receive_id_type=chat_id'
+    /** @param {string} msgType @param {string} content */
+    const bodyOf = (msgType, content) =>
+      useReplyApi
+        ? { msg_type: msgType, content, reply_in_thread: inThread }
+        : { receive_id: event.chatId, msg_type: msgType, content }
 
-    const res = await kettu.call('network.fetch', url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify(cardBody),
-      timeoutMs: 15_000,
-    })
-    if (res.status >= 200 && res.status < 300) {
-      try {
-        const parsed = /** @type {{ code?: number }} */ (JSON.parse(res.body))
-        if (parsed.code === 0) continue
-      } catch {
-        // Fall through to text fallback.
-      }
-    }
+    const sent = await postOpen(origin, token, url, bodyOf('interactive', JSON.stringify(card)))
+    if (sent.status >= 200 && sent.status < 300 && sent.code === 0) continue
 
-    const fallbackText = `${event.payload.title ? `${event.payload.title}\n` : ''}${chunks[i]}${event.payload.meta ? `\n${event.payload.meta}` : ''}`
-    const textBody = useReplyApi
-      ? { msg_type: 'text', content: JSON.stringify({ text: fallbackText }) }
-      : { receive_id: event.chatId, msg_type: 'text', content: JSON.stringify({ text: fallbackText }) }
-    const fallback = await kettu.call('network.fetch', url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify(textBody),
-      timeoutMs: 15_000,
-    })
-    if (fallback.status < 200 || fallback.status >= 300) {
+    const fallbackText = `${i === 0 && event.payload.title ? `${event.payload.title}\n` : ''}${chunks[i]}${i === chunks.length - 1 && event.payload.meta ? `\n${event.payload.meta}` : ''}`
+    const fallback = await postOpen(origin, token, url, bodyOf('text', JSON.stringify({ text: fallbackText })))
+    if (fallback.status < 200 || fallback.status >= 300 || fallback.code !== 0) {
       throw new Error(`Feishu reply failed with HTTP ${fallback.status}`)
-    }
-  }
-})
-
-kettu.on('settings.changed', async ({ key }) => {
-  if (key === 'domain' || key === 'appId' || key === 'appSecret') {
-    cachedToken = null
-    if (running) {
-      const gen = ++generation
-      await connect(gen)
     }
   }
 })

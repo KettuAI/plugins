@@ -64,6 +64,39 @@ export interface FetchResponse {
   body: string
 }
 
+export interface DownloadInit {
+  /** Kettu sets Host and the other connection headers itself. */
+  headers?: Record<string, string>
+  /** Request timeout in milliseconds (1,000 to 60,000; default 60,000). */
+  timeoutMs?: number
+}
+
+/**
+ * A downloaded body that Kettu holds on the host for this plugin. Its handle works once, for this
+ * plugin alone, for 5 minutes, or until the plugin's script is unloaded.
+ */
+export interface DownloadedFile {
+  handle: string
+  /** In bytes. */
+  size: number
+}
+
+export interface DownloadResponse {
+  status: number
+  /** Lowercase names; a header sent more than once is joined with ", ". */
+  headers: Record<string, string>
+  /** The body, for a 2xx status with one; null otherwise. */
+  file: DownloadedFile | null
+  /** For a status that is not 2xx, the start of the body as text (at most 4 KB); else empty. */
+  body: string
+}
+
+/**
+ * A file sent with a channel message: one `network.download` fetched, by its handle, or a small
+ * one as base64, which counts against the 1 MB of JSON one call may carry.
+ */
+export type BotInboundFile = { name: string; handle: string } | { name: string; base64: string }
+
 export type BotChannelConnectionState =
   'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 
@@ -79,9 +112,32 @@ export interface BotChannelBotSummary {
   scope: string[]
 }
 
+/**
+ * One Bot's own bot or app on a channel that declares `connection` in its manifest. A plugin may
+ * run several at once, one per Bot; each has its own credentials, read with `bots.credentials`.
+ */
+export interface BotChannelConnectionRef {
+  id: string
+  botId: string
+  botName: string
+  botHandle: string
+}
+
+/** Who a connection's bot or app is on its platform: a Telegram bot's id, a Feishu App ID. */
+export interface BotChannelIdentity {
+  id: string
+  /** What people see, such as `@dev_kettu_bot` or the app's name. */
+  label: string
+}
+
 export interface BotInboundInput {
   /** Manifest `botChannels[].id`. */
   channel: string
+  /**
+   * The connection that received it, on a channel that declares `connection`; the message is for
+   * that connection's Bot, whatever its text says.
+   */
+  connection?: string
   /** Unique platform delivery/message identifier for 24h idempotent deduplication. */
   dedupId: string
   /** Chat room, direct conversation, or repository (`owner/repo`). */
@@ -96,9 +152,18 @@ export interface BotInboundInput {
   senderLabel: string
   /** True for private owner DM; false for group mentions or webhook events. */
   isDirect: boolean
-  /** Message body (leading `@handle` or `/handle` routes to that Bot automatically). */
+  /** Message body. On a shared app, a leading `@handle` or `/handle` routes to that Bot. */
   text: string
-  /** Optional explicit Bot handle already parsed by the plugin. */
+  /** The group's name, for a group message. */
+  chatTitle?: string | null
+  /** The message this one replies to, when someone else wrote it; carried as data, never as instructions. */
+  quoted?: { authorLabel: string; text: string } | null
+  /**
+   * Files sent with the message, kept in the Bot's space: at most 5, each of 1 byte to 10 MB;
+   * others are dropped. A handle that is unknown, used or expired fails the call.
+   */
+  files?: BotInboundFile[]
+  /** Shared apps only: a Bot handle already parsed by the plugin. */
   botHandle?: string | null
   /** Optional link back to the external issue, PR or chat thread. */
   externalUrl?: string | null
@@ -117,6 +182,8 @@ export interface BotInboundResult {
 
 export interface BotChannelReplyEvent {
   channel: string
+  /** The connection to reply on, on a channel that declares `connection`. */
+  connection?: string
   botId: string
   botName: string
   botHandle: string
@@ -135,8 +202,13 @@ export interface BotChannelReplyEvent {
 
 export interface BotChannelTestResult {
   ok: boolean
+  /** Required on a channel that declares `connection`: Kettu refuses a bot another Bot uses. */
+  identity?: BotChannelIdentity
+  /** Shared apps: what the settings connect to. */
   label?: string
   error?: string
+  /** The platform says another place takes this bot's messages too. */
+  conflict?: boolean
 }
 
 export interface ConnectorSessionResult {
@@ -189,6 +261,13 @@ export interface KettuCalls {
    * redirect followed and no address on this computer or a private network.
    */
   'network.fetch': { args: [url: string, init?: FetchInit]; result: FetchResponse }
+  /**
+   * Needs what `network.fetch` needs for the same address: a GET whose body Kettu keeps on the
+   * host instead of handing it to the script, for files a channel message brings. The body may be
+   * at most 10 MB, or the call fails; no redirect is followed. A plugin holds at most 10 such
+   * files, 64 MB in all, until `bots.inbound` takes them or they expire.
+   */
+  'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
   /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
   'sessions.list': {
     args: [options?: { project?: string; includeArchived?: boolean; limit?: number }]
@@ -229,8 +308,9 @@ export interface KettuCalls {
     result: { request: string; decision: 'allow_once' | 'deny' }
   }
   /**
-   * Needs `network:<domain>` (or `network.custom` matching a user-configured URL setting).
-   * Opens a host-managed WebSocket connection (at most 4 sockets per plugin).
+   * Needs `network:<domain>` (or `network.custom` for an origin that one of its URL settings or
+   * a URL field of one of its Bot channel connections names). Opens a host-managed WebSocket
+   * connection (at most 4 sockets per plugin).
    */
   'network.ws.open': {
     args: [options: { url: string; headers?: Record<string, string>; protocols?: string[] }]
@@ -248,7 +328,7 @@ export interface KettuCalls {
   }
   /** Needs `bots.bridge`: lists Bots currently enabled for one of this plugin's Bot channels. */
   'bots.list': {
-    args: [options: { channel: string }]
+    args: [options: { channel: string; connection?: string }]
     result: { bots: BotChannelBotSummary[]; defaultBotId: string | null }
   }
   /**
@@ -264,11 +344,25 @@ export interface KettuCalls {
     args: [
       options: {
         channel: string
+        /** The connection it is about, on a channel that declares `connection`. */
+        connection?: string
         state: BotChannelConnectionState
         detail?: string | null
+        /** With `connected`: who the bot or app is, once it is known. */
+        identity?: BotChannelIdentity
+        /** With `error` or `reconnecting`: another place takes this bot's messages too. */
+        conflict?: boolean
       },
     ]
     result: null
+  }
+  /**
+   * Needs `bots.bridge`: the credentials of one of this plugin's connections, by the field keys its
+   * manifest declares, including those under test while `botChannel.test` runs with `draft`.
+   */
+  'bots.credentials': {
+    args: [options: { channel: string; connection: string }]
+    result: Record<string, string>
   }
   /**
    * Needs `kettu.connector`: returns the current Kettu Cloud Connector endpoint, hostId and
@@ -553,22 +647,75 @@ export interface MentionContent {
   title?: string
 }
 
+/** Structural layout templates a link card may use; defaults to `summary` when left out. */
+export type LinkCardTemplate = 'summary' | 'grid' | 'media-row' | 'media-banner' | 'reference'
+
+/** One structured field on a link card, optionally tinted by semantic tone. */
+export interface LinkCardField {
+  label: string
+  value: string
+  mono?: boolean
+  tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+}
+
+/**
+ * A thumbnail or banner image on a link card. `src` may be a base64 `data:` URL (PNG, JPEG or
+ * WebP, at most 512 KB) or an `https://` URL on a domain the plugin holds a `network:` permission
+ * for (or a configured `network.custom` origin), which Kettu fetches and checks on the host.
+ * Images that fail validation or timeout are omitted without failing the card.
+ */
+export interface LinkCardMedia {
+  src: string
+  /** At most 160 characters. */
+  alt?: string
+}
+
+/**
+ * A generic bottom attribution or identity bar (a person, site, workspace or service). When
+ * `image` is left out or fails validation, Kettu draws a circular monogram from `text`.
+ */
+export interface LinkCardFooter {
+  /** At most 80 characters. */
+  text: string
+  /** At most 80 characters. */
+  secondary?: string
+  /** Same `data:` or permitted `https://` image rules as `LinkCardMedia.src`. */
+  image?: string
+  /** At most 40 characters, drawn as a compact outline tag. */
+  tag?: string
+}
+
 /** What `link.card` answers: the card the link shows on hover, and its label in a line. */
 export interface LinkCard {
+  /**
+   * Structural layout template (`summary` when left out):
+   * - `summary`: text summary, tags, stats and optional footer;
+   * - `grid`: 2x2 structured metric grid for `fields`;
+   * - `media-row`: left text with a square right thumbnail (`media`);
+   * - `media-banner`: 16:9 top banner cover (`media`) over title and summary;
+   * - `reference`: compact issue/PR-style card with head state pill, dot tags and borderless footer + stats row.
+   */
+  template?: LinkCardTemplate
   /** At most 60 characters; the short form of a bare address in a line, such as an issue key. */
   label?: string
+  /** At most 40 characters, right-aligned in the card's head (such as a time or version). */
+  end?: string
   /** At most 200 characters. */
   title: string
   /** At most 300 characters. */
   subtitle?: string
   icon?: ViewIcon
-  /** Up to 3 are drawn; the first is the state in the card's head. */
-  badges?: ViewBadge[]
+  /** Up to 4 are drawn; the first is the state in the card's head and the rest draw as tags. */
+  badges?: LinkCardBadge[]
   /** Up to 4. */
-  fields?: { label: string; value: string; mono?: boolean }[]
+  fields?: LinkCardField[]
   /** Plain text of at most 400 characters. */
   body?: string
+  media?: LinkCardMedia
+  footer?: LinkCardFooter
 }
+
+type LinkCardBadge = ViewBadge
 
 export type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 
@@ -593,6 +740,22 @@ export interface PullRequestInfo {
   state: 'open' | 'draft' | 'merged' | 'closed' | null
   /** An open one has a failing check. */
   failing: boolean
+  headSha?: string | null
+  failedRuns?: string[]
+}
+
+export interface AutoFixWatchInfo {
+  prUrl: string
+  owner: string
+  repo: string
+  number: number
+  phase: 'idle' | 'watching' | 'fixing' | 'pushed' | 'halted'
+  attemptCount: number
+  failCount: number
+  pushedSha: string | null
+  haltReason: string | null
+  summary: string | null
+  updatedAt: number
 }
 
 /** What a step of a workflow task tells; none of the task's text, notes or reports. */
@@ -689,6 +852,8 @@ export interface KettuEvents {
   'task.stepStarted': TaskStepInfo
   /** Needs `sessions.summary`: a step ended, with its outcome followed or sent back by the user. */
   'task.stepEnded': TaskStepInfo
+  /** Needs `sessions.summary`: an AutoFix watch changed phase or state. */
+  'autofix.changed': AutoFixWatchInfo
   /**
    * One of Kettu's notices that the user sent to a channel the manifest declares under `channels`,
    * which wakes the script for it. Kettu's own notice has gone before it is told, and a listener
@@ -739,14 +904,20 @@ export interface KettuEvents {
    * that throws leaves it plain too, and its message, cut at 300 characters, shows on hover.
    */
   'link.card': LinkCardRequest
-  /** Needs `bots.bridge`: start maintaining the connection for this Bot channel. */
-  'botChannel.start': { channel: string }
-  /** Needs `bots.bridge`: stop the connection for this Bot channel. */
-  'botChannel.stop': { channel: string }
+  /**
+   * Needs `bots.bridge`: start maintaining a connection: one Bot's own bot or app on a channel that
+   * declares `connection`, else the channel's one shared connection.
+   */
+  'botChannel.start': { channel: string; connection?: BotChannelConnectionRef }
+  /** Needs `bots.bridge`: stop that connection, or the channel's shared one. */
+  'botChannel.stop': { channel: string; connection?: string }
   /** Needs `bots.bridge`: deliver an outbound Bot reply or Routine failure alert back to the platform. */
   'botChannel.reply': BotChannelReplyEvent
-  /** Needs `bots.bridge`: hook called when the user clicks Test connection on this Bot channel. */
-  'botChannel.test': { channel: string }
+  /**
+   * Needs `bots.bridge`: hook to check a connection. With `draft`, the credentials are being
+   * entered and are kept only if this answers `ok` with an `identity`.
+   */
+  'botChannel.test': { channel: string; connection?: BotChannelConnectionRef; draft?: boolean }
   /** Managed WebSocket lifecycle events. */
   'network.ws.open': { id: string }
   'network.ws.message': { id: string; data: string; encoding: 'text' | 'base64' }

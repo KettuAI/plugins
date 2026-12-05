@@ -118,10 +118,10 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('linear'), ['apiKey'])
   assert.deepEqual(requiredOf('sentry'), ['token', 'organization'])
   assert.deepEqual(requiredOf('ntfy'), [])
-  assert.deepEqual(requiredOf('telegram-bot'), ['botToken'])
-  assert.deepEqual(requiredOf('feishu-bot'), ['appId', 'appSecret'])
+  assert.deepEqual(requiredOf('telegram-bot'), [])
+  assert.deepEqual(requiredOf('feishu-bot'), [])
   assert.deepEqual(requiredOf('github-bot'), [])
-  assert.deepEqual(requiredOf('custom-bridge'), ['endpoint'])
+  assert.deepEqual(requiredOf('custom-bridge'), [])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
   for (const name of ['feishu', 'ntfy', 'github-bot']) {
@@ -131,4 +131,66 @@ test('required settings and page views match each plugin', () => {
   }
   assert.equal(viewOf('linear', 'assigned')?.pane, true)
   assert.equal(viewOf('sentry', 'issues')?.pane, true)
+})
+
+// Kettu copies a shared credential to a Bot's connection by key, so the keys are the old settings'.
+const CONNECTIONS = {
+  'telegram-bot': { ownerIdentity: 'platform', fields: { botToken: 'secret' }, required: ['botToken'] },
+  'feishu-bot': {
+    ownerIdentity: 'connection',
+    fields: { domain: 'select', appId: 'string', appSecret: 'secret' },
+    required: ['appId', 'appSecret'],
+  },
+  'custom-bridge': {
+    ownerIdentity: 'connection',
+    fields: { endpoint: 'url', token: 'secret', mode: 'select' },
+    required: ['endpoint'],
+  },
+}
+const BOT_V2 = '>=0.1.50 || 0.0.0'
+
+for (const [name, want] of Object.entries(CONNECTIONS)) {
+  test(`${name}: each Bot connects its own bot or app with the old settings' keys`, () => {
+    const manifest = read(name)
+    const entry = manifest.extensions['sh.kettu']
+    assert.equal(manifest.version, '2.0.0')
+    assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
+    const [channel] = entry.botChannels
+    const { connection } = channel
+    assert.ok(connection, 'declares a connection')
+    assert.equal(connection.ownerIdentity, want.ownerIdentity)
+    for (const text of [connection.noun, connection.help]) {
+      assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'])
+    }
+    for (const noun of Object.values(connection.noun)) assert.ok(noun.length > 0 && noun.length <= 40)
+    for (const help of Object.values(connection.help)) assert.ok(help.length > 0 && help.length <= 300)
+    assert.ok(connection.fields.length > 0 && connection.fields.length <= 8)
+    assert.deepEqual(Object.fromEntries(connection.fields.map((field) => [field.key, field.type])), want.fields)
+    assert.deepEqual(
+      connection.fields.filter((field) => field.required).map((field) => field.key),
+      want.required,
+    )
+    for (const field of connection.fields) {
+      if (field.type === 'select') assert.ok(field.options.some((option) => option.value === field.default))
+      // Kettu shows a connection's fields in the interface language, as its noun and help.
+      const texts = [field.title, field.description, ...(field.options ?? []).map((option) => option.title)]
+      for (const text of texts) {
+        assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'], `${name} ${field.key}`)
+        for (const value of Object.values(text)) assert.ok(value.trim().length > 0 && value.length <= 2000)
+      }
+    }
+    const settingKeys = (entry.settings ?? []).map((setting) => setting.key)
+    assert.ok(Object.keys(want.fields).every((key) => !settingKeys.includes(key)), 'settings no longer hold them')
+    assert.notEqual(channel.capabilities.sharedApp, true)
+    assert.ok(channel.capabilities.replyModes.every((mode) => mode === 'summary' || mode === 'full'))
+  })
+}
+
+test('github-bot: stays the one shared app and needs Kettu with Bot v2', () => {
+  const entry = entryOf('github-bot')
+  const [channel] = entry.botChannels
+  assert.equal(channel.capabilities.sharedApp, true)
+  assert.equal(channel.connection, undefined)
+  assert.equal(entry.kettu, BOT_V2)
+  assert.equal(read('github-bot').version, '1.1.0')
 })

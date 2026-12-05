@@ -1,9 +1,17 @@
 // @ts-check
 
+const CHANNEL = 'telegram'
 const TELEGRAM_API = 'https://api.telegram.org'
 const POLL_TIMEOUT_SEC = 20
 const POLL_FETCH_TIMEOUT_MS = 25_000
 const TELEGRAM_MAX_CHARS = 3900
+const RETRY_MIN_MS = 2_000
+const RETRY_MAX_MS = 30_000
+// The largest file Kettu holds for a plugin that downloads it.
+const MAX_FILE_BYTES = 10 * 1024 * 1024
+const DOWNLOAD_TIMEOUT_MS = 60_000
+const ACK_REACTION = '👌'
+const CONTROL_COMMANDS = new Set(['pair', 'status', 'stop', 'new'])
 
 /**
  * @typedef {{
@@ -18,26 +26,51 @@ const TELEGRAM_MAX_CHARS = 3900
  *   type: 'private' | 'group' | 'supergroup' | 'channel'
  *   title?: string
  * }} TelegramChat
+ * @typedef {{ type: string; offset: number; length: number; user?: TelegramUser }} TelegramEntity
+ * @typedef {{ file_id: string; file_name?: string; mime_type?: string; file_size?: number }} TelegramDocument
+ * @typedef {{ file_id: string; width: number; height: number; file_size?: number }} TelegramPhotoSize
  * @typedef {{
  *   message_id: number
  *   message_thread_id?: number
+ *   is_topic_message?: boolean
  *   from?: TelegramUser
+ *   sender_chat?: TelegramChat
  *   chat: TelegramChat
  *   text?: string
  *   caption?: string
- *   reply_to_message?: { message_id: number; from?: TelegramUser }
+ *   entities?: TelegramEntity[]
+ *   caption_entities?: TelegramEntity[]
+ *   document?: TelegramDocument
+ *   photo?: TelegramPhotoSize[]
+ *   quote?: { text?: string }
+ *   forum_topic_created?: unknown
+ *   reply_to_message?: TelegramMessage
  * }} TelegramMessage
  * @typedef {{ update_id: number; message?: TelegramMessage }} TelegramUpdate
+ * @typedef {{
+ *   id: string
+ *   gen: number
+ *   token: string
+ *   offset: number
+ *   botUserId: number | null
+ *   username: string | null
+ *   healthy: boolean
+ *   retryDelayMs: number
+ *   timerId: number | null
+ * }} Connection
  */
 
-let running = false
+/** @type {Map<string, Connection>} Running connections by id, one per Bot's own Telegram bot. */
+const connections = new Map()
 let generation = 0
-let offset = 0
-/** @type {string | null} */
-let botUsername = null
-let retryDelayMs = 2_000
-/** @type {number | null} */
-let timerId = null
+
+class TelegramError extends Error {
+  /** @param {string} message @param {number} code */
+  constructor(message, code) {
+    super(message)
+    this.code = code
+  }
+}
 
 /** @param {unknown} error */
 function errorMessage(error) {
@@ -66,9 +99,15 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-async function readToken() {
-  const raw = await kettu.call('settings.secret', 'botToken')
-  return typeof raw === 'string' ? raw.trim() : ''
+/** @param {unknown} value */
+function digits(value) {
+  return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined
+}
+
+/** @param {string} connectionId */
+async function readToken(connectionId) {
+  const creds = await kettu.call('bots.credentials', { channel: CHANNEL, connection: connectionId })
+  return typeof creds.botToken === 'string' ? creds.botToken.trim() : ''
 }
 
 /**
@@ -78,232 +117,443 @@ async function readToken() {
  * @param {number} [timeoutMs]
  */
 async function tgRequest(token, method, body, timeoutMs) {
-  const url = `${TELEGRAM_API}/bot${token}/${method}`
-  const response = await kettu.call('network.fetch', url, {
-    method: body === null ? 'GET' : 'POST',
-    headers: body === null ? undefined : { 'content-type': 'application/json' },
-    body: body === null ? undefined : JSON.stringify(body),
-    timeoutMs: timeoutMs ?? 15_000,
-  })
-  /** @type {{ ok?: boolean; result?: unknown; description?: string }} */
+  /** @type {import('../../types/index').FetchResponse} */
+  let response
+  try {
+    response = await kettu.call('network.fetch', `${TELEGRAM_API}/bot${token}/${method}`, {
+      method: body === null ? 'GET' : 'POST',
+      headers: body === null ? undefined : { 'content-type': 'application/json' },
+      body: body === null ? undefined : JSON.stringify(body),
+      timeoutMs: timeoutMs ?? 15_000,
+    })
+  } catch (error) {
+    // Never let the token reach a status line or a log.
+    throw new TelegramError(errorMessage(error).split(token).join('<token>'), 0)
+  }
+  /** @type {{ ok?: boolean; result?: unknown; description?: string; error_code?: number }} */
   let parsed = {}
   try {
     parsed = JSON.parse(response.body)
   } catch {
-    // Non-JSON response falls through to status check.
+    // Non-JSON response falls through to the status check.
   }
   if (response.status < 200 || response.status >= 300 || parsed.ok !== true) {
-    throw new Error(parsed.description ?? `Telegram HTTP ${response.status}`)
+    throw new TelegramError(
+      parsed.description ?? `Telegram HTTP ${response.status}`,
+      parsed.error_code ?? response.status,
+    )
   }
   return parsed.result
 }
 
 /** @param {string} token */
 async function probeMe(token) {
-  const result = /** @type {TelegramUser | undefined} */ (await tgRequest(token, 'getMe', null, 10_000))
-  if (!result || !result.username) throw new Error('Telegram getMe did not return a bot username')
-  return result.username
+  const me = /** @type {TelegramUser | undefined} */ (await tgRequest(token, 'getMe', null, 10_000))
+  if (!me || typeof me.id !== 'number' || !me.username) {
+    throw new Error('Telegram getMe did not return a bot username')
+  }
+  return { userId: me.id, username: me.username, identity: { id: String(me.id), label: `@${me.username}` } }
 }
 
-/** @param {'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'} state @param {string | null} [detail] */
-async function reportStatus(state, detail = null) {
+/** @param {Connection} conn */
+function identityOf(conn) {
+  return conn.botUserId !== null && conn.username
+    ? { id: String(conn.botUserId), label: `@${conn.username}` }
+    : undefined
+}
+
+/**
+ * @param {string} connectionId
+ * @param {import('../../types/index').BotChannelConnectionState} state
+ * @param {string | null} [detail]
+ * @param {{ identity?: { id: string; label: string }; conflict?: boolean }} [extra]
+ */
+async function reportStatus(connectionId, state, detail = null, extra = {}) {
   try {
-    await kettu.call('bots.channelStatus', { channel: 'telegram', state, detail })
+    await kettu.call('bots.channelStatus', {
+      channel: CHANNEL,
+      connection: connectionId,
+      state,
+      detail,
+      ...(extra.identity ? { identity: extra.identity } : {}),
+      ...(extra.conflict ? { conflict: true } : {}),
+    })
   } catch (error) {
     console.warn(`Could not report Telegram status: ${errorMessage(error)}`)
   }
 }
 
-function clearTimer() {
-  if (timerId !== null) {
-    clearTimeout(timerId)
-    timerId = null
+/** @param {Connection} conn */
+function clearTimer(conn) {
+  if (conn.timerId !== null) {
+    clearTimeout(conn.timerId)
+    conn.timerId = null
   }
 }
 
-/** @param {number} gen @param {number} delayMs */
-function schedulePoll(gen, delayMs) {
-  clearTimer()
-  timerId = setTimeout(() => {
-    timerId = null
-    void pollOnce(gen)
+/** @param {Connection} conn @param {number} gen */
+function isCurrent(conn, gen) {
+  return connections.get(conn.id) === conn && conn.gen === gen
+}
+
+/** @param {Connection} conn @param {number} gen @param {number} delayMs */
+function schedulePoll(conn, gen, delayMs) {
+  clearTimer(conn)
+  conn.timerId = setTimeout(() => {
+    conn.timerId = null
+    void pollOnce(conn, gen)
   }, delayMs)
 }
 
-/** @param {string} token @param {TelegramMessage} msg */
-async function handleMessage(token, msg) {
-  if (!msg.from || msg.from.is_bot) return
-  const rawText = (msg.text ?? msg.caption ?? '').trim()
-  if (!rawText) return
+/** @param {TelegramUser} user */
+function displayName(user) {
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim()
+  return fullName || (user.username ? `@${user.username}` : String(user.id))
+}
 
+/**
+ * In a forum topic every message replies to the topic's first message, which is no real reply.
+ * @param {TelegramMessage} msg
+ */
+function repliesToTopicRoot(msg) {
+  const replied = msg.reply_to_message
+  if (!replied || !msg.is_topic_message) return false
+  return replied.forum_topic_created !== undefined || replied.message_id === msg.message_thread_id
+}
+
+/** @param {Connection} conn @param {TelegramMessage} msg @param {string} text */
+function addressedToBot(conn, msg, text) {
+  const name = conn.username ? conn.username.toLowerCase() : null
+  const replied = msg.reply_to_message
+  if (replied && !repliesToTopicRoot(msg) && conn.botUserId !== null && replied.from?.id === conn.botUserId) {
+    return true
+  }
+  const command = /^\/([a-z0-9_]+)(?:@([a-z0-9_]+))?(?:\s|$)/i.exec(text)
+  if (command) {
+    if (command[2]) return command[2].toLowerCase() === name
+    if (CONTROL_COMMANDS.has(command[1].toLowerCase())) return true
+  }
+  if (name && new RegExp(`(^|[^A-Za-z0-9_])@${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'i').test(text)) {
+    return true
+  }
+  const entities = msg.text !== undefined ? msg.entities : msg.caption_entities
+  return (entities ?? []).some(
+    (entity) => entity.type === 'text_mention' && conn.botUserId !== null && entity.user?.id === conn.botUserId,
+  )
+}
+
+/**
+ * The message this one replies to, when someone other than the sender and this bot wrote it.
+ * @param {Connection} conn @param {TelegramMessage} msg
+ */
+function quotedOf(conn, msg) {
+  const replied = msg.reply_to_message
+  if (!replied || repliesToTopicRoot(msg)) return null
+  const author = replied.from
+  if (author && (author.id === msg.from?.id || author.id === conn.botUserId)) return null
+  const authorLabel = replied.sender_chat?.title ?? (author ? displayName(author) : null)
+  const text = (msg.quote?.text ?? replied.text ?? replied.caption ?? '').trim()
+  return authorLabel && text ? { authorLabel, text } : null
+}
+
+/** @param {number | undefined} size */
+const fits = (size) => typeof size !== 'number' || size <= MAX_FILE_BYTES
+
+/**
+ * What a message brings to hand to Kettu: its photo at the largest size that fits and its
+ * document, any kind, each up to 10 MB; Kettu holds the bytes and the plugin passes on their
+ * handles.
+ * @param {string} token @param {TelegramMessage} msg
+ * @returns {Promise<{ name: string; handle: string }[]>}
+ */
+async function filesOf(token, msg) {
+  /** @type {{ fileId: string; name: string; size?: number }[]} */
+  const wanted = []
+  const photo = (msg.photo ?? []).reduce(
+    /** @param {TelegramPhotoSize | null} best @param {TelegramPhotoSize} size */
+    (best, size) =>
+      fits(size.file_size) && (!best || size.width * size.height > best.width * best.height) ? size : best,
+    null,
+  )
+  if (photo) wanted.push({ fileId: photo.file_id, name: `photo-${msg.message_id}.jpg`, size: photo.file_size })
+  if (msg.document) {
+    wanted.push({
+      fileId: msg.document.file_id,
+      name: msg.document.file_name || `file-${msg.message_id}`,
+      size: msg.document.file_size,
+    })
+  }
+  /** @type {{ name: string; handle: string }[]} */
+  const files = []
+  for (const item of wanted) {
+    if (!fits(item.size)) continue
+    try {
+      const file = /** @type {{ file_path?: string } | undefined} */ (
+        await tgRequest(token, 'getFile', { file_id: item.fileId }, 10_000)
+      )
+      if (!file?.file_path) continue
+      const res = await kettu.call('network.download', `${TELEGRAM_API}/file/bot${token}/${file.file_path}`, {
+        timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      })
+      if (res.file) files.push({ name: item.name, handle: res.file.handle })
+    } catch (error) {
+      console.warn(`Could not read a Telegram file: ${errorMessage(error).split(token).join('<token>')}`)
+    }
+  }
+  return files
+}
+
+/** @param {Connection} conn @param {TelegramMessage} msg */
+async function handleMessage(conn, msg) {
+  if (!msg.from || msg.from.is_bot) return
   const isDirect = msg.chat.type === 'private'
   const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup'
   if (!isDirect && !isGroup) return
 
-  let cleanedText = rawText
-  if (isGroup) {
-    const mentionRe = botUsername ? new RegExp(`@${escapeRegExp(botUsername)}\\b`, 'i') : null
-    const repliedToBot =
-      botUsername !== null &&
-      typeof msg.reply_to_message?.from?.username === 'string' &&
-      msg.reply_to_message.from.username.toLowerCase() === botUsername.toLowerCase()
-    const isControlCmd = /^\/(pair|status|stop)(?:@[a-z0-9_]+)?\b/i.test(rawText)
-    if (!isControlCmd && !repliedToBot && !(mentionRe && mentionRe.test(rawText))) {
-      return
-    }
-    if (mentionRe) cleanedText = rawText.replace(mentionRe, '').trim()
-    if (!cleanedText) return
-  }
+  const text = (msg.text ?? msg.caption ?? '').trim()
+  if (isGroup && !addressedToBot(conn, msg, text)) return
 
-  const fullName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' ').trim()
-  const baseSender = fullName || (msg.from.username ? `@${msg.from.username}` : String(msg.from.id))
-  const senderLabel = isGroup && msg.chat.title ? `${baseSender} · ${msg.chat.title}` : baseSender
+  const files = await filesOf(conn.token, msg)
+  if (!text && files.length === 0) return
 
-  const threadId = isDirect
-    ? null
-    : msg.message_thread_id !== undefined
-      ? String(msg.message_thread_id)
-      : msg.reply_to_message
-        ? String(msg.reply_to_message.message_id)
-        : String(msg.message_id)
+  // message_thread_id also marks reply chains outside forums, where Telegram refuses it back.
+  const topic = msg.is_topic_message && typeof msg.message_thread_id === 'number' ? msg.message_thread_id : null
+  const chatId = String(msg.chat.id)
 
-  // Fire-and-forget typing indicator before routing to Kettu.
-  void tgRequest(token, 'sendChatAction', { chat_id: String(msg.chat.id), action: 'typing' }, 8_000).catch(
-    () => {},
-  )
+  void tgRequest(
+    conn.token,
+    'sendChatAction',
+    { chat_id: chatId, action: 'typing', ...(topic !== null ? { message_thread_id: topic } : {}) },
+    8_000,
+  ).catch(() => {})
 
   await kettu.call('bots.inbound', {
-    channel: 'telegram',
-    dedupId: `telegram:${msg.chat.id}:${msg.message_id}`,
-    chatId: String(msg.chat.id),
-    threadId,
+    channel: CHANNEL,
+    connection: conn.id,
+    dedupId: `telegram:${chatId}:${msg.message_id}`,
+    chatId,
+    threadId: topic !== null ? `${chatId}:${topic}` : null,
     messageId: String(msg.message_id),
     senderId: String(msg.from.id),
-    senderLabel,
+    senderLabel: displayName(msg.from),
     isDirect,
-    text: cleanedText,
+    text,
+    chatTitle: isGroup ? (msg.chat.title ?? null) : null,
+    quoted: quotedOf(conn, msg),
+    ...(files.length > 0 ? { files } : {}),
   })
 }
 
-/** @param {number} gen */
-async function pollOnce(gen) {
-  if (!running || gen !== generation) return
-  const token = await readToken()
-  if (!token) {
-    running = false
-    await reportStatus('error', 'Missing Telegram bot token')
-    return
-  }
+/** @param {Connection} conn @param {number} gen */
+async function pollOnce(conn, gen) {
+  if (!isCurrent(conn, gen)) return
   try {
     const query =
       `timeout=${POLL_TIMEOUT_SEC}&allowed_updates=${encodeURIComponent(JSON.stringify(['message']))}` +
-      (offset > 0 ? `&offset=${offset}` : '')
+      (conn.offset > 0 ? `&offset=${conn.offset}` : '')
     const updates = /** @type {TelegramUpdate[]} */ (
-      await tgRequest(token, `getUpdates?${query}`, null, POLL_FETCH_TIMEOUT_MS)
+      await tgRequest(conn.token, `getUpdates?${query}`, null, POLL_FETCH_TIMEOUT_MS)
     )
-    if (!running || gen !== generation) return
+    if (!isCurrent(conn, gen)) return
 
-    if (retryDelayMs > 2_000) {
-      retryDelayMs = 2_000
-      await reportStatus('connected', botUsername ? `@${botUsername}` : null)
+    conn.retryDelayMs = RETRY_MIN_MS
+    if (!conn.healthy) {
+      conn.healthy = true
+      await reportStatus(conn.id, 'connected', conn.username ? `@${conn.username}` : null, {
+        identity: identityOf(conn),
+      })
     }
 
     if (Array.isArray(updates)) {
       let advanced = false
       for (const update of updates) {
-        if (typeof update.update_id === 'number' && update.update_id + 1 > offset) {
-          offset = update.update_id + 1
+        if (typeof update.update_id === 'number' && update.update_id + 1 > conn.offset) {
+          conn.offset = update.update_id + 1
           advanced = true
         }
         if (update.message) {
-          await handleMessage(token, update.message)
+          try {
+            await handleMessage(conn, update.message)
+          } catch (error) {
+            console.warn(`Telegram message not delivered: ${errorMessage(error)}`)
+          }
         }
       }
       if (advanced) {
-        await kettu.call('storage.set', 'offset', offset).catch(() => {})
+        await kettu.call('storage.set', `offset:${conn.id}`, conn.offset).catch(() => {})
       }
     }
 
-    if (running && gen === generation) {
-      schedulePoll(gen, 50)
-    }
+    if (isCurrent(conn, gen)) schedulePoll(conn, gen, 50)
   } catch (error) {
-    if (!running || gen !== generation) return
+    if (!isCurrent(conn, gen)) return
     const msg = errorMessage(error)
+    const code = error instanceof TelegramError ? error.code : 0
+    conn.healthy = false
+    if (code === 401) {
+      // A revoked or wrong token never starts working again by itself.
+      connections.delete(conn.id)
+      await reportStatus(conn.id, 'error', msg)
+      return
+    }
     console.warn(`Telegram poll error: ${msg}`)
-    await reportStatus('reconnecting', msg)
-    const delay = retryDelayMs
-    retryDelayMs = Math.min(30_000, retryDelayMs * 2)
-    schedulePoll(gen, delay)
+    // 409: another getUpdates poller or a webhook takes this bot's updates too.
+    await reportStatus(conn.id, 'reconnecting', msg, code === 409 ? { conflict: true } : {})
+    const delay = conn.retryDelayMs
+    conn.retryDelayMs = Math.min(RETRY_MAX_MS, conn.retryDelayMs * 2)
+    schedulePoll(conn, gen, delay)
   }
 }
 
-async function startChannel() {
-  const gen = ++generation
-  running = true
-  retryDelayMs = 2_000
-  clearTimer()
-
-  const token = await readToken()
+/** @param {import('../../types/index').BotChannelConnectionRef} ref */
+async function startConnection(ref) {
+  stopConnection(ref.id)
+  const token = await readToken(ref.id)
   if (!token) {
-    running = false
-    await reportStatus('error', 'Missing Telegram bot token')
+    await reportStatus(ref.id, 'error', 'Missing Telegram bot token')
     return
   }
-
-  await reportStatus('connecting', null)
-  const storedOffset = await kettu.call('storage.get', 'offset').catch(() => null)
-  if (typeof storedOffset === 'number' && Number.isFinite(storedOffset) && storedOffset > offset) {
-    offset = storedOffset
+  /** @type {Connection} */
+  const conn = {
+    id: ref.id,
+    gen: ++generation,
+    token,
+    offset: 0,
+    botUserId: null,
+    username: null,
+    healthy: false,
+    retryDelayMs: RETRY_MIN_MS,
+    timerId: null,
   }
+  connections.set(conn.id, conn)
+  await reportStatus(conn.id, 'connecting', null)
+  await connectOnce(conn, conn.gen)
+}
 
+/**
+ * Learns who the bot is and where its updates start, then polls; retries until it can.
+ * @param {Connection} conn @param {number} gen
+ */
+async function connectOnce(conn, gen) {
+  if (!isCurrent(conn, gen)) return
   try {
-    const username = await probeMe(token)
-    if (!running || gen !== generation) return
-    botUsername = username
-    await reportStatus('connected', `@${username}`)
-    schedulePoll(gen, 20)
+    const me = await probeMe(conn.token)
+    if (!isCurrent(conn, gen)) return
+    conn.botUserId = me.userId
+    conn.username = me.username
+
+    const stored = await kettu.call('storage.get', `offset:${conn.id}`).catch(() => null)
+    if (typeof stored === 'number' && Number.isFinite(stored) && stored > 0) {
+      conn.offset = stored
+    } else {
+      // A bot connected for the first time skips what was sent to it before.
+      const last = /** @type {TelegramUpdate[]} */ (
+        await tgRequest(conn.token, 'getUpdates?offset=-1&timeout=0', null, 10_000)
+      )
+      const latest = Array.isArray(last) ? last.at(-1) : undefined
+      if (typeof latest?.update_id === 'number') conn.offset = latest.update_id + 1
+      await kettu.call('storage.set', `offset:${conn.id}`, conn.offset).catch(() => {})
+    }
+    if (!isCurrent(conn, gen)) return
+    conn.healthy = true
+    conn.retryDelayMs = RETRY_MIN_MS
+    await reportStatus(conn.id, 'connected', `@${me.username}`, { identity: me.identity })
+    schedulePoll(conn, gen, 20)
   } catch (error) {
-    if (!running || gen !== generation) return
-    running = false
-    await reportStatus('error', errorMessage(error))
+    if (!isCurrent(conn, gen)) return
+    const msg = errorMessage(error)
+    const code = error instanceof TelegramError ? error.code : 0
+    if (code === 401) {
+      connections.delete(conn.id)
+      await reportStatus(conn.id, 'error', msg)
+      return
+    }
+    await reportStatus(conn.id, 'reconnecting', msg, code === 409 ? { conflict: true } : {})
+    const delay = conn.retryDelayMs
+    conn.retryDelayMs = Math.min(RETRY_MAX_MS, conn.retryDelayMs * 2)
+    clearTimer(conn)
+    conn.timerId = setTimeout(() => {
+      conn.timerId = null
+      void connectOnce(conn, gen)
+    }, delay)
   }
 }
 
-async function stopChannel() {
-  generation++
-  running = false
-  clearTimer()
-  await reportStatus('off', null)
+/** @param {string} connectionId */
+function stopConnection(connectionId) {
+  const conn = connections.get(connectionId)
+  if (!conn) return
+  clearTimer(conn)
+  connections.delete(connectionId)
 }
 
-kettu.on('botChannel.start', async ({ channel }) => {
-  if (channel !== 'telegram') return
-  await startChannel()
+/**
+ * The forum topic a reply goes to, from a thread key made of the chat id and the topic id.
+ * @param {string | null} threadId @param {string} chatId
+ */
+function topicOf(threadId, chatId) {
+  const match = typeof threadId === 'string' ? /^(-?\d+):(\d+)$/.exec(threadId) : null
+  return match && match[1] === chatId ? Number(match[2]) : undefined
+}
+
+kettu.on('botChannel.start', async ({ channel, connection }) => {
+  if (channel !== CHANNEL) return
+  if (!connection) {
+    console.warn('Telegram channel started without a connection; this Kettu is too old for the plugin')
+    return
+  }
+  await startConnection(connection)
 })
 
-kettu.on('botChannel.stop', async ({ channel }) => {
-  if (channel !== 'telegram') return
-  await stopChannel()
+kettu.on('botChannel.stop', async ({ channel, connection }) => {
+  if (channel !== CHANNEL || !connection) return
+  stopConnection(connection)
+  await reportStatus(connection, 'off', null)
 })
 
-kettu.on('botChannel.test', async ({ channel }) => {
-  if (channel !== 'telegram') return undefined
-  const token = await readToken()
+kettu.on('botChannel.test', async ({ channel, connection }) => {
+  if (channel !== CHANNEL) return undefined
+  if (!connection) return { ok: false, error: 'Update Kettu to connect a Telegram bot to a Bot.' }
+  const token = await readToken(connection.id)
   if (!token) return { ok: false, error: 'Missing Telegram bot token.' }
   try {
-    const username = await probeMe(token)
-    botUsername = username
-    return { ok: true, label: `@${username}` }
+    const me = await probeMe(token)
+    const hook = /** @type {{ url?: string } | undefined} */ (await tgRequest(token, 'getWebhookInfo', null, 10_000))
+    if (hook?.url) {
+      return {
+        ok: false,
+        identity: me.identity,
+        conflict: true,
+        error: `${me.identity.label} sends its messages to a webhook. Remove the webhook (deleteWebhook) to use the bot here.`,
+      }
+    }
+    return { ok: true, identity: me.identity }
   } catch (error) {
     return { ok: false, error: errorMessage(error) }
   }
 })
 
 kettu.on('botChannel.reply', async (event) => {
-  if (event.channel !== 'telegram') return
-  const token = await readToken()
-  if (!token) return
+  if (event.channel !== CHANNEL) return
+  if (!event.connection) throw new Error('No Telegram connection to reply on')
+  const token = connections.get(event.connection)?.token || (await readToken(event.connection))
+  if (!token) throw new Error('Missing Telegram bot token')
+
+  const replyTo = digits(event.messageId)
+  const topic = topicOf(event.threadId, event.chatId)
+
+  if (event.payload.status === 'accepted' && replyTo !== undefined) {
+    try {
+      await tgRequest(token, 'setMessageReaction', {
+        chat_id: event.chatId,
+        message_id: replyTo,
+        reaction: [{ type: 'emoji', emoji: ACK_REACTION }],
+      })
+      return
+    } catch {
+      // Reactions can be off in a chat; the acknowledgement then goes as a message.
+    }
+  }
 
   const header = event.payload.title ? `${event.payload.title}\n` : ''
   const footer = event.payload.meta ? `\n\n${event.payload.meta}` : ''
@@ -311,28 +561,17 @@ kettu.on('botChannel.reply', async (event) => {
   if (!full) return
 
   const chunks = splitChunks(full, TELEGRAM_MAX_CHARS)
-  const replyTo = event.messageId && /^\d+$/.test(event.messageId) ? Number(event.messageId) : undefined
-  const threadId = event.threadId && /^\d+$/.test(event.threadId) ? Number(event.threadId) : undefined
-
   for (let i = 0; i < chunks.length; i++) {
     /** @type {Record<string, unknown>} */
     const body = {
       chat_id: event.chatId,
       text: chunks[i],
-      disable_web_page_preview: true,
+      link_preview_options: { is_disabled: true },
     }
-    if (i === 0 && replyTo !== undefined && Number.isFinite(replyTo)) {
-      body.reply_to_message_id = replyTo
+    if (i === 0 && replyTo !== undefined) {
+      body.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true }
     }
-    if (threadId !== undefined && Number.isFinite(threadId)) {
-      body.message_thread_id = threadId
-    }
+    if (topic !== undefined) body.message_thread_id = topic
     await tgRequest(token, 'sendMessage', body, 15_000)
-  }
-})
-
-kettu.on('settings.changed', async ({ key }) => {
-  if (key === 'botToken' && running) {
-    await startChannel()
   }
 })
