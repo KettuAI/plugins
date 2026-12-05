@@ -346,17 +346,24 @@ kettu.on('link.card', async ({ url }) => {
  * @param {import('../../types/index').ViewRequest} request
  * @returns {Promise<import('../../types/index').ViewData>}
  */
-async function viewData({ view, params }) {
+async function viewData({ view, params, locale }) {
   const token = ((await kettu.call('settings.secret', 'token')) ?? '').trim()
   const slug = String(await kettu.call('settings.get', 'organization')).trim()
   if (view === 'issues') {
     if (token === '' || slug === '') {
+      // 未完成配置时引导前往 Marketplace 插件页（不再指向旧版设置插件入口）。
       return {
         rows: [],
-        empty: {
-          title: 'Connect Sentry',
-          description: 'Open Settings › Plugins › Sentry and add your organization’s slug and an auth token.',
-        },
+        empty:
+          locale === 'zh-CN'
+            ? {
+                title: '连接 Sentry',
+                description: '在 Marketplace 中打开 Sentry 插件页，填写组织标识并添加 Auth Token。',
+              }
+            : {
+                title: 'Connect Sentry',
+                description: 'Open Sentry in Marketplace and add your organization’s slug and an auth token.',
+              },
       }
     }
     const project = String(await kettu.call('settings.get', 'project')).trim()

@@ -298,16 +298,23 @@ kettu.on('link.card', async ({ match, url }) => {
  * @param {import('../../types/index').ViewRequest} request
  * @returns {Promise<import('../../types/index').ViewData>}
  */
-async function viewData({ view, params }) {
+async function viewData({ view, params, locale }) {
   if (view === 'assigned') {
     const stored = await kettu.call('settings.secret', 'apiKey')
     if (!stored || stored.trim() === '') {
+      // 未配置密钥时引导前往 Marketplace 插件页（不再指向旧版设置插件入口）。
       return {
         rows: [],
-        empty: {
-          title: 'Add your Linear API key',
-          description: 'Open Settings › Plugins › Linear and paste a personal API key.',
-        },
+        empty:
+          locale === 'zh-CN'
+            ? {
+                title: '请添加 Linear API 密钥',
+                description: '在 Marketplace 中打开 Linear 插件页并粘贴个人 API 密钥。',
+              }
+            : {
+                title: 'Add your Linear API key',
+                description: 'Open Linear in Marketplace and paste a personal API key.',
+              },
       }
     }
     const issues = await assigned(50)

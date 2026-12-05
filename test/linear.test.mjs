@@ -235,6 +235,11 @@ test('the list without a key explains what to do instead of failing', async () =
   const list = await plugin.hook('view.data', { view: 'assigned', params: {}, locale: 'en' })
   assert.deepEqual(list.rows, [])
   assert.match(list.empty.title, /Add your Linear API key/)
+  assert.match(list.empty.description, /Marketplace/)
+  assert.ok(!list.empty.description.includes('Settings › Plugins'))
+  // 校验中文界面下的空态提示指向 Marketplace 插件页。
+  const listZh = await plugin.hook('view.data', { view: 'assigned', params: {}, locale: 'zh-CN' })
+  assert.match(listZh.empty.description, /Marketplace/)
   assert.equal(plugin.requests.length, 0)
 })
 

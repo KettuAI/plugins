@@ -328,7 +328,11 @@ kettu.on('view.data', async ({ locale }) => {
   try {
     const state = await fetchConnectorState()
     if (!state.signedIn) {
-      return { text: words.signIn, actions: [] }
+      // `actions` 类型视图要求至少返回 1 个动作，未登录时提供禁用按钮避免被宿主判为无效视图。
+      return {
+        text: words.signIn,
+        actions: [{ id: 'test', label: words.refresh, icon: 'reload', primary: true, disabled: true }],
+      }
     }
     if (!state.ok) {
       return {
