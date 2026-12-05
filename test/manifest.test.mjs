@@ -5,7 +5,17 @@ import { test } from 'node:test'
 import { loadPlugin } from '../test-support/harness.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
-const NAMES = ['ntfy', 'feishu', 'linear', 'sentry', 'telegram-bot', 'feishu-bot', 'github-bot', 'custom-bridge']
+const NAMES = [
+  'ntfy',
+  'feishu',
+  'linear',
+  'sentry',
+  'telegram-bot',
+  'feishu-bot',
+  'discord-bot',
+  'github-bot',
+  'custom-bridge',
+]
 const LISTENERS = {
   mentions: 'mention.search',
   links: 'link.card',
@@ -28,6 +38,7 @@ const EXPECTED_CATEGORIES = {
   sentry: 'development',
   'telegram-bot': 'bots',
   'feishu-bot': 'bots',
+  'discord-bot': 'bots',
   'github-bot': 'bots',
   'custom-bridge': 'bots',
 }
@@ -160,6 +171,7 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('ntfy'), [])
   assert.deepEqual(requiredOf('telegram-bot'), [])
   assert.deepEqual(requiredOf('feishu-bot'), [])
+  assert.deepEqual(requiredOf('discord-bot'), [])
   assert.deepEqual(requiredOf('github-bot'), [])
   assert.deepEqual(requiredOf('custom-bridge'), [])
 
@@ -181,6 +193,12 @@ const CONNECTIONS = {
     fields: { domain: 'select', appId: 'string', appSecret: 'secret' },
     required: ['appId', 'appSecret'],
   },
+  'discord-bot': {
+    version: '1.0.0',
+    ownerIdentity: 'platform',
+    fields: { botToken: 'secret' },
+    required: ['botToken'],
+  },
   'custom-bridge': {
     ownerIdentity: 'connection',
     fields: { endpoint: 'url', token: 'secret', mode: 'select' },
@@ -193,7 +211,7 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
   test(`${name}: each Bot connects its own bot or app with the old settings' keys`, () => {
     const manifest = read(name)
     const entry = manifest.extensions['sh.kettu']
-    assert.equal(manifest.version, '1.1.1')
+    assert.equal(manifest.version, want.version ?? '1.1.1')
     assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
     const [channel] = entry.botChannels
     const { connection } = channel
