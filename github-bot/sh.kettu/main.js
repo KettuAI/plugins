@@ -12,7 +12,7 @@
 const GITHUB_API = 'https://api.github.com'
 const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.2.3'
+const USER_AGENT = 'kettu-github-bot/1.2.4'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
@@ -229,11 +229,11 @@ function parseConfig(creds) {
     ),
   ]
 
-  const intervalSec = Number(creds.pollInterval ?? '60')
+  const intervalSec = Number(creds.pollInterval ?? '30')
   const pollIntervalMs =
     Number.isFinite(intervalSec) && intervalSec >= 15 && intervalSec <= 3600
       ? Math.round(intervalSec * 1000)
-      : 60_000
+      : 30_000
 
   return {
     mode,

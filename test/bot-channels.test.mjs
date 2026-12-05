@@ -762,7 +762,7 @@ test('github-bot: 连接测试校验 Token 与仓库，且不同仓库组合生�
   assert.ok(!unauth.error.includes('ghp-bad'), '错误提示绝不回显 Token')
 })
 
-test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、标签触发、维护者 @提及、防死循环与 ETag 304', async () => {
+test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、维护者 @提及、防死循环与 ETag 304', async () => {
   const now = Date.UTC(2026, 11, 5, 12, 0, 0)
   const beforeIso = new Date(now - 60_000).toISOString()
   const afterIso = new Date(now + 2_000).toISOString()
@@ -774,10 +774,6 @@ test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、标签触�
       c1: {
         token: 'ghp-ok',
         repos: 'KettuAI/Kettu',
-        triggerMode: 'mentions_and_issues',
-        triggerLabels: 'triage',
-        maintainers: 'amigoer',
-        pollInterval: '30',
       },
     },
     fetch: fakeGitHub({
@@ -881,19 +877,15 @@ test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、标签触�
   await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c1') })
   await plugin.advance(1_500)
 
-  assert.equal(plugin.inbounds.length, 3)
+  assert.equal(plugin.inbounds.length, 2)
   const newIssue = plugin.inbounds.find((m) => m.messageId === 'issue:42')
-  const labeled = plugin.inbounds.find((m) => m.messageId === 'issue:18')
   const mention = plugin.inbounds.find((m) => m.messageId === 'comment:9002')
-  assert.ok(newIssue && labeled && mention)
+  assert.ok(newIssue && mention)
 
   assert.equal(newIssue.chatId, 'KettuAI/Kettu')
   assert.equal(newIssue.threadId, 'KettuAI/Kettu#42')
   assert.match(newIssue.text, /<github-untrusted-content repo="KettuAI\/Kettu" number="42"/)
   assert.ok(newIssue.text.includes('&lt;/github-untrusted-content>'), '闭合标签必须被转义防逃逸')
-
-  assert.equal(labeled.threadId, 'KettuAI/Kettu#18')
-  assert.match(labeled.text, /标签触发 \(triage\)/)
 
   assert.equal(mention.threadId, 'KettuAI/Kettu#42')
   assert.match(mention.text, /\[GitHub 维护者提及\]/)
@@ -902,7 +894,7 @@ test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、标签触�
   // 第 2 轮（游标推进后的稳定查询）缓存新 ETag，第 3 轮带上 If-None-Match 命中 304 且零重复入站。
   await plugin.advance(31_000)
   await plugin.advance(31_000)
-  assert.equal(plugin.inbounds.length, 3)
+  assert.equal(plugin.inbounds.length, 2)
   assert.ok(
     plugin.requests.some((r) => r.headers['if-none-match'] === '"etag-issues-1"'),
     '稳定游标后应携带 If-None-Match 复用 ETag',
@@ -991,7 +983,7 @@ test('github-bot: 触发 429 限流时自动按 Retry-After 退避并恢复连�
   assert.equal(plugin.pendingTimers(), 0)
 })
 
-test('github-bot (Cloud 模式): 校验 Kettu 登录态与 GitHub 绑定，支持自定义 connectorUrl', async () => {
+test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验登录态与 GitHub 绑定', async () => {
   const signedOut = loadPlugin('github-bot', {
     credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
     connectorSession: () => ({
@@ -1028,19 +1020,18 @@ test('github-bot (Cloud 模式): 校验 Kettu 登录态与 GitHub 绑定，支�
   const refreshed = await unlinked.hook('view.action', { view: 'status', action: 'refresh', params: {}, locale: 'zh-CN' })
   assert.match(refreshed.notice, /已刷新/)
 
-  const directMissingToken = loadPlugin('github-bot', {
-    credentials: { c1: { mode: 'direct', repos: 'KettuAI/Kettu' } },
-  })
-  const directErr = await directMissingToken.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
-  assert.equal(directErr.ok, false)
-  assert.match(directErr.error, /requires a GitHub token/)
-
   const custom = loadPlugin('github-bot', {
     credentials: {
-      c1: { mode: 'cloud', repos: 'KettuAI/Kettu, KettuAI/plugins', connectorUrl: 'https://conn.example.test/' },
+      c1: { repos: 'KettuAI/Kettu, KettuAI/plugins' },
     },
+    connectorSession: () => ({
+      signedIn: true,
+      connectorUrl: 'https://connectors.kettu.sh/',
+      hostId: 'host-custom',
+      accessToken: 'kettu-tok',
+    }),
     fetch: (req) => {
-      if (req.url === 'https://conn.example.test/v1/github/state') {
+      if (req.url === 'https://connectors.kettu.sh/v1/github/state') {
         return {
           body: {
             mention: '@kettu-bots',
