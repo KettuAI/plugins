@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "telegram-bot",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Bidirectional Telegram Bot channel for Kettu Bots over direct long polling. No public domain, webhook, or cloud relay required.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/telegram-bot",
@@ -10,6 +10,7 @@
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Telegram Bot", "zh-CN": "Telegram Bot 渠道" },
       "description": {
         "en": "Bidirectional Telegram Bot channel for Kettu Bots over direct long polling from this computer.",
@@ -18,15 +19,6 @@
       "script": "./sh.kettu/main.js",
       "api": 1,
       "permissions": ["bots.bridge", "network:api.telegram.org"],
-      "settings": [
-        {
-          "key": "botToken",
-          "type": "secret",
-          "required": true,
-          "title": "Bot token",
-          "description": "Token from @BotFather on Telegram. Stored in the system key store and shared across your Bots."
-        }
-      ],
       "botChannels": [
         {
           "id": "telegram",
@@ -42,6 +34,23 @@
             "group": true,
             "pairing": true,
             "replyModes": ["summary", "full"]
+          },
+          "connection": {
+            "noun": { "en": "bot", "zh-CN": "机器人" },
+            "help": {
+              "en": "Create a bot with @BotFather on Telegram (/newbot) and paste its token here. Each Bot needs a Telegram bot of its own.",
+              "zh-CN": "在 Telegram 里找 @BotFather 发送 /newbot 创建机器人，把它给的 token 粘贴到这里。每个 Bot 用一个自己的 Telegram 机器人。"
+            },
+            "fields": [
+              {
+                "key": "botToken",
+                "type": "secret",
+                "required": true,
+                "title": "Bot token",
+                "description": "Token from @BotFather. Kept in this computer's key store."
+              }
+            ],
+            "ownerIdentity": "platform"
           }
         }
       ]

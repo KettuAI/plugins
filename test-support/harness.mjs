@@ -34,7 +34,8 @@ function customOrigin(raw) {
 /**
  * Loads `<root>/<name>/<script>` as the manifest names it.
  *
- * options.settings and options.secrets are the user's values by key, options.fetch answers
+ * options.settings and options.secrets are the user's values by key, options.credentials holds
+ * each Bot channel connection's credentials by connection id, options.fetch answers
  * `network.fetch` with `{ status, headers?, body }` (an object body is sent as JSON), and
  * options.answer answers `requests.answer`.
  */
@@ -47,8 +48,12 @@ export function loadPlugin(name, options = {}) {
   const domains = permissions.filter((p) => p.startsWith('network:')).map((p) => p.slice(8))
   const hasCustomNetwork = permissions.includes('network.custom')
   const declared = new Map((entry.settings ?? []).map((setting) => [setting.key, setting]))
+  const connectionFields = (entry.botChannels ?? []).flatMap((channel) =>
+    (channel.connection?.fields ?? []).map((field) => ({ channel: channel.id, field })),
+  )
 
   const settings = { ...options.settings }
+  const credentials = { ...options.credentials }
   const secrets = { ...options.secrets }
   const storage = new Map()
   const listeners = new Map()
@@ -74,6 +79,14 @@ export function loadPlugin(name, options = {}) {
       const val = key in settings ? settings[key] : setting.default
       const origin = customOrigin(val)
       if (origin) origins.push(origin)
+    }
+    // Like the host, the address fields of every connection's credentials open their origins.
+    for (const values of Object.values(credentials)) {
+      for (const { field } of connectionFields) {
+        if (field.type !== 'url') continue
+        const origin = customOrigin(values?.[field.key])
+        if (origin) origins.push(origin)
+      }
     }
     return origins
   }
@@ -179,6 +192,18 @@ export function loadPlugin(name, options = {}) {
       inbounds.push(json(msg))
       return json((await options.inbound?.(msg)) ?? { accepted: true, action: 'routed', botId: 'bot-1' })
     },
+    'bots.credentials': (opts = {}) => {
+      need('bots.bridge')
+      const channel = (entry.botChannels ?? []).find((item) => item.id === opts.channel)
+      if (!channel?.connection) throw new Error(`Channel "${opts.channel}" declares no connection`)
+      const values = credentials[opts.connection]
+      if (!values) throw new Error('Unknown connection')
+      const out = {}
+      for (const field of channel.connection.fields) {
+        if (typeof values[field.key] === 'string' && values[field.key] !== '') out[field.key] = values[field.key]
+      }
+      return out
+    },
     'bots.channelStatus': (status) => {
       need('bots.bridge')
       channelStatuses.push(json(status))
@@ -259,6 +284,7 @@ export function loadPlugin(name, options = {}) {
     clock,
     setSetting: (key, value) => void (settings[key] = value),
     setSecret: (key, value) => void (secrets[key] = value),
+    setCredentials: (connection, values) => void (credentials[connection] = values),
     /** The listeners' answers for an event, in the order they were added. */
     async emit(event, payload) {
       const out = []

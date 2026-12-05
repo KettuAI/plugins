@@ -5,7 +5,7 @@ When you mention @kettu-bots on an Issue or Pull Request, the connector verifies
 Set it up
 1. Sign in to your Kettu account in Settings > Account and link your GitHub account on the Kettu Connectors page.
 2. Install the Kettu GitHub App on the repositories you want to allow.
-3. Open any Bot in Kettu, go to Channels, turn on GitHub, optionally restrict repository scopes (owner/repo), and pick a public reply policy (Review in Kettu first, Auto reply, or Kettu only).
+3. Open any Bot in Kettu, go to Settings, then Entries, turn on GitHub, optionally restrict repository scopes (owner/repo), and pick how replies are posted (review in Kettu first, post at once, or keep in Kettu). All your Bots share this one app, so a comment names the Bot by its handle.
 4. Comment @kettu-bots <handle> <task> on an Issue or PR to trigger that Bot.
 
 What it may do
