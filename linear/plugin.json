@@ -1,15 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "linear",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Work with Linear issues from Kettu. Mention them in a message, see them as references in replies, give agents tools to search, read, create and comment on issues, and list the issues assigned to you.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/linear",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
+  "keywords": ["kettu", "linear", "issues", "development", "project-management"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "category": "development",
       "title": { "en": "Linear", "zh-CN": "Linear" },
       "description": {
         "en": "Work with Linear issues from Kettu. Mention them in a message, see them as references in replies, give agents tools to search, read, create and comment on issues, and list the issues assigned to you.",

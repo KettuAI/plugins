@@ -1,15 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Connect Kettu Bots to GitHub Issues and Pull Requests via @kettu-bots mentions over an outbound WebSocket without storing code or prompts in the cloud.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
+  "keywords": ["kettu", "bot", "bot-channel", "github", "issues", "pull-requests"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "category": "bots",
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot 渠道" },
       "description": {

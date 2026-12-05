@@ -5,7 +5,17 @@ import { test } from 'node:test'
 import { loadPlugin } from '../test-support/harness.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
-const NAMES = ['ntfy', 'feishu', 'linear', 'sentry', 'telegram-bot', 'feishu-bot', 'github-bot', 'custom-bridge']
+const NAMES = [
+  'ntfy',
+  'feishu',
+  'linear',
+  'sentry',
+  'telegram-bot',
+  'feishu-bot',
+  'discord-bot',
+  'github-bot',
+  'custom-bridge',
+]
 const LISTENERS = {
   mentions: 'mention.search',
   links: 'link.card',
@@ -20,12 +30,29 @@ const entryOf = (name) => read(name).extensions['sh.kettu']
 const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
 const SETTING_TYPES = new Set(['boolean', 'string', 'select', 'secret', 'url'])
 const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
+// Marketplace v2 约定的官方插件场景分类映射。
+const EXPECTED_CATEGORIES = {
+  ntfy: 'notifications',
+  feishu: 'notifications',
+  linear: 'development',
+  sentry: 'development',
+  'telegram-bot': 'bots',
+  'feishu-bot': 'bots',
+  'discord-bot': 'bots',
+  'github-bot': 'bots',
+  'custom-bridge': 'bots',
+}
+const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])
 
 test('the folders are the plugins the README lists', () => {
   const folders = readdirSync(ROOT).filter((name) => existsSync(path.join(ROOT, name, 'plugin.json')))
   assert.deepEqual(folders.sort(), [...NAMES].sort())
-  const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  for (const name of NAMES) assert.ok(readme.includes(`(${name}/README.md)`), name)
+  for (const file of ['README.md', 'README.zh-CN.md']) {
+    const readme = readFileSync(path.join(ROOT, file), 'utf8')
+    for (const name of NAMES) assert.ok(readme.includes(`(${name}/README.md)`), `${file}: ${name}`)
+    // 确认根目录中英文文档已同步到 Marketplace v2 安装入口路径。
+    assert.ok(readme.includes('Marketplace › Discover › Plugins'), `${file}: Marketplace v2 install path`)
+  }
 })
 
 for (const name of NAMES) {
@@ -34,10 +61,32 @@ for (const name of NAMES) {
     const entry = manifest.extensions['sh.kettu']
     assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
     assert.equal(manifest.name, name)
-    assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
+    assert.match(manifest.version, /^1\.\d+\.\d+$/)
     assert.ok(manifest.description.length > 0 && manifest.license === 'MIT')
+    assert.ok(
+      Array.isArray(manifest.keywords) &&
+        manifest.keywords.length > 0 &&
+        manifest.keywords.every((word) => typeof word === 'string' && word.trim().length > 0),
+      `${name} keywords`,
+    )
     assert.deepEqual([entry.format, entry.api, entry.script], [1, 1, './sh.kettu/main.js'])
+    // 校验插件声明的 Marketplace v2 场景分类合法且准确。
+    assert.ok(ALLOWED_CATEGORIES.has(entry.category), `${name} category ${entry.category}`)
+    assert.equal(entry.category, EXPECTED_CATEGORIES[name], `${name} expected category`)
     assert.ok(entry.permissions.every((p) => permission.test(p)), entry.permissions.join())
+    // 校验不存在重复权限，也不存在已被同族通配符 `network:*.domain` 严格覆盖的子域名冗余权限。
+    assert.equal(new Set(entry.permissions).size, entry.permissions.length, `${name} duplicate permissions`)
+    const wildcards = entry.permissions
+      .filter((p) => p.startsWith('network:*.'))
+      .map((p) => p.slice('network:*.'.length))
+    for (const p of entry.permissions) {
+      if (!p.startsWith('network:') || p.startsWith('network:*.')) continue
+      const host = p.slice('network:'.length)
+      assert.ok(
+        !wildcards.some((base) => host.endsWith(`.${base}`)),
+        `${name}: redundant network permission ${p} already covered by wildcard`,
+      )
+    }
     for (const text of [entry.title, entry.description]) assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'])
     for (const group of ['views', 'actions', 'mentions', 'channels', 'botChannels']) {
       for (const item of entry[group] ?? []) {
@@ -70,6 +119,8 @@ for (const name of NAMES) {
     const source = readFileSync(file, 'utf8')
     assert.ok(source.startsWith('// @ts-check\n'))
     assert.ok(statSync(file).size < 64 * 1024)
+    // 校验插件脚本内不再残留已下线的旧版设置路径提示。
+    assert.ok(!/Settings\s*[›>]\s*Plugins/i.test(source), `${name} script still references Settings > Plugins`)
     const plugin = loadPlugin(name)
     for (const [group, event] of Object.entries(LISTENERS)) {
       if ((entry[group] ?? []).length > 0) assert.match(source, new RegExp(`kettu\\.on\\('${event.replace('.', '\\.')}'`), `${group} need ${event}`)
@@ -120,6 +171,7 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('ntfy'), [])
   assert.deepEqual(requiredOf('telegram-bot'), [])
   assert.deepEqual(requiredOf('feishu-bot'), [])
+  assert.deepEqual(requiredOf('discord-bot'), [])
   assert.deepEqual(requiredOf('github-bot'), [])
   assert.deepEqual(requiredOf('custom-bridge'), [])
 
@@ -141,6 +193,12 @@ const CONNECTIONS = {
     fields: { domain: 'select', appId: 'string', appSecret: 'secret' },
     required: ['appId', 'appSecret'],
   },
+  'discord-bot': {
+    version: '1.0.0',
+    ownerIdentity: 'platform',
+    fields: { botToken: 'secret' },
+    required: ['botToken'],
+  },
   'custom-bridge': {
     ownerIdentity: 'connection',
     fields: { endpoint: 'url', token: 'secret', mode: 'select' },
@@ -153,7 +211,7 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
   test(`${name}: each Bot connects its own bot or app with the old settings' keys`, () => {
     const manifest = read(name)
     const entry = manifest.extensions['sh.kettu']
-    assert.equal(manifest.version, '1.1.0')
+    assert.equal(manifest.version, want.version ?? '1.1.1')
     assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
     const [channel] = entry.botChannels
     const { connection } = channel
@@ -192,5 +250,5 @@ test('github-bot: stays the one shared app and needs Kettu with Bot v2', () => {
   assert.equal(channel.capabilities.sharedApp, true)
   assert.equal(channel.connection, undefined)
   assert.equal(entry.kettu, BOT_V2)
-  assert.equal(read('github-bot').version, '1.1.0')
+  assert.equal(read('github-bot').version, '1.1.1')
 })

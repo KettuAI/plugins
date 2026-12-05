@@ -1,15 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sentry",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Work with Sentry issues from Kettu. Mention them in a message, see them as references in replies, give agents tools to list, read and resolve issues, and browse unresolved issues beside the session.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/sentry",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
+  "keywords": ["kettu", "sentry", "errors", "monitoring", "development"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "category": "development",
       "title": { "en": "Sentry", "zh-CN": "Sentry" },
       "description": {
         "en": "Work with Sentry issues from Kettu. Mention them in a message, see them as references in replies, give agents tools to list, read and resolve issues, and browse unresolved issues beside the session.",

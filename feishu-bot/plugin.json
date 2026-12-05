@@ -1,15 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "feishu-bot",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/feishu-bot",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
+  "keywords": ["kettu", "bot", "bot-channel", "feishu", "lark", "messaging"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "category": "bots",
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Feishu / Lark Bot", "zh-CN": "飞书 / Lark Bot 渠道" },
       "description": {
@@ -20,8 +22,6 @@
       "api": 1,
       "permissions": [
         "bots.bridge",
-        "network:open.feishu.cn",
-        "network:open.larksuite.com",
         "network:*.feishu.cn",
         "network:*.larksuite.com"
       ],

@@ -733,6 +733,26 @@ test('github-bot: connects via connector.session, acks deliveries and sends WS r
   await plugin.emit('botChannel.stop', { channel: 'github' })
 })
 
+test('github-bot: 未登录状态视图仍返回有效动作按钮以通过 actions 视图校验', async () => {
+  const plugin = loadPlugin('github-bot', {
+    connectorSession: () => ({
+      signedIn: false,
+      connectorUrl: 'https://connectors.kettu.sh',
+      hostId: 'host-test-1',
+      accessToken: null,
+    }),
+  })
+  const viewEn = await plugin.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.match(viewEn.text, /Sign in/)
+  assert.equal(viewEn.actions.length, 1)
+  assert.equal(viewEn.actions[0].disabled, true)
+
+  const viewZh = await plugin.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
+  assert.match(viewZh.text, /登录 Kettu 账号/)
+  assert.equal(viewZh.actions.length, 1)
+  assert.equal(viewZh.actions[0].disabled, true)
+})
+
 // --- Custom Bridge --------------------------------------------------------------------------
 
 test('custom-bridge: each connection uses its own endpoint, token and mode', async () => {
@@ -829,4 +849,496 @@ test('custom-bridge: each connection uses its own endpoint, token and mode', asy
   await plugin.emit('botChannel.stop', { channel: 'custom', connection: 'c2' })
   assert.equal(plugin.pendingTimers(), 0)
   assert.equal(plugin.wsSockets.size, 0)
+})
+
+// --- Discord --------------------------------------------------------------------------------
+
+const DC_BOTS = {
+  'dc-tok-a': { id: '100001', username: 'dev_kettu', discriminator: '0', bot: true },
+  'dc-tok-b': { id: '200002', username: 'ops_kettu', discriminator: '0', bot: true },
+  'dc-user-tok': { id: '300003', username: 'not_a_bot', discriminator: '0', bot: false },
+}
+
+function discord({ channels = {}, attachments = {}, reactions = true, rateLimitOnce = false } = {}) {
+  let limited = rateLimitOnce
+  return (req) => {
+    if (req.download) {
+      return attachments[req.url] ?? { status: 404, body: 'missing' }
+    }
+    const auth = req.headers.authorization ?? ''
+    const token = auth.startsWith('Bot ') ? auth.slice(4) : ''
+    const me = DC_BOTS[token]
+    if (!me) return { status: 401, body: { code: 0, message: '401: Unauthorized' } }
+
+    const path = req.url.replace(/^https:\/\/discord\.com\/api\/v10/, '')
+    if (path === '/users/@me') return { body: me }
+    if (path === '/gateway/bot') {
+      return { body: { url: `wss://gateway.discord.gg?bot=${me.id}`, shards: 1 } }
+    }
+    const chMatch = /^\/channels\/([^/]+)$/.exec(path)
+    if (chMatch && req.method === 'GET') {
+      return channels[chMatch[1]] ? { body: channels[chMatch[1]] } : { status: 404, body: { message: 'Unknown Channel' } }
+    }
+    if (/^\/channels\/[^/]+\/typing$/.test(path) && req.method === 'POST') {
+      return { status: 204, body: '' }
+    }
+    if (/^\/channels\/[^/]+\/messages\/[^/]+\/reactions\/[^/]+\/@me$/.test(path) && req.method === 'PUT') {
+      return reactions ? { status: 204, body: '' } : { status: 403, body: { message: 'Missing Permissions' } }
+    }
+    if (/^\/channels\/[^/]+\/messages$/.test(path) && req.method === 'POST') {
+      if (limited) {
+        limited = false
+        return { status: 429, headers: { 'retry-after': '0.3' }, body: { message: 'You are being rate limited.', retry_after: 0.3 } }
+      }
+      return { status: 200, body: { id: 'm-sent-1' } }
+    }
+    return { status: 404, body: { message: 'Not Found' } }
+  }
+}
+
+async function startDiscord(plugin, id, { heartbeatInterval = 40_000, sessionId = `sess-${id}` } = {}) {
+  const botId = id === 'c1' ? '100001' : '200002'
+  const username = id === 'c1' ? 'dev_kettu' : 'ops_kettu'
+  const before = new Set(plugin.wsSockets.keys())
+  await plugin.emit('botChannel.start', { channel: 'discord', connection: ref(id) })
+  const socket = [...plugin.wsSockets.values()].find((s) => !before.has(s.id))
+  assert.ok(socket, `socket for ${id}`)
+  await plugin.emit('network.ws.open', { id: socket.id })
+  await plugin.emit('network.ws.message', {
+    id: socket.id,
+    encoding: 'text',
+    data: JSON.stringify({ op: 10, d: { heartbeat_interval: heartbeatInterval } }),
+  })
+  await plugin.emit('network.ws.message', {
+    id: socket.id,
+    encoding: 'text',
+    data: JSON.stringify({
+      op: 0,
+      s: 1,
+      t: 'READY',
+      d: {
+        session_id: sessionId,
+        resume_gateway_url: 'wss://gateway-us-east1-b.discord.gg',
+        user: { id: botId, username, discriminator: '0', bot: true },
+      },
+    }),
+  })
+  return socket.id
+}
+
+const dcDispatch = (plugin, socketId, t, d, s) =>
+  plugin.emit('network.ws.message', {
+    id: socketId,
+    encoding: 'text',
+    data: JSON.stringify({ op: 0, s, t, d }),
+  })
+
+test('discord-bot: test validates bot token and rejects invalid or non-bot tokens', async () => {
+  const plugin = loadPlugin('discord-bot', {
+    credentials: {
+      c1: { botToken: 'dc-tok-a' },
+      bad: { botToken: 'dc-secret-bad' },
+      user: { botToken: 'dc-user-tok' },
+    },
+    fetch: discord(),
+  })
+  assert.deepEqual(await plugin.hook('botChannel.test', { channel: 'discord', connection: ref('c1'), draft: true }), {
+    ok: true,
+    identity: { id: '100001', label: '@dev_kettu' },
+  })
+  const bad = await plugin.hook('botChannel.test', { channel: 'discord', connection: ref('bad') })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.identity, undefined)
+  assert.ok(!bad.error.includes('dc-secret-bad'), 'token never leaks into error text')
+  const nonBot = await plugin.hook('botChannel.test', { channel: 'discord', connection: ref('user') })
+  assert.equal(nonBot.ok, false)
+  assert.match(nonBot.error, /not belong to a Discord bot/)
+})
+
+test('discord-bot: Gateway identify, channel/thread routing, mentions, commands and quotes work per connection', async () => {
+  const plugin = loadPlugin('discord-bot', {
+    credentials: {
+      c1: { botToken: 'dc-tok-a' },
+      c2: { botToken: 'dc-tok-b' },
+    },
+    fetch: discord({
+      channels: {
+        'th-99': { id: 'th-99', type: 11, name: 'deploy-hotfix', parent_id: 'ch-eng', guild_id: 'g-1' },
+      },
+    }),
+  })
+  const devSocket = await startDiscord(plugin, 'c1')
+  const opsSocket = await startDiscord(plugin, 'c2')
+
+  const identifies = plugin.wsSent.map((f) => JSON.parse(f.data)).filter((p) => p.op === 2)
+  assert.equal(identifies.length, 2)
+  assert.equal(identifies[0].d.intents, 37377)
+  assert.equal(identifies[0].d.token, 'dc-tok-a')
+  assert.equal(identifies[1].d.token, 'dc-tok-b')
+
+  assert.deepEqual(
+    plugin.channelStatuses.filter((s) => s.state === 'connected').map((s) => [s.connection, s.identity]),
+    [
+      ['c1', { id: '100001', label: '@dev_kettu' }],
+      ['c2', { id: '200002', label: '@ops_kettu' }],
+    ],
+  )
+
+  await dcDispatch(
+    plugin,
+    devSocket,
+    'GUILD_CREATE',
+    {
+      id: 'g-1',
+      name: 'Kettu HQ',
+      channels: [{ id: 'ch-eng', type: 0, name: 'engineering' }],
+    },
+    2,
+  )
+
+  // 普通闲聊与机器人消息应被忽略。
+  await dcDispatch(
+    plugin,
+    devSocket,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-1',
+      channel_id: 'ch-eng',
+      guild_id: 'g-1',
+      type: 0,
+      author: { id: 'u-alice', username: 'alice', global_name: 'Alice' },
+      content: 'anyone free for coffee?',
+      mentions: [],
+    },
+    3,
+  )
+  await dcDispatch(
+    plugin,
+    devSocket,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-2',
+      channel_id: 'ch-eng',
+      guild_id: 'g-1',
+      type: 0,
+      author: { id: '999', username: 'ci_bot', bot: true },
+      content: '<@100001> build failed',
+      mentions: [{ id: '100001', username: 'dev_kettu' }],
+    },
+    4,
+  )
+  // 频道内提及并回复他人消息：保留提及名称，附带 quoted。
+  await dcDispatch(
+    plugin,
+    devSocket,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-3',
+      channel_id: 'ch-eng',
+      guild_id: 'g-1',
+      type: 19,
+      author: { id: 'u-alice', username: 'alice', global_name: 'Alice' },
+      member: { nick: 'Alice Eng' },
+      content: '<@!100001> check this alert cc <@u-bob>',
+      mentions: [
+        { id: '100001', username: 'dev_kettu', global_name: 'Dev' },
+        { id: 'u-bob', username: 'bob', global_name: 'Bob' },
+      ],
+      referenced_message: {
+        id: 'm-0',
+        channel_id: 'ch-eng',
+        author: { id: 'u-bob', username: 'bob', global_name: 'Bob' },
+        content: 'disk reached 96% on node-2',
+      },
+    },
+    5,
+  )
+  // 子区中 @Bot + 控制命令：归属父频道 chatId、保留子区 threadId 并剥离前导提及。
+  await dcDispatch(
+    plugin,
+    devSocket,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-4',
+      channel_id: 'th-99',
+      guild_id: 'g-1',
+      type: 0,
+      author: { id: 'u-alice', username: 'alice' },
+      content: '<@100001> /stop',
+      mentions: [{ id: '100001', username: 'dev_kettu', global_name: 'Dev' }],
+    },
+    6,
+  )
+  // 回复机器人自身消息应放行，但自身消息不计入 quoted。
+  await dcDispatch(
+    plugin,
+    devSocket,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-5',
+      channel_id: 'ch-eng',
+      guild_id: 'g-1',
+      type: 19,
+      author: { id: 'u-alice', username: 'alice' },
+      content: 'ship it',
+      mentions: [],
+      referenced_message: {
+        id: 'm-bot-prev',
+        channel_id: 'ch-eng',
+        author: { id: '100001', username: 'dev_kettu', bot: true },
+        content: 'Ready to merge?',
+      },
+    },
+    7,
+  )
+  // 私聊 DM：无 guild_id，透传 /pair 命令。
+  await dcDispatch(
+    plugin,
+    opsSocket,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-dm',
+      channel_id: 'dm-1',
+      type: 0,
+      author: { id: 'u-bob', username: 'bob', global_name: 'Bob' },
+      content: '/pair 654321',
+    },
+    2,
+  )
+
+  assert.deepEqual(
+    plugin.inbounds.map((m) => [m.messageId, m.connection]),
+    [
+      ['m-3', 'c1'],
+      ['m-4', 'c1'],
+      ['m-5', 'c1'],
+      ['m-dm', 'c2'],
+    ],
+  )
+  const [ask, threadCmd, replyBot, dm] = plugin.inbounds
+  assert.equal(ask.text, '@Dev check this alert cc @Bob')
+  assert.equal(ask.senderLabel, 'Alice Eng')
+  assert.equal(ask.chatId, 'ch-eng')
+  assert.equal(ask.threadId, null)
+  assert.equal(ask.chatTitle, 'Kettu HQ / #engineering')
+  assert.deepEqual(ask.quoted, { authorLabel: 'Bob', text: 'disk reached 96% on node-2' })
+
+  assert.equal(threadCmd.chatId, 'ch-eng', 'threads share their parent channel approval group')
+  assert.equal(threadCmd.threadId, 'th-99')
+  assert.equal(threadCmd.chatTitle, 'Kettu HQ / #engineering')
+  assert.equal(threadCmd.text, '/stop')
+
+  assert.equal(replyBot.quoted, null)
+  assert.equal(replyBot.text, 'ship it')
+
+  assert.equal(dm.isDirect, true)
+  assert.equal(dm.chatId, 'dm-1')
+  assert.equal(dm.threadId, null)
+  assert.equal(dm.chatTitle, null)
+  assert.equal(dm.text, '/pair 654321')
+
+  await plugin.emit('botChannel.stop', { channel: 'discord', connection: 'c1' })
+  await plugin.emit('botChannel.stop', { channel: 'discord', connection: 'c2' })
+  assert.equal(plugin.pendingTimers(), 0)
+  assert.equal(plugin.wsSockets.size, 0)
+})
+
+test('discord-bot: downloads up to 5 CDN attachments within 10 MB and skips oversize or foreign URLs', async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+  const plugin = loadPlugin('discord-bot', {
+    credentials: { c1: { botToken: 'dc-tok-a' } },
+    fetch: discord({
+      attachments: {
+        'https://cdn.discordapp.com/attachments/1/2/shot.png': { body: png },
+        'https://media.discordapp.net/attachments/1/3/trace.log': { body: 'panic: boom\n' },
+      },
+    }),
+  })
+  const socketId = await startDiscord(plugin, 'c1')
+
+  await dcDispatch(
+    plugin,
+    socketId,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-att-1',
+      channel_id: 'dm-1',
+      type: 0,
+      author: { id: 'u-alice', username: 'alice' },
+      content: '',
+      attachments: [
+        { id: 'a1', filename: 'shot.png', size: png.length, url: 'https://cdn.discordapp.com/attachments/1/2/shot.png' },
+        { id: 'a2', filename: 'huge.bin', size: 11 * 1024 * 1024, url: 'https://cdn.discordapp.com/attachments/1/2/huge.bin' },
+        { id: 'a3', filename: 'evil.txt', size: 10, url: 'https://evil.example/evil.txt' },
+        { id: 'a4', filename: 'trace.log', size: 12, proxy_url: 'https://media.discordapp.net/attachments/1/3/trace.log' },
+      ],
+    },
+    2,
+  )
+  // 只有失败的附件且无文本时不投递。
+  await dcDispatch(
+    plugin,
+    socketId,
+    'MESSAGE_CREATE',
+    {
+      id: 'm-att-2',
+      channel_id: 'dm-1',
+      type: 0,
+      author: { id: 'u-alice', username: 'alice' },
+      content: '',
+      attachments: [{ id: 'a5', filename: 'gone.txt', size: 20, url: 'https://cdn.discordapp.com/attachments/1/4/gone.txt' }],
+    },
+    3,
+  )
+
+  assert.equal(plugin.inbounds.length, 1)
+  const [msg] = plugin.inbounds
+  assert.equal(msg.messageId, 'm-att-1')
+  assert.deepEqual(
+    msg.files.map((f) => f.name),
+    ['shot.png', 'trace.log'],
+  )
+  assert.deepEqual(plugin.handed(msg.files[0].handle).bytes, png)
+  assert.equal(plugin.handed(msg.files[1].handle).bytes.toString('utf8'), 'panic: boom\n')
+  await plugin.emit('botChannel.stop', { channel: 'discord', connection: 'c1' })
+})
+
+test('discord-bot: replies react on accept, route to threads, close fenced code across chunks and retry 429', async () => {
+  const plugin = loadPlugin('discord-bot', {
+    credentials: { c1: { botToken: 'dc-tok-a' } },
+    fetch: discord({ rateLimitOnce: true }),
+  })
+
+  // 1. accepted 状态使用 👌 表情回应，发往 threadId 对应的子区。
+  await plugin.emit(
+    'botChannel.reply',
+    replyEvent({
+      channel: 'discord',
+      connection: 'c1',
+      chatId: 'ch-eng',
+      threadId: 'th-99',
+      messageId: 'm-4',
+      payload: { body: 'Received', status: 'accepted' },
+    }),
+  )
+  assert.ok(
+    plugin.requests.some(
+      (r) => r.method === 'PUT' && r.url.includes('/channels/th-99/messages/m-4/reactions/%F0%9F%91%8C/@me'),
+    ),
+  )
+
+  // 2. 长代码块分片 + 429 自动重试 + allowed_mentions 禁用全员提及 + 第一片引用原消息。
+  const longCode = `\`\`\`ts\n${'const x = 1234567890;\n'.repeat(110)}\`\`\``
+  const replyPromise = plugin.emit(
+    'botChannel.reply',
+    replyEvent({
+      channel: 'discord',
+      connection: 'c1',
+      chatId: 'ch-eng',
+      threadId: 'th-99',
+      messageId: 'm-4',
+      payload: { title: 'Patch', body: longCode, status: 'done', meta: '3s' },
+    }),
+  )
+  await plugin.advance(500)
+  await replyPromise
+
+  const posts = plugin.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/channels/th-99/messages'))
+  // 首次 429 + 重试成功 + 后续分片。
+  assert.ok(posts.length >= 3, `expected retry + multiple chunks, got ${posts.length}`)
+  const firstSent = posts[1].body
+  const secondSent = posts[2].body
+  assert.deepEqual(firstSent.message_reference, { message_id: 'm-4', fail_if_not_exists: false })
+  assert.deepEqual(firstSent.allowed_mentions, { parse: [], replied_user: false })
+  assert.ok(firstSent.content.length <= 2000)
+  assert.ok(firstSent.content.endsWith('```'), 'first chunk closes open code fence')
+  assert.ok(secondSent.content.startsWith('```ts\n'), 'second chunk reopens code fence with language')
+  assert.equal(secondSent.message_reference, undefined, 'only the first chunk quotes the trigger message')
+})
+
+test('discord-bot: falls back to text when reaction is forbidden and re-identifies after non-resumable INVALID_SESSION', async () => {
+  const plugin = loadPlugin('discord-bot', {
+    credentials: { c1: { botToken: 'dc-tok-a' } },
+    fetch: discord({ reactions: false }),
+  })
+  // 无 ADD_REACTIONS 权限（403）时，accepted 回执优雅降级为普通消息回复。
+  await plugin.emit(
+    'botChannel.reply',
+    replyEvent({
+      channel: 'discord',
+      connection: 'c1',
+      chatId: 'ch-eng',
+      messageId: 'm-10',
+      payload: { body: 'Working on it.', status: 'accepted' },
+    }),
+  )
+  const fallback = plugin.requests.find((r) => r.method === 'POST' && r.url.endsWith('/channels/ch-eng/messages'))
+  assert.ok(fallback, 'falls back to posting a message when reaction fails')
+  assert.equal(fallback.body.content, 'Working on it.')
+  assert.deepEqual(fallback.body.message_reference, { message_id: 'm-10', fail_if_not_exists: false })
+
+  // 收到不可恢复的 op 9 INVALID_SESSION (d: false) 时清空旧会话并走全新 IDENTIFY。
+  const firstSocket = await startDiscord(plugin, 'c1', { heartbeatInterval: 20_000, sessionId: 'sess-stale' })
+  await plugin.emit('network.ws.message', {
+    id: firstSocket,
+    encoding: 'text',
+    data: JSON.stringify({ op: 9, d: false }),
+  })
+  await plugin.advance(2_100)
+  const [freshSocket] = [...plugin.wsSockets.values()]
+  assert.ok(freshSocket)
+  assert.equal(freshSocket.url, 'wss://gateway.discord.gg/?v=10&encoding=json')
+  await plugin.emit('network.ws.open', { id: freshSocket.id })
+  await plugin.emit('network.ws.message', {
+    id: freshSocket.id,
+    encoding: 'text',
+    data: JSON.stringify({ op: 10, d: { heartbeat_interval: 20_000 } }),
+  })
+  const identify = JSON.parse(plugin.wsSent.at(-1).data)
+  assert.equal(identify.op, 2, 're-identifies after non-resumable INVALID_SESSION')
+
+  await plugin.emit('botChannel.stop', { channel: 'discord', connection: 'c1' })
+  assert.equal(plugin.pendingTimers(), 0)
+  assert.equal(plugin.wsSockets.size, 0)
+})
+
+test('discord-bot: resumes after heartbeat timeout and stops cleanly on disallowed intents (4014)', async () => {
+  const plugin = loadPlugin('discord-bot', {
+    credentials: { c1: { botToken: 'dc-tok-a' } },
+    fetch: discord(),
+  })
+  const firstSocket = await startDiscord(plugin, 'c1', { heartbeatInterval: 10_000, sessionId: 'sess-keep' })
+  // 推进 5s 触发首次心跳，不回 ACK，再推进 10s 触发僵尸连接超时重连。
+  await plugin.advance(5_000)
+  const hb = plugin.wsSent.map((f) => JSON.parse(f.data)).filter((p) => p.op === 1)
+  assert.equal(hb.length, 1)
+  assert.equal(hb[0].d, 1)
+
+  await plugin.advance(10_000)
+  assert.equal(plugin.wsSockets.has(firstSocket), false, 'stale socket closed on missed ACK')
+  // 等待退避重连，打开 resume_gateway_url 并发送 op 6 RESUME。
+  await plugin.advance(2_100)
+  const [secondSocket] = [...plugin.wsSockets.values()]
+  assert.ok(secondSocket, 'reconnected socket opened')
+  assert.equal(secondSocket.url, 'wss://gateway-us-east1-b.discord.gg/?v=10&encoding=json')
+  await plugin.emit('network.ws.open', { id: secondSocket.id })
+  await plugin.emit('network.ws.message', {
+    id: secondSocket.id,
+    encoding: 'text',
+    data: JSON.stringify({ op: 10, d: { heartbeat_interval: 10_000 } }),
+  })
+  const resume = JSON.parse(plugin.wsSent.at(-1).data)
+  assert.deepEqual(resume, {
+    op: 6,
+    d: { token: 'dc-tok-a', session_id: 'sess-keep', seq: 1 },
+  })
+  await dcDispatch(plugin, secondSocket.id, 'RESUMED', {}, 2)
+  assert.equal(plugin.channelStatuses.at(-1).state, 'connected')
+
+  // 收到 4014（未开启 Message Content Intent）时停止重连并上报错误。
+  await plugin.emit('network.ws.close', { id: secondSocket.id, code: 4014, reason: 'Disallowed intent(s).' })
+  const last = plugin.channelStatuses.at(-1)
+  assert.equal(last.state, 'error')
+  assert.match(last.detail, /Message Content Intent/)
+  assert.equal(plugin.pendingTimers(), 0, 'fatal close code schedules no reconnect')
 })

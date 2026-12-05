@@ -1,15 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "feishu",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Send Kettu notices to Feishu or Lark. Posts the notices you pick to a group as message cards, through a custom bot.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/feishu",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
+  "keywords": ["kettu", "feishu", "lark", "notifications", "alerts", "webhook"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
+      "category": "notifications",
       "title": { "en": "Feishu / Lark notifications", "zh-CN": "飞书 / Lark 通知" },
       "description": {
         "en": "Send Kettu notices to Feishu or Lark. Posts the notices you pick to a group as message cards, through a custom bot.",
