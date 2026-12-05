@@ -46,8 +46,11 @@
                 "key": "botToken",
                 "type": "secret",
                 "required": true,
-                "title": "Bot token",
-                "description": "Token from @BotFather. Kept in this computer's key store."
+                "title": { "en": "Bot token", "zh-CN": "机器人 Token" },
+                "description": {
+                  "en": "Token from @BotFather. Kept in this computer's key store.",
+                  "zh-CN": "@BotFather 给的 Token，存在这台电脑的钥匙串里。"
+                }
               }
             ],
             "ownerIdentity": "platform"

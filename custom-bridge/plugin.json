@@ -46,24 +46,33 @@
                 "key": "endpoint",
                 "type": "url",
                 "required": true,
-                "title": "Bridge endpoint URL",
-                "description": "Base URL of your self-hosted bridge (for example http://127.0.0.1:8787 or https://bot.internal)."
+                "title": { "en": "Bridge endpoint URL", "zh-CN": "桥接服务地址" },
+                "description": {
+                  "en": "Base URL of your self-hosted bridge (for example http://127.0.0.1:8787 or https://bot.internal).",
+                  "zh-CN": "你自建桥接服务的根地址（例如 http://127.0.0.1:8787 或 https://bot.internal）。"
+                }
               },
               {
                 "key": "token",
                 "type": "secret",
-                "title": "Bearer token (optional)",
-                "description": "Sent in the Authorization header. Kept in this computer's key store."
+                "title": { "en": "Bearer token (optional)", "zh-CN": "Bearer Token（可选）" },
+                "description": {
+                  "en": "Sent in the Authorization header. Kept in this computer's key store.",
+                  "zh-CN": "放在 Authorization 请求头里发送，存在这台电脑的钥匙串里。"
+                }
               },
               {
                 "key": "mode",
                 "type": "select",
-                "title": "Transport mode",
-                "description": "Receive inbound messages over WebSocket push or HTTP long polling.",
+                "title": { "en": "Transport mode", "zh-CN": "收消息的方式" },
+                "description": {
+                  "en": "Receive inbound messages over WebSocket push or HTTP long polling.",
+                  "zh-CN": "用 WebSocket 推送或 HTTP 长轮询收消息。"
+                },
                 "default": "ws",
                 "options": [
-                  { "value": "ws", "title": "WebSocket push (/ws)" },
-                  { "value": "poll", "title": "HTTP polling (/poll)" }
+                  { "value": "ws", "title": { "en": "WebSocket push (/ws)", "zh-CN": "WebSocket 推送（/ws）" } },
+                  { "value": "poll", "title": { "en": "HTTP polling (/poll)", "zh-CN": "HTTP 轮询（/poll）" } }
                 ]
               }
             ],

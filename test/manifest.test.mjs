@@ -172,6 +172,12 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
     )
     for (const field of connection.fields) {
       if (field.type === 'select') assert.ok(field.options.some((option) => option.value === field.default))
+      // Kettu shows a connection's fields in the interface language, as its noun and help.
+      const texts = [field.title, field.description, ...(field.options ?? []).map((option) => option.title)]
+      for (const text of texts) {
+        assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'], `${name} ${field.key}`)
+        for (const value of Object.values(text)) assert.ok(value.trim().length > 0 && value.length <= 2000)
+      }
     }
     const settingKeys = (entry.settings ?? []).map((setting) => setting.key)
     assert.ok(Object.keys(want.fields).every((key) => !settingKeys.includes(key)), 'settings no longer hold them')
