@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.1.1",
-  "description": "Connect Kettu Bots to GitHub Issues and Pull Requests via @kettu-bots mentions over an outbound WebSocket without storing code or prompts in the cloud.",
+  "version": "1.2.0",
+  "description": "Bidirectional local GitHub Bot channel for Kettu Bots via conditional REST polling. No public domain, webhook, or cloud relay required.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
   "repository": "https://github.com/KettuAI/plugins",
   "license": "MIT",
-  "keywords": ["kettu", "bot", "bot-channel", "github", "issues", "pull-requests"],
+  "keywords": ["github", "bot", "issues", "pull-requests", "triage", "channel"],
   "extensions": {
     "sh.kettu": {
       "format": 1,
@@ -15,24 +15,14 @@
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot 渠道" },
       "description": {
-        "en": "Receive @kettu-bots mentions on GitHub Issues and PRs over an outbound WebSocket and reply according to each Bot's policy.",
-        "zh-CN": "通过出站 WebSocket 接收 GitHub Issue 与 PR 中的 @kettu-bots 提及，并按策略回帖。"
+        "en": "Poll GitHub Issues and PR comments directly from this computer with ETag conditional requests, triage new issues, respond to mentions, and post replies back.",
+        "zh-CN": "本机直连 GitHub API 条件轮询仓库 Issue 与 PR 评论，自动分诊新 Issue、响应 @提及并按策略精准回帖。"
       },
       "script": "./sh.kettu/main.js",
       "api": 1,
       "permissions": [
         "bots.bridge",
-        "kettu.connector",
-        "network:connectors.kettu.sh",
-        "network.custom"
-      ],
-      "settings": [
-        {
-          "key": "connectorUrl",
-          "type": "url",
-          "title": "Connector URL (optional)",
-          "description": "Leave empty to use Kettu Cloud Connector (https://connectors.kettu.sh), or enter your self-hosted connector URL."
-        }
+        "network:api.github.com"
       ],
       "botChannels": [
         {
@@ -40,31 +30,105 @@
           "shortLabel": "GH",
           "title": { "en": "GitHub", "zh-CN": "GitHub" },
           "description": {
-            "en": "Forwards @kettu-bots mentions on Issues and PRs over outbound WebSocket without storing code or prompts.",
-            "zh-CN": "通过出站 WebSocket 转发 @kettu-bots 提及，云端不落盘代码与提示词。"
+            "en": "Direct local polling against api.github.com with ETag caching — no public webhook or cloud relay needed.",
+            "zh-CN": "本机直连 api.github.com 条件轮询，无需公网 Webhook 或云端中转。"
           },
-          "howToAsk": "@kettu-bots {{handle}} <task>",
+          "howToAsk": "@{{handle}} <task>",
           "capabilities": {
             "direct": false,
             "group": true,
             "pairing": false,
             "scopes": true,
-            "sharedApp": true,
-            "replyModes": ["review_first", "auto", "kettu_only"]
-          }
-        }
-      ],
-      "views": [
-        {
-          "id": "status",
-          "kind": "actions",
-          "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot" },
-          "description": {
-            "en": "Cloud Connector connection state and linked GitHub account.",
-            "zh-CN": "Cloud Connector 连接状态与已绑定的 GitHub 账号。"
+            "replyModes": ["summary", "full"]
           },
-          "icon": "pull-request",
-          "page": true
+          "connection": {
+            "noun": { "en": "GitHub bot", "zh-CN": "GitHub 机器人" },
+            "help": {
+              "en": "Create a Fine-grained PAT on GitHub with Issues and Pull requests read/write access on target repos. Stored in this computer's key store.",
+              "zh-CN": "在 GitHub 生成 Fine-grained PAT（仅授予目标仓库 Issues 与 Pull requests 读写权限）并填入，凭据仅存于本机钥匙串。"
+            },
+            "fields": [
+              {
+                "key": "token",
+                "type": "secret",
+                "required": true,
+                "title": { "en": "GitHub token", "zh-CN": "GitHub Token" },
+                "description": {
+                  "en": "Fine-grained or classic Personal Access Token. Sent only to api.github.com and kept in this computer's key store.",
+                  "zh-CN": "Fine-grained 或经典 Personal Access Token，仅发往 api.github.com，保存在本机钥匙串中。"
+                }
+              },
+              {
+                "key": "repos",
+                "type": "string",
+                "required": true,
+                "title": { "en": "Repositories", "zh-CN": "监听仓库" },
+                "description": {
+                  "en": "Comma-separated owner/repo list (up to 10), e.g. KettuAI/Kettu, KettuAI/plugins.",
+                  "zh-CN": "逗号分隔的 owner/repo 仓库列表（最多 10 个），例如 KettuAI/Kettu, KettuAI/plugins。"
+                }
+              },
+              {
+                "key": "triggerMode",
+                "type": "select",
+                "default": "mentions_and_issues",
+                "title": { "en": "Trigger mode", "zh-CN": "触发模式" },
+                "description": {
+                  "en": "Choose which GitHub events wake this Bot. New external issues are wrapped as untrusted data for triage.",
+                  "zh-CN": "选择哪些 GitHub 动态唤醒此 Bot。外部用户新开 Issue 会自动标注为不可信数据供分诊。"
+                },
+                "options": [
+                  {
+                    "value": "mentions_and_issues",
+                    "title": { "en": "New issues + @mentions", "zh-CN": "新开 Issue + @提及（推荐）" }
+                  },
+                  {
+                    "value": "mentions_only",
+                    "title": { "en": "@mentions only", "zh-CN": "仅维护者 @提及" }
+                  },
+                  {
+                    "value": "all_activity",
+                    "title": { "en": "All new issues & comments", "zh-CN": "全部新 Issue 与新评论" }
+                  }
+                ]
+              },
+              {
+                "key": "triggerLabels",
+                "type": "string",
+                "title": { "en": "Trigger labels (optional)", "zh-CN": "触发标签（可选）" },
+                "description": {
+                  "en": "Comma-separated labels that also trigger this Bot on open issues, e.g. triage, bot.",
+                  "zh-CN": "逗号分隔的标签名（如 triage, bot）；开放中的 Issue 带有这些标签时也会触发一次分诊。"
+                }
+              },
+              {
+                "key": "maintainers",
+                "type": "string",
+                "title": { "en": "Maintainer logins (optional)", "zh-CN": "维护者白名单（可选）" },
+                "description": {
+                  "en": "Comma-separated GitHub usernames trusted for @mention commands. Defaults to the token owner when left empty.",
+                  "zh-CN": "允许通过 @提及 直接下达指令的 GitHub 用户名（逗号分隔）；留空默认仅信任当前 Token 所属账号。"
+                }
+              },
+              {
+                "key": "pollInterval",
+                "type": "select",
+                "default": "60",
+                "title": { "en": "Poll interval", "zh-CN": "轮询间隔" },
+                "description": {
+                  "en": "How often to check for new activity. Conditional ETag 304 replies do not consume GitHub API rate limit.",
+                  "zh-CN": "检查仓库新动态的频率；使用 ETag 条件请求，无更新返回 304 不消耗 GitHub API 配额。"
+                },
+                "options": [
+                  { "value": "30", "title": { "en": "Every 30 seconds", "zh-CN": "每 30 秒" } },
+                  { "value": "60", "title": { "en": "Every 1 minute", "zh-CN": "每 1 分钟" } },
+                  { "value": "180", "title": { "en": "Every 3 minutes", "zh-CN": "每 3 分钟" } },
+                  { "value": "300", "title": { "en": "Every 5 minutes", "zh-CN": "每 5 分钟" } }
+                ]
+              }
+            ],
+            "ownerIdentity": "connection"
+          }
         }
       ]
     }
