@@ -287,26 +287,34 @@ function parseWebDavUrl(raw) {
 }
 
 /**
- * Sanitizes filename prefix so it stays flat inside the configured directory (no slashes).
+ * Normalizes a relative sync folder path into clean path segments (rejecting `.` / `..`).
  * @param {string} raw
- * @returns {string}
+ * @returns {string[]}
  */
-function normalizeFlatPrefix(raw) {
-  return String(raw || '')
+function normalizeFolderSegments(raw) {
+  const cleaned = String(raw || '')
     .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64)
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+  if (!cleaned) return []
+  const parts = cleaned.split('/').filter(Boolean)
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '.' || parts[i] === '..') {
+      throw new Error('Sync folder path must not contain "." or ".." segments.')
+    }
+  }
+  return parts
 }
 
 /**
  * @typedef {{
  *   origin: string
+ *   serverUrl: string
  *   baseUrl: string
  *   basePath: string
+ *   folder: string
  *   username: string
  *   password: string
- *   prefix: string
  *   authMode: 'basic' | 'bearer'
  *   authHeader: string
  * }} WebDavConfig
@@ -315,33 +323,39 @@ function normalizeFlatPrefix(raw) {
 /** @returns {Promise<WebDavConfig>} */
 async function readConfig() {
   const urlRaw = String((await kettu.call('settings.get', 'url')) || '').trim()
+  const folderRaw = String((await kettu.call('settings.get', 'folder')) || '')
   const username = String((await kettu.call('settings.get', 'username')) || '').trim()
   const password = String((await kettu.call('settings.secret', 'password')) || '')
-  const prefixRaw = String((await kettu.call('settings.get', 'prefix')) || '')
   const authModeRaw = String((await kettu.call('settings.get', 'authMode')) || 'basic').trim()
   /** @type {'basic' | 'bearer'} */
   const authMode = authModeRaw === 'bearer' ? 'bearer' : 'basic'
 
-  if (!urlRaw) throw new Error('WebDAV directory URL is not configured.')
+  if (!urlRaw) throw new Error('WebDAV server URL is not configured.')
   if (!password) throw new Error('WebDAV password / token is not configured.')
   if (authMode === 'basic' && !username) {
     throw new Error('WebDAV username is not configured.')
   }
 
-  const { origin, baseUrl, basePath } = parseWebDavUrl(urlRaw)
-  const prefix = normalizeFlatPrefix(prefixRaw)
+  const parsed = parseWebDavUrl(urlRaw)
+  const folderSegments = normalizeFolderSegments(folderRaw)
+  const encodedFolder = folderSegments.map((seg) => encodeURIComponent(seg)).join('/')
+  const basePath = encodedFolder
+    ? (parsed.basePath ? parsed.basePath + '/' : '/') + encodedFolder
+    : parsed.basePath
+  const baseUrl = parsed.origin + basePath
   const authHeader =
     authMode === 'bearer'
       ? 'Bearer ' + password.trim()
       : 'Basic ' + bytesToBase64(utf8ToBytes(username + ':' + password))
 
   return {
-    origin,
+    origin: parsed.origin,
+    serverUrl: parsed.baseUrl,
     baseUrl,
     basePath,
+    folder: folderSegments.join('/'),
     username,
     password,
-    prefix,
     authMode,
     authHeader,
   }
@@ -499,13 +513,8 @@ function davHttpError(op, res) {
 }
 
 // ---------------------------------------------------------------------------
-// Flat filename helpers & compact manifest codec (with chunk index for GC)
+// File naming helpers & compact manifest codec (with chunk index for GC)
 // ---------------------------------------------------------------------------
-
-/** @param {WebDavConfig} cfg @param {string} name @returns {string} */
-function flatFile(cfg, name) {
-  return cfg.prefix ? cfg.prefix + '--' + name : name
-}
 
 /** @param {string} domain @param {string} itemId @returns {string} */
 function compositeId(domain, itemId) {
@@ -517,26 +526,25 @@ function itemHash(domain, itemId) {
   return sha256Hex(compositeId(domain, itemId))
 }
 
-/** @param {WebDavConfig} cfg @returns {string} */
-function manifestFileName(cfg) {
-  return flatFile(cfg, 'manifest.json')
+/** @returns {string} */
+function manifestFileName() {
+  return 'manifest.json'
 }
 
-/** @param {WebDavConfig} cfg @param {string} domain @param {string} itemId @returns {string} */
-function itemFileName(cfg, domain, itemId) {
-  return flatFile(cfg, 'item-' + itemHash(domain, itemId) + '.json')
+/** @param {string} domain @param {string} itemId @returns {string} */
+function itemFileName(domain, itemId) {
+  return 'item-' + itemHash(domain, itemId) + '.json'
 }
 
 /**
- * @param {WebDavConfig} cfg
  * @param {string} domain
  * @param {string} itemId
  * @param {string} etagTag
  * @param {number} idx
  * @returns {string}
  */
-function chunkFileName(cfg, domain, itemId, etagTag, idx) {
-  return flatFile(cfg, 'chunk-' + itemHash(domain, itemId) + '-' + etagTag + '-' + idx + '.txt')
+function chunkFileName(domain, itemId, etagTag, idx) {
+  return 'chunk-' + itemHash(domain, itemId) + '-' + etagTag + '-' + idx + '.txt'
 }
 
 /**
@@ -685,7 +693,7 @@ function pruneExpiredTombstones(manifest, now) {
  * @returns {Promise<{ manifest: VaultManifest; exists: boolean; httpEtag: string | null }>}
  */
 async function loadManifest(cfg) {
-  const res = await davRequest(cfg, 'GET', manifestFileName(cfg))
+  const res = await davRequest(cfg, 'GET', manifestFileName())
   if (res.status === 200) {
     const httpEtag = res.headers['etag'] || null
     return { manifest: decodeManifest(res.body), exists: true, httpEtag }
@@ -722,7 +730,7 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
     headers['if-match'] = expectedHttpEtag
   }
 
-  const res = await davRequest(cfg, 'PUT', manifestFileName(cfg), { headers, body: encoded })
+  const res = await davRequest(cfg, 'PUT', manifestFileName(), { headers, body: encoded })
   if (res.status >= 200 && res.status < 300) {
     if (useIfMatch) conditionalPutSupported = true
     return true
@@ -733,7 +741,7 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
   // Fallback for lightweight WebDAV servers that reject conditional If-Match on PUT.
   if (useIfMatch && (res.status === 501 || res.status === 400 || res.status === 405)) {
     conditionalPutSupported = false
-    const retry = await davRequest(cfg, 'PUT', manifestFileName(cfg), {
+    const retry = await davRequest(cfg, 'PUT', manifestFileName(), {
       headers: { 'content-type': 'application/json; charset=utf-8' },
       body: encoded,
     })
@@ -777,7 +785,7 @@ async function deleteChunkRef(cfg, domain, itemId, ref) {
   /** @type {string[]} */
   const names = []
   for (let idx = 0; idx < ref.chunkCount; idx++) {
-    names.push(chunkFileName(cfg, domain, itemId, ref.etagTag, idx))
+    names.push(chunkFileName(domain, itemId, ref.etagTag, idx))
   }
   if (names.length > 0) {
     await deleteFiles(cfg, names)
@@ -827,7 +835,7 @@ async function putEncryptedObject(cfg, item) {
     const chunkCount = Math.ceil(b64.length / CHUNK_CHAR_SIZE)
     for (let idx = 0; idx < chunkCount; idx++) {
       const part = b64.slice(idx * CHUNK_CHAR_SIZE, (idx + 1) * CHUNK_CHAR_SIZE)
-      const partName = chunkFileName(cfg, item.domain, item.itemId, etagTag, idx)
+      const partName = chunkFileName(item.domain, item.itemId, etagTag, idx)
       const chunkRes = await davRequest(cfg, 'PUT', partName, {
         headers: { 'content-type': 'text/plain; charset=utf-8' },
         body: part,
@@ -853,7 +861,7 @@ async function putEncryptedObject(cfg, item) {
     }
   }
 
-  const res = await davRequest(cfg, 'PUT', itemFileName(cfg, item.domain, item.itemId), {
+  const res = await davRequest(cfg, 'PUT', itemFileName(item.domain, item.itemId), {
     headers: { 'content-type': 'application/json; charset=utf-8' },
     body: JSON.stringify(envelope),
   })
@@ -871,7 +879,7 @@ async function putEncryptedObject(cfg, item) {
  * @returns {Promise<{ ciphertextBase64: string; envelope: Record<string, unknown> } | null>}
  */
 async function getEncryptedObject(cfg, domain, itemId) {
-  const res = await davRequest(cfg, 'GET', itemFileName(cfg, domain, itemId))
+  const res = await davRequest(cfg, 'GET', itemFileName(domain, itemId))
   if (res.status === 404) return null
   if (res.status !== 200) throw davHttpError('GET item', res)
 
@@ -889,7 +897,7 @@ async function getEncryptedObject(cfg, domain, itemId) {
     /** @type {string[]} */
     const parts = []
     for (let idx = 0; idx < chunkCount; idx++) {
-      const partName = chunkFileName(cfg, domain, itemId, etagTag, idx)
+      const partName = chunkFileName(domain, itemId, etagTag, idx)
       const partRes = await davRequest(cfg, 'GET', partName)
       if (partRes.status !== 200) {
         throw davHttpError('GET chunk ' + idx, partRes)
@@ -1168,7 +1176,7 @@ async function handleDeleteItem(req) {
       const saved = await saveManifest(cfg, manifest, httpEtag)
       if (saved) {
         try {
-          await deleteFiles(cfg, [itemFileName(cfg, req.domain, req.itemId)])
+          await deleteFiles(cfg, [itemFileName(req.domain, req.itemId)])
           if (previousChunkRef) {
             await deleteChunkRef(cfg, req.domain, req.itemId, previousChunkRef)
           }
@@ -1194,12 +1202,12 @@ async function handleResetVault() {
     const toDelete = []
     for (const [key, item] of manifest.items.entries()) {
       if (!item.deleted) {
-        toDelete.push(itemFileName(cfg, item.domain, item.itemId))
+        toDelete.push(itemFileName(item.domain, item.itemId))
       }
       const chunkRef = manifest.chunks.get(key)
       if (chunkRef) {
         for (let idx = 0; idx < chunkRef.chunkCount; idx++) {
-          toDelete.push(chunkFileName(cfg, item.domain, item.itemId, chunkRef.etagTag, idx))
+          toDelete.push(chunkFileName(item.domain, item.itemId, chunkRef.etagTag, idx))
         }
       }
     }
@@ -1267,7 +1275,7 @@ async function runConnectionTest(hintLocale) {
     const cfg = await readConfig()
     await ensureDirectory(cfg, true)
     const probeToken = await kettu.call('random.bytes', 6)
-    const probeFile = flatFile(cfg, 'probe-' + probeToken + '.tmp')
+    const probeFile = 'probe-' + probeToken + '.tmp'
 
     const putRes = await davRequest(cfg, 'PUT', probeFile, {
       headers: { 'content-type': 'text/plain; charset=utf-8' },
@@ -1318,9 +1326,9 @@ async function runConnectionTest(hintLocale) {
 async function renderStatusView(hintLocale) {
   const zh = await isChineseLocale(hintLocale)
   const urlRaw = String((await kettu.call('settings.get', 'url')) || '').trim()
+  const folderRaw = String((await kettu.call('settings.get', 'folder')) || '').trim()
   const username = String((await kettu.call('settings.get', 'username')) || '').trim()
   const hasPassword = Boolean(await kettu.call('settings.secret', 'password'))
-  const prefix = normalizeFlatPrefix(String((await kettu.call('settings.get', 'prefix')) || ''))
   const authModeRaw = String((await kettu.call('settings.get', 'authMode')) || 'basic').trim()
   const authLabel =
     authModeRaw === 'bearer'
@@ -1329,21 +1337,33 @@ async function renderStatusView(hintLocale) {
         ? 'Basic 认证'
         : 'HTTP Basic'
 
-  let urlDisplay = urlRaw || (zh ? '未配置' : 'Not set')
+  let folderDisplay = zh ? '（直接写入服务地址）' : '(use server URL directly)'
+  let targetDisplay = urlRaw || (zh ? '未配置' : 'Not set')
   if (urlRaw) {
     try {
-      urlDisplay = parseWebDavUrl(urlRaw).baseUrl
-    } catch {
-      urlDisplay = urlRaw + (zh ? '（地址格式无效）' : ' (invalid URL)')
+      const parsed = parseWebDavUrl(urlRaw)
+      const segments = normalizeFolderSegments(folderRaw)
+      if (segments.length > 0) {
+        folderDisplay = segments.join('/')
+        targetDisplay =
+          parsed.baseUrl + '/' + segments.map((seg) => encodeURIComponent(seg)).join('/')
+      } else {
+        targetDisplay = parsed.baseUrl
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      targetDisplay = urlRaw + ' (' + reason + ')'
     }
+  } else if (folderRaw) {
+    folderDisplay = folderRaw
   }
 
   /** @type {Array<{ label: string; value: string; mono?: boolean }>} */
   const fields = [
-    { label: zh ? '目录地址' : 'Directory URL', value: urlDisplay, mono: Boolean(urlRaw) },
+    { label: zh ? '目标路径' : 'Target URL', value: targetDisplay, mono: Boolean(urlRaw) },
+    { label: zh ? '同步目录' : 'Sync folder', value: folderDisplay, mono: Boolean(folderRaw) },
     { label: zh ? '用户名' : 'Username', value: username || (zh ? '未配置' : 'Not set'), mono: Boolean(username) },
     { label: zh ? '认证方式' : 'Auth mode', value: authLabel },
-    { label: zh ? '文件名前缀' : 'Filename prefix', value: prefix || '（无）', mono: Boolean(prefix) },
     {
       label: zh ? '访问凭据' : 'Credentials',
       value: hasPassword
@@ -1383,24 +1403,24 @@ async function renderStatusView(hintLocale) {
     ? [
         '### 常见服务商配置参考',
         '',
-        '| 服务商 | 目录地址示例 | 说明 |',
+        '| 服务商 | 服务地址示例 | 说明 |',
         '| --- | --- | --- |',
-        '| 坚果云 | `https://dav.jianguoyun.com/dav/kettu` | 不存在时自动创建；需用应用密码 |',
-        '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/kettu` | 建议使用应用密码 |',
-        '| Alist / OpenList | `http://127.0.0.1:5244/dav/kettu` | 需开启 WebDAV 写入权限 |',
-        '| 群晖 NAS | `https://nas.example.com:5006/kettu` | 需启用 WebDAV Server |',
+        '| 坚果云 | `https://dav.jianguoyun.com/dav/` | 自动创建同步目录；需用应用密码 |',
+        '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/` | 建议使用应用密码 |',
+        '| Alist / OpenList | `http://127.0.0.1:5244/dav/` | 需开启 WebDAV 写入权限 |',
+        '| 群晖 NAS | `https://nas.example.com:5006/` | 需启用 WebDAV Server |',
         '',
         '测试通过后，前往 **设置 › 云与同步** 选择 **WebDAV 存储** 即可启用。',
       ].join('\n')
     : [
         '### Provider setup reference',
         '',
-        '| Provider | Directory URL example | Note |',
+        '| Provider | Server URL example | Note |',
         '| --- | --- | --- |',
-        '| Jianguoyun | `https://dav.jianguoyun.com/dav/kettu` | Auto-created via MKCOL; use app password |',
-        '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/kettu` | App password recommended |',
-        '| Alist / OpenList | `http://127.0.0.1:5244/dav/kettu` | Enable WebDAV write permission |',
-        '| Synology NAS | `https://nas.example.com:5006/kettu` | Enable WebDAV Server package |',
+        '| Jianguoyun | `https://dav.jianguoyun.com/dav/` | Auto-creates sync folder; use app password |',
+        '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/` | App password recommended |',
+        '| Alist / OpenList | `http://127.0.0.1:5244/dav/` | Enable WebDAV write permission |',
+        '| Synology NAS | `https://nas.example.com:5006/` | Enable WebDAV Server package |',
         '',
         'After testing succeeds, open **Settings > Cloud & Sync** and choose **WebDAV Storage**.',
       ].join('\n')
@@ -1408,8 +1428,8 @@ async function renderStatusView(hintLocale) {
   return {
     title: zh ? 'WebDAV 云同步' : 'WebDAV Cloud Sync',
     subtitle: zh
-      ? '零知识端到端加密存储后端（扁平文件，无需建子目录）'
-      : 'Zero-knowledge E2EE storage backend (flat layout, no subdirectories)',
+      ? '零知识端到端加密存储后端（自动创建同步目录）'
+      : 'Zero-knowledge E2EE storage backend (auto-creates sync folder)',
     icon: 'database',
     badges,
     fields,

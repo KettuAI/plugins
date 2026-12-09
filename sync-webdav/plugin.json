@@ -44,8 +44,15 @@
           "key": "url",
           "type": "url",
           "required": true,
-          "title": "WebDAV 目录地址",
-          "description": "目标 WebDAV 目录 URL（如 https://dav.jianguoyun.com/dav/kettu）；目录不存在时会自动通过 MKCOL 创建。"
+          "title": "WebDAV 服务地址",
+          "description": "WebDAV 服务根地址（如坚果云直接填 https://dav.jianguoyun.com/dav/）。"
+        },
+        {
+          "key": "folder",
+          "type": "string",
+          "default": "kettu-sync",
+          "title": "同步目录",
+          "description": "在上方地址下自动创建的子目录（如 kettu-sync 或 apps/kettu）；留空则直接写入上方地址。"
         },
         {
           "key": "username",
@@ -60,13 +67,6 @@
           "required": true,
           "title": "密码 / 应用密码",
           "description": "WebDAV 密码、应用专用密码或 Bearer 令牌，加密保存在本机钥匙串中。"
-        },
-        {
-          "key": "prefix",
-          "type": "string",
-          "default": "kettu-sync",
-          "title": "文件名前缀",
-          "description": "可选，用于隔离同目录下的其他文件，默认 kettu-sync。"
         },
         {
           "key": "authMode",
