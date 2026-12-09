@@ -70,6 +70,7 @@ export function loadPlugin(name, options = {}) {
   const wsSent = []
   let nextSocketId = 1
   const logs = []
+  const statuses = []
   const clock = { now: options.now ?? Date.UTC(2026, 10, 24, 12, 0, 0), timers: [], next: 1 }
 
   const need = (permission) => {
@@ -129,6 +130,12 @@ export function loadPlugin(name, options = {}) {
     'settings.secret': (key) => {
       if (declared.get(key)?.type !== 'secret') throw new Error(`No secret "${key}"`)
       return secrets[key] ?? null
+    },
+    'status.set': (text) => {
+      if (text !== null && typeof text !== 'string') throw new Error('status.set takes a string or null')
+      if (typeof text === 'string' && text.length > 120) throw new Error('status.set exceeds 120 characters')
+      statuses.push(text)
+      return null
     },
     'storage.get': (key) => (storage.has(key) ? json(storage.get(key)) : null),
     'storage.set': (key, value) => (storage.set(key, json(value ?? null)), null),
@@ -320,6 +327,7 @@ export function loadPlugin(name, options = {}) {
     wsSockets,
     wsSent,
     logs,
+    statuses,
     storage,
     clock,
     setSetting: (key, value) => void (settings[key] = value),

@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-10%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="10 official plugins"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-12%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="12 official plugins"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20sandbox-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/plugins?style=flat-square&labelColor=3f3f46&color=71717a" alt="MIT License"></a>
 </p>
@@ -55,6 +55,8 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | [Discord Bot](discord-bot/README.md)     | Bots          | Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket — no public endpoint or cloud relay needed.                     |
 | [GitHub Bot](github-bot/README.md)       | Bots          | Dual-mode GitHub Bot channel: real-time `@kettu-bots` push via Kettu Cloud Connector or direct local PAT conditional polling.                        |
 | [Custom Bridge](custom-bridge/README.md) | Bots          | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                              |
+| [S3 Cloud Sync](sync-s3/README.md)       | Productivity  | Zero-knowledge E2EE Kettu cloud sync backend for AWS S3, Cloudflare R2, MinIO, Aliyun OSS, Tencent COS, and other S3-compatible object storage.      |
+| [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | Zero-knowledge E2EE Kettu cloud sync backend for WebDAV services (Jianguoyun, Nextcloud, Alist / OpenList, Synology NAS) using a flat file layout.   |
 
 <a id="writing-a-plugin"></a>
 

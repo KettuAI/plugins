@@ -1,0 +1,118 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sync-webdav",
+  "version": "1.0.0",
+  "description": "Zero-knowledge end-to-end encrypted Kettu cloud sync storage backend for WebDAV services such as Jianguoyun, Nextcloud, Alist, and Synology NAS.",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/sync-webdav",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "kettu",
+    "sync",
+    "webdav",
+    "jianguoyun",
+    "nextcloud",
+    "alist",
+    "nas",
+    "e2ee",
+    "backup",
+    "storage"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.59 || 0.0.0",
+      "title": {
+        "en": "WebDAV Cloud Sync",
+        "zh-CN": "WebDAV 云同步"
+      },
+      "description": {
+        "en": "Use Jianguoyun, Nextcloud, Alist, Synology NAS, or any WebDAV folder as a zero-knowledge encrypted storage backend for Kettu Cloud Sync.",
+        "zh-CN": "将坚果云、Nextcloud、Alist、群晖 NAS 或任意 WebDAV 目录用作 Kettu 端到端加密云同步后端。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network.custom"
+      ],
+      "settings": [
+        {
+          "key": "url",
+          "type": "url",
+          "required": true,
+          "title": "WebDAV 目录地址",
+          "description": "指向已创建目录的 WebDAV URL；Kettu 沙箱暂不支持 MKCOL，请先在服务端手动建好该文件夹。"
+        },
+        {
+          "key": "username",
+          "type": "string",
+          "required": true,
+          "title": "用户名",
+          "description": "WebDAV 登录账号（坚果云请填写注册邮箱；Bearer 模式可任意填）。"
+        },
+        {
+          "key": "password",
+          "type": "secret",
+          "required": true,
+          "title": "密码 / 应用密码",
+          "description": "WebDAV 密码、应用专用密码或 Bearer 令牌，加密保存在本机钥匙串中。"
+        },
+        {
+          "key": "prefix",
+          "type": "string",
+          "default": "kettu-sync",
+          "title": "文件名前缀",
+          "description": "可选，默认 kettu-sync；Kettu 沙箱暂不支持 MKCOL 建子目录，采用扁平文件名前缀隔离。"
+        },
+        {
+          "key": "authMode",
+          "type": "select",
+          "default": "basic",
+          "title": "认证方式",
+          "description": "标准 WebDAV 选 Basic 认证；若服务端使用 Bearer 令牌可切换。",
+          "options": [
+            {
+              "value": "basic",
+              "title": "Basic 认证"
+            },
+            {
+              "value": "bearer",
+              "title": "Bearer Token"
+            }
+          ]
+        }
+      ],
+      "syncBackend": {
+        "id": "webdav",
+        "title": {
+          "en": "WebDAV Storage",
+          "zh-CN": "WebDAV 存储"
+        },
+        "description": {
+          "en": "Zero-knowledge E2EE sync storage on Jianguoyun, Nextcloud, Alist, Synology NAS, or any WebDAV server.",
+          "zh-CN": "基于坚果云、Nextcloud、Alist、群晖 NAS 等 WebDAV 服务的零知识端到端加密同步后端。"
+        }
+      },
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": {
+            "en": "WebDAV Sync",
+            "zh-CN": "WebDAV 同步状态"
+          },
+          "description": {
+            "en": "Inspect WebDAV directory settings, vault status, and test read/write connectivity.",
+            "zh-CN": "查看 WebDAV 目录配置并测试读写连通性。"
+          },
+          "icon": "database",
+          "page": true
+        }
+      ]
+    }
+  }
+}

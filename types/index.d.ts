@@ -923,6 +923,87 @@ export interface KettuEvents {
   'network.ws.message': { id: string; data: string; encoding: 'text' | 'base64' }
   'network.ws.close': { id: string; code: number; reason: string }
   'network.ws.error': { id: string; message: string }
+  /** Zero-knowledge E2EE cloud sync backend hooks (for plugins declaring `syncBackend`). */
+  'sync.getStatus': Record<string, never>
+  'sync.listItems': SyncBackendListRequest
+  'sync.getItem': SyncBackendGetRequest
+  'sync.putItem': SyncBackendPutRequest
+  'sync.deleteItem': SyncBackendDeleteRequest
+  'sync.resetVault': Record<string, never>
+}
+
+export interface SyncBackendStatus {
+  generation: number
+  nextRevision: number
+  itemCount: number
+  usedBytes: number
+  quotaBytes: number | null
+}
+
+export interface SyncBackendListRequest {
+  sinceRevision: number
+  limit?: number
+}
+
+export interface SyncBackendListItem {
+  domain: string
+  itemId: string
+  revision: number
+  etag: string
+  schemaVersion: number
+  sizeBytes: number
+  deleted: boolean
+  tombstoneExpiresAt: number | null
+  deviceId: string | null
+  updatedAt: number
+}
+
+export interface SyncBackendListResult {
+  generation: number
+  latestRevision: number
+  hasMore: boolean
+  items: SyncBackendListItem[]
+}
+
+export interface SyncBackendGetRequest {
+  domain: string
+  itemId: string
+}
+
+export interface SyncBackendItem extends SyncBackendListItem {
+  ciphertextBase64: string
+}
+
+export interface SyncBackendPutRequest {
+  domain: string
+  itemId: string
+  generation: number
+  expectedEtag: string | null
+  schemaVersion: number
+  ciphertextBase64: string
+  deviceId?: string
+}
+
+export type SyncBackendPutResult =
+  | { ok: true; revision: number; etag: string; sizeBytes: number; updatedAt: number }
+  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+
+export interface SyncBackendDeleteRequest {
+  domain: string
+  itemId: string
+  generation: number
+  expectedEtag: string | null
+  deviceId?: string
+}
+
+export type SyncBackendDeleteResult =
+  | { ok: true; revision: number; etag: string; tombstoneExpiresAt: number }
+  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+
+export interface SyncBackendResetResult {
+  generation: number
+  nextRevision: number
+  updatedAt: number
 }
 
 export interface Attachment {
@@ -946,6 +1027,12 @@ export interface KettuHookResults {
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
   'botChannel.test': BotChannelTestResult | void
+  'sync.getStatus': SyncBackendStatus
+  'sync.listItems': SyncBackendListResult
+  'sync.getItem': SyncBackendItem | null
+  'sync.putItem': SyncBackendPutResult
+  'sync.deleteItem': SyncBackendDeleteResult
+  'sync.resetVault': SyncBackendResetResult
 }
 
 /**

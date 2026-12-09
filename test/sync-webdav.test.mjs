@@ -1,0 +1,320 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { loadPlugin } from '../test-support/harness.mjs'
+
+const FETCH_LIMIT_BYTES = 256 * 1024
+
+function createMockWebDav(opts = {}) {
+  const basePath = (opts.basePath ?? '/dav/kettu').replace(/\/+$/, '')
+  const authMode = opts.authMode ?? 'basic'
+  const username = opts.username ?? 'user@example.com'
+  const password = opts.password ?? 'app-secret-密码-123'
+  const dirMissing = opts.dirMissing ?? false
+  const rejectIfMatchWith501 = opts.rejectIfMatchWith501 ?? false
+  let failNextIfMatchOnce = false
+
+  const expectedAuth =
+    authMode === 'bearer'
+      ? `Bearer ${password}`
+      : `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`
+
+  /** @type {Map<string, { body: string; etag: string }>} */
+  const files = new Map()
+  let etagCounter = 1
+
+  function respond(res) {
+    const bodyText = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '')
+    assert.ok(Buffer.byteLength(bodyText, 'utf8') <= FETCH_LIMIT_BYTES, 'Response exceeds 256 KiB fetch cap')
+    return res
+  }
+
+  function fetch(req) {
+    assert.equal(req.headers['authorization'], expectedAuth, 'Authorization header mismatch')
+    assert.equal(req.headers['host'], undefined, 'Forbidden "host" header must not be passed')
+    assert.ok(Buffer.byteLength(req.raw ?? '', 'utf8') <= FETCH_LIMIT_BYTES, 'Request exceeds 256 KiB fetch cap')
+
+    const parsedUrl = new URL(req.url)
+    assert.ok(parsedUrl.pathname.startsWith(basePath + '/'), `Unexpected path: ${parsedUrl.pathname}`)
+    const rel = decodeURIComponent(parsedUrl.pathname.slice(basePath.length + 1))
+    assert.ok(!rel.includes('/'), `WebDAV plugin must stay flat without subdirectories: ${rel}`)
+
+    if (req.method === 'GET') {
+      const found = files.get(rel)
+      if (!found) return respond({ status: 404, body: 'Not Found' })
+      return respond({ status: 200, headers: { etag: found.etag }, body: found.body })
+    }
+
+    if (req.method === 'PUT') {
+      if (dirMissing) return respond({ status: 409, body: 'Conflict: parent collection does not exist' })
+      const ifMatch = req.headers['if-match']
+      if (ifMatch !== undefined) {
+        if (rejectIfMatchWith501) return respond({ status: 501, body: 'Not Implemented' })
+        const current = files.get(rel)
+        if (failNextIfMatchOnce) {
+          failNextIfMatchOnce = false
+          if (current) current.etag = `"dav-http-concurrent-${etagCounter++}"`
+          return respond({ status: 412, body: 'Precondition Failed' })
+        }
+        if (!current || current.etag !== ifMatch) return respond({ status: 412, body: 'Precondition Failed' })
+      }
+      const etag = `"dav-http-${etagCounter++}"`
+      files.set(rel, { body: req.raw ?? '', etag })
+      return respond({ status: 201, headers: { etag }, body: '' })
+    }
+
+    if (req.method === 'DELETE') {
+      files.delete(rel)
+      return respond({ status: 204, body: '' })
+    }
+
+    return respond({ status: 405, body: 'Method Not Allowed' })
+  }
+
+  return {
+    files,
+    fetch,
+    credentials: { username, password },
+    triggerNextIfMatch412() {
+      failNextIfMatchOnce = true
+    },
+  }
+}
+
+test('sync-webdav: flat lifecycle, UTF-8 Basic Auth, optimistic concurrency, and PROPFIND-free resetVault', async () => {
+  const dav = createMockWebDav({ basePath: '/dav/kettu' })
+  const plugin = loadPlugin('sync-webdav', {
+    settings: {
+      url: 'https://dav.jianguoyun.com/dav/kettu/',
+      username: dav.credentials.username,
+      prefix: 'kettu-sync',
+      authMode: 'basic',
+    },
+    secrets: { password: dav.credentials.password },
+    fetch: dav.fetch,
+  })
+
+  const status0 = await plugin.hook('sync.getStatus', {})
+  assert.deepEqual(status0, {
+    generation: 1,
+    nextRevision: 1,
+    itemCount: 0,
+    usedBytes: 0,
+    quotaBytes: null,
+  })
+
+  const b64A = Buffer.from('webdav-ciphertext-A').toString('base64')
+  const put1 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'appearance',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: b64A,
+    deviceId: 'dev-1',
+  })
+  assert.equal(put1.ok, true)
+  assert.equal(put1.revision, 1)
+
+  const dup = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'appearance',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: b64A,
+  })
+  assert.deepEqual(dup, {
+    ok: false,
+    conflict: true,
+    currentEtag: put1.etag,
+    currentRevision: 1,
+  })
+
+  const b64B = Buffer.from('webdav-ciphertext-B-updated').toString('base64')
+  const put2 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'appearance',
+    generation: 1,
+    expectedEtag: put1.etag,
+    schemaVersion: 1,
+    ciphertextBase64: b64B,
+    deviceId: 'dev-2',
+  })
+  assert.equal(put2.ok, true)
+  assert.equal(put2.revision, 2)
+
+  const listed = await plugin.hook('sync.listItems', { sinceRevision: 0, limit: 10 })
+  assert.equal(listed.items.length, 1)
+  assert.equal(listed.items[0].revision, 2)
+
+  const got = await plugin.hook('sync.getItem', { domain: 'settings', itemId: 'appearance' })
+  assert.equal(got.ciphertextBase64, b64B)
+
+  const del = await plugin.hook('sync.deleteItem', {
+    domain: 'settings',
+    itemId: 'appearance',
+    generation: 1,
+    expectedEtag: put2.etag,
+  })
+  assert.equal(del.ok, true)
+  assert.equal(del.revision, 3)
+
+  await plugin.hook('sync.putItem', {
+    domain: 'skills',
+    itemId: 'hello',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: b64A,
+  })
+  const reset = await plugin.hook('sync.resetVault', {})
+  assert.equal(reset.generation, 2)
+  assert.equal(reset.nextRevision, 1)
+  assert.deepEqual([...dav.files.keys()], ['kettu-sync--manifest.json'])
+})
+
+test('sync-webdav: transparent flat chunking for 650 KB payloads and PROPFIND-free GC', async () => {
+  const dav = createMockWebDav({ basePath: '/dav/kettu' })
+  const plugin = loadPlugin('sync-webdav', {
+    settings: {
+      url: 'http://127.0.0.1:5244/dav/kettu',
+      username: dav.credentials.username,
+      prefix: 'vault',
+      authMode: 'basic',
+    },
+    secrets: { password: dav.credentials.password },
+    fetch: dav.fetch,
+  })
+
+  const raw = Buffer.alloc(487_500)
+  for (let i = 0; i < raw.length; i++) raw[i] = (i * 19 + 7) & 0xff
+  const largeB64 = raw.toString('base64')
+  const expectedChunks = Math.ceil(largeB64.length / 180000)
+
+  const put1 = await plugin.hook('sync.putItem', {
+    domain: 'workflows',
+    itemId: 'big-flow',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: largeB64,
+  })
+  assert.equal(put1.ok, true)
+  assert.equal([...dav.files.keys()].filter((k) => k.startsWith('vault--chunk-')).length, expectedChunks)
+
+  const fetched = await plugin.hook('sync.getItem', { domain: 'workflows', itemId: 'big-flow' })
+  assert.equal(fetched.ciphertextBase64, largeB64)
+
+  const put2 = await plugin.hook('sync.putItem', {
+    domain: 'workflows',
+    itemId: 'big-flow',
+    generation: 1,
+    expectedEtag: put1.etag,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('now-small').toString('base64'),
+  })
+  assert.equal(put2.ok, true)
+  assert.equal([...dav.files.keys()].filter((k) => k.startsWith('vault--chunk-')).length, 0)
+
+  await plugin.hook('sync.putItem', {
+    domain: 'workflows',
+    itemId: 'big-flow',
+    generation: 1,
+    expectedEtag: put2.etag,
+    schemaVersion: 1,
+    ciphertextBase64: largeB64,
+  })
+  await plugin.hook('sync.resetVault', {})
+  assert.deepEqual([...dav.files.keys()], ['vault--manifest.json'])
+})
+
+test('sync-webdav: Bearer auth, PUT+DELETE probe, 409/404 missing dir hints, and 412/501 handling', async () => {
+  const dav = createMockWebDav({
+    basePath: '/remote.php/dav/files/alice/kettu',
+    authMode: 'bearer',
+    password: 'bearer-tok-999',
+  })
+  const plugin = loadPlugin('sync-webdav', {
+    locale: 'zh-CN',
+    settings: {
+      url: 'https://cloud.example.com/remote.php/dav/files/alice/kettu',
+      username: 'alice',
+      prefix: 'kettu-sync',
+      authMode: 'bearer',
+    },
+    secrets: { password: 'bearer-tok-999' },
+    fetch: dav.fetch,
+  })
+
+  const probe = await plugin.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'zh-CN' })
+  assert.ok(probe.notice && probe.notice.includes('连接成功'))
+  assert.equal(dav.files.size, 0, 'Temporary probe file must be removed')
+
+  const view = await plugin.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
+  assert.equal(view.title, 'WebDAV 云同步')
+  assert.equal(view.badges[0].tone, 'success')
+
+  await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'k1',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('v1').toString('base64'),
+  })
+  dav.triggerNextIfMatch412()
+  const after412 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'k2',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('v2').toString('base64'),
+  })
+  assert.equal(after412.ok, true)
+  assert.equal(after412.revision, 2)
+
+  const dav501 = createMockWebDav({ basePath: '/dav', rejectIfMatchWith501: true })
+  const plugin501 = loadPlugin('sync-webdav', {
+    settings: { url: 'http://127.0.0.1:8080/dav', username: dav501.credentials.username },
+    secrets: { password: dav501.credentials.password },
+    fetch: dav501.fetch,
+  })
+  await plugin501.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'a',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('one').toString('base64'),
+  })
+  const second501 = await plugin501.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'b',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('two').toString('base64'),
+  })
+  assert.equal(second501.ok, true)
+
+  const dav409 = createMockWebDav({ basePath: '/dav/missing', dirMissing: true })
+  const plugin409 = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com/dav/missing', username: dav409.credentials.username },
+    secrets: { password: dav409.credentials.password },
+    fetch: dav409.fetch,
+  })
+  const fail409 = await plugin409.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'en' })
+  assert.ok(fail409.error && /409/.test(fail409.error) && /MKCOL/.test(fail409.error))
+
+  const plugin404 = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com/dav', username: 'u@example.com' },
+    secrets: { password: 'app-password' },
+    fetch: () => ({
+      status: 404,
+      body: '<d:error xmlns:d="DAV:"><s:exception>ObjectNotFound</s:exception><s:message>The directory does not exist</s:message></d:error>',
+    }),
+  })
+  const fail404 = await plugin404.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'en' })
+  assert.ok(fail404.error && /404/.test(fail404.error) && /MKCOL/.test(fail404.error))
+})

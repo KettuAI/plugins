@@ -1,0 +1,1349 @@
+// @ts-check
+/// <reference path="../../types/index.d.ts" />
+
+/**
+ * @typedef {import('../../types/index.d.ts').FetchInit} FetchInit
+ * @typedef {import('../../types/index.d.ts').FetchResponse} FetchResponse
+ * @typedef {import('../../types/index.d.ts').DetailViewData} DetailViewData
+ * @typedef {import('../../types/index.d.ts').ViewBadge} ViewBadge
+ * @typedef {import('../../types/index.d.ts').SyncBackendStatus} SyncBackendStatus
+ * @typedef {import('../../types/index.d.ts').SyncBackendListRequest} SyncBackendListRequest
+ * @typedef {import('../../types/index.d.ts').SyncBackendListItem} SyncBackendListItem
+ * @typedef {import('../../types/index.d.ts').SyncBackendListResult} SyncBackendListResult
+ * @typedef {import('../../types/index.d.ts').SyncBackendGetRequest} SyncBackendGetRequest
+ * @typedef {import('../../types/index.d.ts').SyncBackendItem} SyncBackendItem
+ * @typedef {import('../../types/index.d.ts').SyncBackendPutRequest} SyncBackendPutRequest
+ * @typedef {import('../../types/index.d.ts').SyncBackendPutResult} SyncBackendPutResult
+ * @typedef {import('../../types/index.d.ts').SyncBackendDeleteRequest} SyncBackendDeleteRequest
+ * @typedef {import('../../types/index.d.ts').SyncBackendDeleteResult} SyncBackendDeleteResult
+ * @typedef {import('../../types/index.d.ts').SyncBackendResetResult} SyncBackendResetResult
+ */
+
+// Zero-knowledge E2EE cloud sync storage backend plugin for WebDAV services
+// (Jianguoyun, Nextcloud, OwnCloud, Alist / OpenList, Synology NAS, etc.).
+// Uses a flat file layout inside the configured WebDAV directory so it runs strictly
+// on standard GET / PUT / DELETE / HEAD requests within Kettu's QuickJS Wasm sandbox
+// without requiring MKCOL or PROPFIND.
+
+'use strict'
+
+const MANIFEST_VERSION = 1
+const ITEM_ENVELOPE_VERSION = 1
+const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+// Kettu's network.fetch enforces a 256 KiB request/response body cap.
+const CHUNK_CHAR_SIZE = 180000
+const MAX_MANIFEST_BYTES = 248000
+const MAX_MANIFEST_RETRIES = 3
+const DEFAULT_FETCH_TIMEOUT_MS = 25000
+const DELETE_CONCURRENCY = 4
+
+/** @type {Promise<unknown>} */
+let writeQueue = Promise.resolve()
+
+/** @type {boolean | null} */
+let conditionalPutSupported = null
+
+/** @type {{ ok: boolean; at: number; summary: string; detail?: string } | null} */
+let lastCheckResult = null
+
+// ---------------------------------------------------------------------------
+// Pure-JS UTF-8, Base64, and SHA-256 (QuickJS Wasm has no btoa/crypto/URL)
+// ---------------------------------------------------------------------------
+
+/**
+ * Encodes a JavaScript string into UTF-8 bytes.
+ * @param {string} str
+ * @returns {Uint8Array}
+ */
+function utf8ToBytes(str) {
+  /** @type {number[]} */
+  const out = []
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
+        i++
+      }
+    }
+    if (code < 0x80) {
+      out.push(code)
+    } else if (code < 0x800) {
+      out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+    } else if (code < 0x10000) {
+      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+    } else {
+      out.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      )
+    }
+  }
+  return new Uint8Array(out)
+}
+
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/**
+ * Pure-JS standard Base64 encoder for UTF-8 Basic Auth credentials.
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+function bytesToBase64(bytes) {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]
+    const has1 = i + 1 < bytes.length
+    const has2 = i + 2 < bytes.length
+    const b1 = has1 ? bytes[i + 1] : 0
+    const b2 = has2 ? bytes[i + 2] : 0
+    const triple = (b0 << 16) | (b1 << 8) | b2
+    out += BASE64_CHARS[(triple >> 18) & 0x3f]
+    out += BASE64_CHARS[(triple >> 12) & 0x3f]
+    out += has1 ? BASE64_CHARS[(triple >> 6) & 0x3f] : '='
+    out += has2 ? BASE64_CHARS[triple & 0x3f] : '='
+  }
+  return out
+}
+
+/** @param {Uint8Array} bytes @returns {string} */
+function bytesToHex(bytes) {
+  const hex = '0123456789abcdef'
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]
+    out += hex[(b >> 4) & 0x0f] + hex[b & 0x0f]
+  }
+  return out
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+])
+
+/**
+ * Pure-JS FIPS 180-4 SHA-256 over a Uint8Array.
+ * @param {Uint8Array} data
+ * @returns {Uint8Array}
+ */
+function sha256Bytes(data) {
+  const len = data.length
+  const totalLen = ((len + 9 + 63) >> 6) << 6
+  const buf = new Uint8Array(totalLen)
+  buf.set(data, 0)
+  buf[len] = 0x80
+
+  const bitLenHi = Math.floor(len / 0x20000000)
+  const bitLenLo = (len << 3) >>> 0
+  const view = new DataView(buf.buffer)
+  view.setUint32(totalLen - 8, bitLenHi, false)
+  view.setUint32(totalLen - 4, bitLenLo, false)
+
+  let h0 = 0x6a09e667
+  let h1 = 0xbb67ae85
+  let h2 = 0x3c6ef372
+  let h3 = 0xa54ff53a
+  let h4 = 0x510e527f
+  let h5 = 0x9b05688c
+  let h6 = 0x1f83d9ab
+  let h7 = 0x5be0cd19
+
+  const w = new Uint32Array(64)
+
+  for (let offset = 0; offset < totalLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false)
+    }
+    for (let i = 16; i < 64; i++) {
+      const w15 = w[i - 15]
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3)
+      const w2 = w[i - 2]
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+    }
+
+    let a = h0
+    let b = h1
+    let c = h2
+    let d = h3
+    let e = h4
+    let f = h5
+    let g = h6
+    let h = h7
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
+
+      h = g
+      g = f
+      f = e
+      e = (d + temp1) >>> 0
+      d = c
+      c = b
+      b = a
+      a = (temp1 + temp2) >>> 0
+    }
+
+    h0 = (h0 + a) >>> 0
+    h1 = (h1 + b) >>> 0
+    h2 = (h2 + c) >>> 0
+    h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0
+    h5 = (h5 + f) >>> 0
+    h6 = (h6 + g) >>> 0
+    h7 = (h7 + h) >>> 0
+  }
+
+  const out = new Uint8Array(32)
+  const outView = new DataView(out.buffer)
+  outView.setUint32(0, h0, false)
+  outView.setUint32(4, h1, false)
+  outView.setUint32(8, h2, false)
+  outView.setUint32(12, h3, false)
+  outView.setUint32(16, h4, false)
+  outView.setUint32(20, h5, false)
+  outView.setUint32(24, h6, false)
+  outView.setUint32(28, h7, false)
+  return out
+}
+
+/** @param {string} text @returns {string} */
+function sha256Hex(text) {
+  return bytesToHex(sha256Bytes(utf8ToBytes(text)))
+}
+
+// ---------------------------------------------------------------------------
+// Pure-JS URL parser, config, and WebDAV HTTP client
+// ---------------------------------------------------------------------------
+
+/**
+ * Validates and normalizes a WebDAV directory URL (strips trailing slash, rejects query/hash/userinfo).
+ * @param {string} raw
+ * @returns {{ origin: string; baseUrl: string }}
+ */
+function parseWebDavUrl(raw) {
+  const trimmed = String(raw || '').trim()
+  const match = /^(https?):\/\/([^/?#]+)([^?#]*)/i.exec(trimmed)
+  if (!match) {
+    throw new Error('Invalid WebDAV URL. Expected http:// or https:// followed by a host.')
+  }
+  const scheme = match[1].toLowerCase()
+  const authority = match[2]
+  if (authority.indexOf('@') !== -1) {
+    throw new Error('WebDAV URL must not contain embedded username or password.')
+  }
+
+  let hostname = ''
+  let port = ''
+  if (authority.startsWith('[')) {
+    const closeIdx = authority.indexOf(']')
+    if (closeIdx === -1) throw new Error('Invalid IPv6 host in WebDAV URL.')
+    hostname = authority.slice(0, closeIdx + 1).toLowerCase()
+    const rest = authority.slice(closeIdx + 1)
+    if (rest.startsWith(':')) port = rest.slice(1)
+    else if (rest !== '') throw new Error('Invalid host in WebDAV URL.')
+  } else {
+    const colonIdx = authority.lastIndexOf(':')
+    if (colonIdx !== -1) {
+      hostname = authority.slice(0, colonIdx).toLowerCase()
+      port = authority.slice(colonIdx + 1)
+    } else {
+      hostname = authority.toLowerCase()
+    }
+  }
+
+  if (!hostname) throw new Error('Missing host in WebDAV URL.')
+  if (port !== '' && !/^\d+$/.test(port)) {
+    throw new Error('Invalid port in WebDAV URL.')
+  }
+
+  const isDefaultPort =
+    (scheme === 'https' && port === '443') || (scheme === 'http' && port === '80')
+  const normalizedPort = isDefaultPort ? '' : port
+  const host = normalizedPort ? hostname + ':' + normalizedPort : hostname
+  const origin = scheme + '://' + host
+  const cleanPath = (match[3] || '').replace(/\/+$/, '')
+  const baseUrl = origin + (cleanPath === '/' ? '' : cleanPath)
+  return { origin, baseUrl }
+}
+
+/**
+ * Sanitizes filename prefix so it stays flat inside the configured directory (no slashes).
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizeFlatPrefix(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+}
+
+/**
+ * @typedef {{
+ *   origin: string
+ *   baseUrl: string
+ *   username: string
+ *   password: string
+ *   prefix: string
+ *   authMode: 'basic' | 'bearer'
+ *   authHeader: string
+ * }} WebDavConfig
+ */
+
+/** @returns {Promise<WebDavConfig>} */
+async function readConfig() {
+  const urlRaw = String((await kettu.call('settings.get', 'url')) || '').trim()
+  const username = String((await kettu.call('settings.get', 'username')) || '').trim()
+  const password = String((await kettu.call('settings.secret', 'password')) || '')
+  const prefixRaw = String((await kettu.call('settings.get', 'prefix')) || '')
+  const authModeRaw = String((await kettu.call('settings.get', 'authMode')) || 'basic').trim()
+  /** @type {'basic' | 'bearer'} */
+  const authMode = authModeRaw === 'bearer' ? 'bearer' : 'basic'
+
+  if (!urlRaw) throw new Error('WebDAV directory URL is not configured.')
+  if (!password) throw new Error('WebDAV password / token is not configured.')
+  if (authMode === 'basic' && !username) {
+    throw new Error('WebDAV username is not configured.')
+  }
+
+  const { origin, baseUrl } = parseWebDavUrl(urlRaw)
+  const prefix = normalizeFlatPrefix(prefixRaw)
+  const authHeader =
+    authMode === 'bearer'
+      ? 'Bearer ' + password.trim()
+      : 'Basic ' + bytesToBase64(utf8ToBytes(username + ':' + password))
+
+  return {
+    origin,
+    baseUrl,
+    username,
+    password,
+    prefix,
+    authMode,
+    authHeader,
+  }
+}
+
+/**
+ * Executes an authenticated WebDAV HTTP request via Kettu's network.fetch.
+ * @param {WebDavConfig} cfg
+ * @param {'GET' | 'HEAD' | 'PUT' | 'DELETE'} method
+ * @param {string} fileName
+ * @param {{ headers?: Record<string, string>; body?: string; timeoutMs?: number }} [opts]
+ * @returns {Promise<FetchResponse>}
+ */
+async function davRequest(cfg, method, fileName, opts) {
+  const o = opts || {}
+  const targetUrl = fileName
+    ? cfg.baseUrl + '/' + encodeURIComponent(fileName)
+    : cfg.baseUrl + '/'
+  /** @type {Record<string, string>} */
+  const headers = {
+    authorization: cfg.authHeader,
+    ...(o.headers || {}),
+  }
+  /** @type {FetchInit} */
+  const init = {
+    method,
+    headers,
+    timeoutMs: o.timeoutMs || DEFAULT_FETCH_TIMEOUT_MS,
+  }
+  if (o.body !== undefined && method !== 'GET' && method !== 'HEAD') {
+    init.body = o.body
+  }
+  return kettu.call('network.fetch', targetUrl, init)
+}
+
+/**
+ * Formats a WebDAV HTTP error with clear troubleshooting hints.
+ * @param {string} op
+ * @param {FetchResponse} res
+ * @returns {Error}
+ */
+function davHttpError(op, res) {
+  let hint = ''
+  if (res.status === 401) {
+    hint = ' (check username and app-specific password / token)'
+  } else if (res.status === 403) {
+    hint = ' (access denied; check folder write permissions or app password)'
+  } else if (res.status === 409 || (res.status === 404 && op.startsWith('PUT'))) {
+    hint =
+      ' (target directory does not exist or root is read-only; because Kettu sandbox does not support MKCOL yet, please create the folder manually in your WebDAV service first, e.g. /dav/kettu on Jianguoyun)'
+  } else if (res.status === 301 || res.status === 302 || res.status === 307 || res.status === 308) {
+    hint = ' (WebDAV server redirected; check the exact directory URL)'
+  }
+  const snippet = String(res.body || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140)
+  return new Error(
+    'WebDAV ' + op + ' failed (HTTP ' + res.status + ')' + (snippet ? ': ' + snippet : '') + hint,
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Flat filename helpers & compact manifest codec (with chunk index for GC)
+// ---------------------------------------------------------------------------
+
+/** @param {WebDavConfig} cfg @param {string} name @returns {string} */
+function flatFile(cfg, name) {
+  return cfg.prefix ? cfg.prefix + '--' + name : name
+}
+
+/** @param {string} domain @param {string} itemId @returns {string} */
+function compositeId(domain, itemId) {
+  return domain + '\0' + itemId
+}
+
+/** @param {string} domain @param {string} itemId @returns {string} */
+function itemHash(domain, itemId) {
+  return sha256Hex(compositeId(domain, itemId))
+}
+
+/** @param {WebDavConfig} cfg @returns {string} */
+function manifestFileName(cfg) {
+  return flatFile(cfg, 'manifest.json')
+}
+
+/** @param {WebDavConfig} cfg @param {string} domain @param {string} itemId @returns {string} */
+function itemFileName(cfg, domain, itemId) {
+  return flatFile(cfg, 'item-' + itemHash(domain, itemId) + '.json')
+}
+
+/**
+ * @param {WebDavConfig} cfg
+ * @param {string} domain
+ * @param {string} itemId
+ * @param {string} etagTag
+ * @param {number} idx
+ * @returns {string}
+ */
+function chunkFileName(cfg, domain, itemId, etagTag, idx) {
+  return flatFile(cfg, 'chunk-' + itemHash(domain, itemId) + '-' + etagTag + '-' + idx + '.txt')
+}
+
+/**
+ * Decoded byte length of a Base64 string.
+ * @param {string} b64
+ * @returns {number}
+ */
+function approxDecodedBytes(b64) {
+  if (!b64) return 0
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding)
+}
+
+/**
+ * @typedef {{ etagTag: string; chunkCount: number }} ChunkRef
+ */
+
+/**
+ * @typedef {{
+ *   generation: number
+ *   nextRevision: number
+ *   updatedAt: number
+ *   items: Map<string, SyncBackendListItem>
+ *   chunks: Map<string, ChunkRef>
+ * }} VaultManifest
+ */
+
+/** @returns {VaultManifest} */
+function emptyManifest() {
+  return {
+    generation: 1,
+    nextRevision: 1,
+    updatedAt: Date.now(),
+    items: new Map(),
+    chunks: new Map(),
+  }
+}
+
+/**
+ * Serializes the vault manifest into compact JSON (including chunk refs for PROPFIND-free GC).
+ * @param {VaultManifest} manifest
+ * @returns {string}
+ */
+function encodeManifest(manifest) {
+  /** @type {Record<string, unknown[]>} */
+  const packedItems = {}
+  for (const [key, item] of manifest.items.entries()) {
+    packedItems[key] = [
+      item.domain,
+      item.itemId,
+      item.revision,
+      item.etag,
+      item.schemaVersion,
+      item.sizeBytes,
+      item.deleted ? 1 : 0,
+      item.tombstoneExpiresAt,
+      item.deviceId,
+      item.updatedAt,
+    ]
+  }
+  /** @type {Record<string, [string, number]>} */
+  const packedChunks = {}
+  for (const [key, ref] of manifest.chunks.entries()) {
+    packedChunks[key] = [ref.etagTag, ref.chunkCount]
+  }
+  return JSON.stringify({
+    v: MANIFEST_VERSION,
+    g: manifest.generation,
+    r: manifest.nextRevision,
+    u: manifest.updatedAt,
+    i: packedItems,
+    c: packedChunks,
+  })
+}
+
+/**
+ * Parses compact manifest JSON back into a VaultManifest.
+ * @param {string} body
+ * @returns {VaultManifest}
+ */
+function decodeManifest(body) {
+  const parsed = JSON.parse(body)
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Corrupt WebDAV sync manifest: not a JSON object.')
+  }
+  const generation = Number.isSafeInteger(parsed.g) && parsed.g >= 1 ? parsed.g : 1
+  const nextRevision = Number.isSafeInteger(parsed.r) && parsed.r >= 1 ? parsed.r : 1
+  const updatedAt = typeof parsed.u === 'number' && Number.isFinite(parsed.u) ? parsed.u : Date.now()
+  /** @type {Map<string, SyncBackendListItem>} */
+  const items = new Map()
+  if (parsed.i && typeof parsed.i === 'object') {
+    const keys = Object.keys(parsed.i)
+    for (let idx = 0; idx < keys.length; idx++) {
+      const row = parsed.i[keys[idx]]
+      if (!Array.isArray(row) || row.length < 10) continue
+      const domain = String(row[0])
+      const itemId = String(row[1])
+      /** @type {SyncBackendListItem} */
+      const entry = {
+        domain,
+        itemId,
+        revision: Number(row[2]) || 0,
+        etag: String(row[3] || ''),
+        schemaVersion: Number(row[4]) || 1,
+        sizeBytes: Number(row[5]) || 0,
+        deleted: Boolean(row[6]),
+        tombstoneExpiresAt: typeof row[7] === 'number' ? row[7] : null,
+        deviceId: typeof row[8] === 'string' ? row[8] : null,
+        updatedAt: Number(row[9]) || 0,
+      }
+      items.set(compositeId(domain, itemId), entry)
+    }
+  }
+  /** @type {Map<string, ChunkRef>} */
+  const chunks = new Map()
+  if (parsed.c && typeof parsed.c === 'object') {
+    const cKeys = Object.keys(parsed.c)
+    for (let idx = 0; idx < cKeys.length; idx++) {
+      const k = cKeys[idx]
+      const row = parsed.c[k]
+      if (Array.isArray(row) && typeof row[0] === 'string' && Number(row[1]) > 0) {
+        chunks.set(k, { etagTag: row[0], chunkCount: Number(row[1]) })
+      }
+    }
+  }
+  return { generation, nextRevision, updatedAt, items, chunks }
+}
+
+/**
+ * Removes expired tombstones from the manifest to keep it compact.
+ * @param {VaultManifest} manifest
+ * @param {number} now
+ */
+function pruneExpiredTombstones(manifest, now) {
+  for (const [key, item] of manifest.items.entries()) {
+    if (item.deleted && item.tombstoneExpiresAt !== null && item.tombstoneExpiresAt <= now) {
+      manifest.items.delete(key)
+      manifest.chunks.delete(key)
+    }
+  }
+}
+
+/**
+ * Fetches the current manifest file from WebDAV (returns empty manifest on 404).
+ * @param {WebDavConfig} cfg
+ * @returns {Promise<{ manifest: VaultManifest; exists: boolean; httpEtag: string | null }>}
+ */
+async function loadManifest(cfg) {
+  const res = await davRequest(cfg, 'GET', manifestFileName(cfg))
+  if (res.status === 200) {
+    const httpEtag = res.headers['etag'] || null
+    return { manifest: decodeManifest(res.body), exists: true, httpEtag }
+  }
+  if (res.status === 404) {
+    return { manifest: emptyManifest(), exists: false, httpEtag: null }
+  }
+  throw davHttpError('GET manifest', res)
+}
+
+/**
+ * Saves manifest to WebDAV with If-Match optimistic concurrency when supported.
+ * Returns false on 412 Precondition Failed so caller reloads & retries.
+ * @param {WebDavConfig} cfg
+ * @param {VaultManifest} manifest
+ * @param {string | null} expectedHttpEtag
+ * @returns {Promise<boolean>}
+ */
+async function saveManifest(cfg, manifest, expectedHttpEtag) {
+  pruneExpiredTombstones(manifest, Date.now())
+  const encoded = encodeManifest(manifest)
+  if (utf8ToBytes(encoded).length > MAX_MANIFEST_BYTES) {
+    throw new Error(
+      'WebDAV sync manifest exceeds the 256 KiB network fetch limit. Consider resetting unused domains.',
+    )
+  }
+
+  /** @type {Record<string, string>} */
+  const headers = { 'content-type': 'application/json; charset=utf-8' }
+  const useIfMatch = Boolean(expectedHttpEtag) && conditionalPutSupported !== false
+  if (useIfMatch && expectedHttpEtag) {
+    headers['if-match'] = expectedHttpEtag
+  }
+
+  const res = await davRequest(cfg, 'PUT', manifestFileName(cfg), { headers, body: encoded })
+  if (res.status >= 200 && res.status < 300) {
+    if (useIfMatch) conditionalPutSupported = true
+    return true
+  }
+  if (res.status === 412) {
+    return false
+  }
+  // Fallback for lightweight WebDAV servers that reject conditional If-Match on PUT.
+  if (useIfMatch && (res.status === 501 || res.status === 400 || res.status === 405)) {
+    conditionalPutSupported = false
+    const retry = await davRequest(cfg, 'PUT', manifestFileName(cfg), {
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: encoded,
+    })
+    if (retry.status >= 200 && retry.status < 300) return true
+    throw davHttpError('PUT manifest', retry)
+  }
+  throw davHttpError('PUT manifest', res)
+}
+
+// ---------------------------------------------------------------------------
+// Encrypted item storage (inline <= 180 KB, flat chunked > 180 KB..2 MiB)
+// ---------------------------------------------------------------------------
+
+/**
+ * Deletes an array of flat WebDAV filenames with bounded concurrency (ignores 404).
+ * @param {WebDavConfig} cfg
+ * @param {string[]} fileNames
+ */
+async function deleteFiles(cfg, fileNames) {
+  for (let i = 0; i < fileNames.length; i += DELETE_CONCURRENCY) {
+    const batch = fileNames.slice(i, i + DELETE_CONCURRENCY)
+    await Promise.all(
+      batch.map(async (name) => {
+        const res = await davRequest(cfg, 'DELETE', name)
+        if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
+          throw davHttpError('DELETE ' + name, res)
+        }
+      }),
+    )
+  }
+}
+
+/**
+ * Deletes all chunk files belonging to a recorded ChunkRef.
+ * @param {WebDavConfig} cfg
+ * @param {string} domain
+ * @param {string} itemId
+ * @param {ChunkRef} ref
+ */
+async function deleteChunkRef(cfg, domain, itemId, ref) {
+  /** @type {string[]} */
+  const names = []
+  for (let idx = 0; idx < ref.chunkCount; idx++) {
+    names.push(chunkFileName(cfg, domain, itemId, ref.etagTag, idx))
+  }
+  if (names.length > 0) {
+    await deleteFiles(cfg, names)
+  }
+}
+
+/**
+ * Stores an encrypted item envelope (and flat chunks if needed) on WebDAV.
+ * Returns ChunkRef when chunked, or null when stored inline.
+ * @param {WebDavConfig} cfg
+ * @param {{
+ *   domain: string
+ *   itemId: string
+ *   revision: number
+ *   etag: string
+ *   schemaVersion: number
+ *   sizeBytes: number
+ *   deviceId: string | null
+ *   updatedAt: number
+ *   ciphertextBase64: string
+ * }} item
+ * @returns {Promise<ChunkRef | null>}
+ */
+async function putEncryptedObject(cfg, item) {
+  const b64 = item.ciphertextBase64
+  /** @type {Record<string, unknown>} */
+  let envelope
+  /** @type {ChunkRef | null} */
+  let chunkRef = null
+
+  if (b64.length <= CHUNK_CHAR_SIZE) {
+    envelope = {
+      v: ITEM_ENVELOPE_VERSION,
+      domain: item.domain,
+      itemId: item.itemId,
+      revision: item.revision,
+      etag: item.etag,
+      schemaVersion: item.schemaVersion,
+      sizeBytes: item.sizeBytes,
+      deviceId: item.deviceId,
+      updatedAt: item.updatedAt,
+      ciphertextBase64: b64,
+    }
+  } else {
+    const etagTag = sha256Hex(item.etag).slice(0, 16)
+    const chunkCount = Math.ceil(b64.length / CHUNK_CHAR_SIZE)
+    for (let idx = 0; idx < chunkCount; idx++) {
+      const part = b64.slice(idx * CHUNK_CHAR_SIZE, (idx + 1) * CHUNK_CHAR_SIZE)
+      const partName = chunkFileName(cfg, item.domain, item.itemId, etagTag, idx)
+      const chunkRes = await davRequest(cfg, 'PUT', partName, {
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+        body: part,
+      })
+      if (chunkRes.status < 200 || chunkRes.status >= 300) {
+        throw davHttpError('PUT chunk ' + idx, chunkRes)
+      }
+    }
+    chunkRef = { etagTag, chunkCount }
+    envelope = {
+      v: ITEM_ENVELOPE_VERSION,
+      domain: item.domain,
+      itemId: item.itemId,
+      revision: item.revision,
+      etag: item.etag,
+      schemaVersion: item.schemaVersion,
+      sizeBytes: item.sizeBytes,
+      deviceId: item.deviceId,
+      updatedAt: item.updatedAt,
+      chunked: true,
+      etagTag,
+      chunkCount,
+    }
+  }
+
+  const res = await davRequest(cfg, 'PUT', itemFileName(cfg, item.domain, item.itemId), {
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(envelope),
+  })
+  if (res.status < 200 || res.status >= 300) {
+    throw davHttpError('PUT item', res)
+  }
+  return chunkRef
+}
+
+/**
+ * Fetches an encrypted item's ciphertextBase64 from WebDAV (reassembling chunks if chunked).
+ * @param {WebDavConfig} cfg
+ * @param {string} domain
+ * @param {string} itemId
+ * @returns {Promise<{ ciphertextBase64: string; envelope: Record<string, unknown> } | null>}
+ */
+async function getEncryptedObject(cfg, domain, itemId) {
+  const res = await davRequest(cfg, 'GET', itemFileName(cfg, domain, itemId))
+  if (res.status === 404) return null
+  if (res.status !== 200) throw davHttpError('GET item', res)
+
+  const envelope = JSON.parse(res.body)
+  if (!envelope || typeof envelope !== 'object') {
+    throw new Error('Corrupt WebDAV item envelope for ' + domain + '/' + itemId)
+  }
+
+  if (envelope.chunked === true) {
+    const chunkCount = Number(envelope.chunkCount) || 0
+    const etagTag = String(envelope.etagTag || '')
+    if (chunkCount < 1 || !etagTag) {
+      throw new Error('Invalid chunk metadata for ' + domain + '/' + itemId)
+    }
+    /** @type {string[]} */
+    const parts = []
+    for (let idx = 0; idx < chunkCount; idx++) {
+      const partName = chunkFileName(cfg, domain, itemId, etagTag, idx)
+      const partRes = await davRequest(cfg, 'GET', partName)
+      if (partRes.status !== 200) {
+        throw davHttpError('GET chunk ' + idx, partRes)
+      }
+      parts.push(partRes.body)
+    }
+    return { ciphertextBase64: parts.join(''), envelope }
+  }
+
+  return {
+    ciphertextBase64: typeof envelope.ciphertextBase64 === 'string' ? envelope.ciphertextBase64 : '',
+    envelope,
+  }
+}
+
+/**
+ * Serializes local mutations so concurrent putItem/deleteItem calls don't race on manifest.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+function enqueueWrite(fn) {
+  const next = writeQueue.then(fn, fn)
+  writeQueue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
+
+// ---------------------------------------------------------------------------
+// Sync Backend Event Handlers (6 zero-knowledge sync.* hooks)
+// ---------------------------------------------------------------------------
+
+/** @returns {Promise<SyncBackendStatus>} */
+async function handleGetStatus() {
+  const cfg = await readConfig()
+  const { manifest } = await loadManifest(cfg)
+  let itemCount = 0
+  let usedBytes = 0
+  for (const item of manifest.items.values()) {
+    if (!item.deleted) {
+      itemCount++
+      usedBytes += item.sizeBytes
+    }
+  }
+  return {
+    generation: manifest.generation,
+    nextRevision: manifest.nextRevision,
+    itemCount,
+    usedBytes,
+    quotaBytes: null,
+  }
+}
+
+/**
+ * @param {SyncBackendListRequest} req
+ * @returns {Promise<SyncBackendListResult>}
+ */
+async function handleListItems(req) {
+  const cfg = await readConfig()
+  const { manifest } = await loadManifest(cfg)
+  const since = Number.isSafeInteger(req.sinceRevision) && req.sinceRevision > 0 ? req.sinceRevision : 0
+  const limit =
+    Number.isSafeInteger(req.limit) && req.limit && req.limit > 0
+      ? Math.min(req.limit, 5000)
+      : 200
+
+  /** @type {SyncBackendListItem[]} */
+  const matching = []
+  for (const item of manifest.items.values()) {
+    if (item.revision > since) {
+      matching.push(item)
+    }
+  }
+  matching.sort((a, b) => a.revision - b.revision)
+
+  const slice = matching.slice(0, limit)
+  const hasMore = matching.length > slice.length
+  const latestRevision =
+    slice.length > 0
+      ? slice[slice.length - 1].revision
+      : Math.max(since, manifest.nextRevision - 1)
+
+  return {
+    generation: manifest.generation,
+    latestRevision,
+    hasMore,
+    items: slice,
+  }
+}
+
+/**
+ * @param {SyncBackendGetRequest} req
+ * @returns {Promise<SyncBackendItem | null>}
+ */
+async function handleGetItem(req) {
+  const cfg = await readConfig()
+  const { manifest } = await loadManifest(cfg)
+  const meta = manifest.items.get(compositeId(req.domain, req.itemId))
+  if (!meta) return null
+  if (meta.deleted) {
+    return {
+      domain: meta.domain,
+      itemId: meta.itemId,
+      revision: meta.revision,
+      etag: meta.etag,
+      schemaVersion: meta.schemaVersion,
+      sizeBytes: 0,
+      deleted: true,
+      tombstoneExpiresAt: meta.tombstoneExpiresAt,
+      deviceId: meta.deviceId,
+      updatedAt: meta.updatedAt,
+      ciphertextBase64: '',
+    }
+  }
+
+  const stored = await getEncryptedObject(cfg, req.domain, req.itemId)
+  if (!stored) return null
+
+  return {
+    domain: meta.domain,
+    itemId: meta.itemId,
+    revision: meta.revision,
+    etag: meta.etag,
+    schemaVersion: meta.schemaVersion,
+    sizeBytes: meta.sizeBytes,
+    deleted: false,
+    tombstoneExpiresAt: null,
+    deviceId: meta.deviceId,
+    updatedAt: meta.updatedAt,
+    ciphertextBase64: stored.ciphertextBase64,
+  }
+}
+
+/**
+ * @param {SyncBackendPutRequest} req
+ * @returns {Promise<SyncBackendPutResult>}
+ */
+async function handlePutItem(req) {
+  return enqueueWrite(async () => {
+    const cfg = await readConfig()
+    const key = compositeId(req.domain, req.itemId)
+    const sizeBytes = approxDecodedBytes(req.ciphertextBase64)
+    const nonce = await kettu.call('random.bytes', 8)
+
+    for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
+      const { manifest, httpEtag } = await loadManifest(cfg)
+      const existing = manifest.items.get(key)
+      const previousChunkRef = manifest.chunks.get(key) || null
+
+      if (req.expectedEtag === null && existing && !existing.deleted) {
+        return {
+          ok: false,
+          conflict: true,
+          currentEtag: existing.etag,
+          currentRevision: existing.revision,
+        }
+      }
+      if (
+        typeof req.expectedEtag === 'string' &&
+        existing &&
+        !existing.deleted &&
+        existing.etag !== req.expectedEtag
+      ) {
+        return {
+          ok: false,
+          conflict: true,
+          currentEtag: existing.etag,
+          currentRevision: existing.revision,
+        }
+      }
+
+      const revision = manifest.nextRevision
+      const etag = '"dav-' + manifest.generation + '-' + revision + '-' + nonce + '"'
+      const updatedAt = Date.now()
+      const deviceId = typeof req.deviceId === 'string' && req.deviceId ? req.deviceId : null
+
+      const newChunkRef = await putEncryptedObject(cfg, {
+        domain: req.domain,
+        itemId: req.itemId,
+        revision,
+        etag,
+        schemaVersion: req.schemaVersion,
+        sizeBytes,
+        deviceId,
+        updatedAt,
+        ciphertextBase64: req.ciphertextBase64,
+      })
+
+      manifest.nextRevision = revision + 1
+      manifest.updatedAt = updatedAt
+      manifest.items.set(key, {
+        domain: req.domain,
+        itemId: req.itemId,
+        revision,
+        etag,
+        schemaVersion: req.schemaVersion,
+        sizeBytes,
+        deleted: false,
+        tombstoneExpiresAt: null,
+        deviceId,
+        updatedAt,
+      })
+      if (newChunkRef) manifest.chunks.set(key, newChunkRef)
+      else manifest.chunks.delete(key)
+
+      const saved = await saveManifest(cfg, manifest, httpEtag)
+      if (saved) {
+        if (previousChunkRef && (!newChunkRef || previousChunkRef.etagTag !== newChunkRef.etagTag)) {
+          try {
+            await deleteChunkRef(cfg, req.domain, req.itemId, previousChunkRef)
+          } catch (err) {
+            console.warn('Failed to clean up superseded WebDAV chunks:', err)
+          }
+        }
+        return { ok: true, revision, etag, sizeBytes, updatedAt }
+      }
+    }
+
+    throw new Error('Concurrent write conflict on WebDAV manifest after retries; please sync again.')
+  })
+}
+
+/**
+ * @param {SyncBackendDeleteRequest} req
+ * @returns {Promise<SyncBackendDeleteResult>}
+ */
+async function handleDeleteItem(req) {
+  return enqueueWrite(async () => {
+    const cfg = await readConfig()
+    const key = compositeId(req.domain, req.itemId)
+    const nonce = await kettu.call('random.bytes', 8)
+
+    for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
+      const { manifest, httpEtag } = await loadManifest(cfg)
+      const existing = manifest.items.get(key)
+      const previousChunkRef = manifest.chunks.get(key) || null
+
+      if (
+        typeof req.expectedEtag === 'string' &&
+        existing &&
+        !existing.deleted &&
+        existing.etag !== req.expectedEtag
+      ) {
+        return {
+          ok: false,
+          conflict: true,
+          currentEtag: existing.etag,
+          currentRevision: existing.revision,
+        }
+      }
+
+      const revision = manifest.nextRevision
+      const etag = '"del-' + manifest.generation + '-' + revision + '-' + nonce + '"'
+      const updatedAt = Date.now()
+      const tombstoneExpiresAt = updatedAt + TOMBSTONE_TTL_MS
+      const deviceId = typeof req.deviceId === 'string' && req.deviceId ? req.deviceId : null
+
+      manifest.nextRevision = revision + 1
+      manifest.updatedAt = updatedAt
+      manifest.items.set(key, {
+        domain: req.domain,
+        itemId: req.itemId,
+        revision,
+        etag,
+        schemaVersion: existing ? existing.schemaVersion : 1,
+        sizeBytes: 0,
+        deleted: true,
+        tombstoneExpiresAt,
+        deviceId,
+        updatedAt,
+      })
+      manifest.chunks.delete(key)
+
+      const saved = await saveManifest(cfg, manifest, httpEtag)
+      if (saved) {
+        try {
+          await deleteFiles(cfg, [itemFileName(cfg, req.domain, req.itemId)])
+          if (previousChunkRef) {
+            await deleteChunkRef(cfg, req.domain, req.itemId, previousChunkRef)
+          }
+        } catch (err) {
+          console.warn('Failed to clean up deleted WebDAV item payload:', err)
+        }
+        return { ok: true, revision, etag, tombstoneExpiresAt }
+      }
+    }
+
+    throw new Error('Concurrent delete conflict on WebDAV manifest after retries; please sync again.')
+  })
+}
+
+/** @returns {Promise<SyncBackendResetResult>} */
+async function handleResetVault() {
+  return enqueueWrite(async () => {
+    const cfg = await readConfig()
+    const { manifest } = await loadManifest(cfg)
+
+    // Collect every known item and chunk filename from the manifest (no PROPFIND needed).
+    /** @type {string[]} */
+    const toDelete = []
+    for (const [key, item] of manifest.items.entries()) {
+      if (!item.deleted) {
+        toDelete.push(itemFileName(cfg, item.domain, item.itemId))
+      }
+      const chunkRef = manifest.chunks.get(key)
+      if (chunkRef) {
+        for (let idx = 0; idx < chunkRef.chunkCount; idx++) {
+          toDelete.push(chunkFileName(cfg, item.domain, item.itemId, chunkRef.etagTag, idx))
+        }
+      }
+    }
+    if (toDelete.length > 0) {
+      await deleteFiles(cfg, toDelete)
+    }
+
+    const generation = Math.max(1, manifest.generation) + 1
+    const nextRevision = 1
+    const updatedAt = Date.now()
+
+    /** @type {VaultManifest} */
+    const fresh = {
+      generation,
+      nextRevision,
+      updatedAt,
+      items: new Map(),
+      chunks: new Map(),
+    }
+
+    const saved = await saveManifest(cfg, fresh, null)
+    if (!saved) {
+      throw new Error('Failed to save reset WebDAV manifest.')
+    }
+
+    return { generation, nextRevision, updatedAt }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Plugin page status view & read/write connectivity probe
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {string} [hintLocale]
+ * @returns {Promise<boolean>}
+ */
+async function isChineseLocale(hintLocale) {
+  if (hintLocale) return String(hintLocale).toLowerCase().startsWith('zh')
+  try {
+    const locale = await kettu.call('app.locale')
+    return String(locale || '').toLowerCase().startsWith('zh')
+  } catch {
+    return false
+  }
+}
+
+/** @param {number} bytes @returns {string} */
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB'
+}
+
+/**
+ * Verifies WebDAV directory reachability, credentials, and write/delete permissions
+ * via a tiny temporary probe file plus manifest status read.
+ * @param {string} [hintLocale]
+ * @returns {Promise<{ ok: boolean; message: string }>}
+ */
+async function runConnectionTest(hintLocale) {
+  const zh = await isChineseLocale(hintLocale)
+  const started = Date.now()
+  try {
+    const cfg = await readConfig()
+    const probeToken = await kettu.call('random.bytes', 6)
+    const probeFile = flatFile(cfg, 'probe-' + probeToken + '.tmp')
+
+    const putRes = await davRequest(cfg, 'PUT', probeFile, {
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: 'kettu-sync-webdav-probe',
+    })
+    if (putRes.status < 200 || putRes.status >= 300) {
+      throw davHttpError('PUT probe', putRes)
+    }
+
+    // Best-effort remove temporary probe file immediately.
+    try {
+      await deleteFiles(cfg, [probeFile])
+    } catch {
+      // Ignore cleanup failure after successful write check.
+    }
+
+    const status = await handleGetStatus()
+    const elapsed = Date.now() - started
+
+    const summary = zh
+      ? '连接成功（' + elapsed + ' ms）· 第 ' + status.generation + ' 代 · ' + status.itemCount + ' 项（' + formatBytes(status.usedBytes) + '）'
+      : 'Connected (' + elapsed + ' ms) - gen ' + status.generation + ', ' + status.itemCount + ' items (' + formatBytes(status.usedBytes) + ')'
+
+    lastCheckResult = { ok: true, at: Date.now(), summary }
+    try {
+      await kettu.call('status.set', summary.slice(0, 120))
+    } catch {
+      // Ignore status line errors.
+    }
+    return { ok: true, message: summary }
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err)
+    const summary = (zh ? '连接失败：' : 'Connection failed: ') + raw
+    lastCheckResult = { ok: false, at: Date.now(), summary, detail: raw }
+    try {
+      await kettu.call('status.set', summary.slice(0, 120))
+    } catch {
+      // Ignore status line errors.
+    }
+    return { ok: false, message: summary }
+  }
+}
+
+/**
+ * @param {string} [hintLocale]
+ * @returns {Promise<DetailViewData>}
+ */
+async function renderStatusView(hintLocale) {
+  const zh = await isChineseLocale(hintLocale)
+  const urlRaw = String((await kettu.call('settings.get', 'url')) || '').trim()
+  const username = String((await kettu.call('settings.get', 'username')) || '').trim()
+  const hasPassword = Boolean(await kettu.call('settings.secret', 'password'))
+  const prefix = normalizeFlatPrefix(String((await kettu.call('settings.get', 'prefix')) || ''))
+  const authModeRaw = String((await kettu.call('settings.get', 'authMode')) || 'basic').trim()
+  const authLabel =
+    authModeRaw === 'bearer'
+      ? 'Bearer Token'
+      : zh
+        ? 'Basic 认证'
+        : 'HTTP Basic'
+
+  let urlDisplay = urlRaw || (zh ? '未配置' : 'Not set')
+  if (urlRaw) {
+    try {
+      urlDisplay = parseWebDavUrl(urlRaw).baseUrl
+    } catch {
+      urlDisplay = urlRaw + (zh ? '（地址格式无效）' : ' (invalid URL)')
+    }
+  }
+
+  /** @type {Array<{ label: string; value: string; mono?: boolean }>} */
+  const fields = [
+    { label: zh ? '目录地址' : 'Directory URL', value: urlDisplay, mono: Boolean(urlRaw) },
+    { label: zh ? '用户名' : 'Username', value: username || (zh ? '未配置' : 'Not set'), mono: Boolean(username) },
+    { label: zh ? '认证方式' : 'Auth mode', value: authLabel },
+    { label: zh ? '文件名前缀' : 'Filename prefix', value: prefix || '（无）', mono: Boolean(prefix) },
+    {
+      label: zh ? '访问凭据' : 'Credentials',
+      value: hasPassword
+        ? zh
+          ? '已配置'
+          : 'Configured'
+        : zh
+          ? '缺少密码 / 令牌'
+          : 'Missing password or token',
+    },
+  ]
+
+  /** @type {ViewBadge[]} */
+  const badges = []
+  if (lastCheckResult) {
+    badges.push({
+      text: lastCheckResult.ok
+        ? zh
+          ? '已连通'
+          : 'Connected'
+        : zh
+          ? '连接异常'
+          : 'Error',
+      tone: lastCheckResult.ok ? 'success' : 'danger',
+    })
+    fields.push({
+      label: zh ? '最近检测' : 'Last check',
+      value: lastCheckResult.summary.slice(0, 500),
+    })
+  } else if (urlRaw && hasPassword && (authModeRaw === 'bearer' || username)) {
+    badges.push({ text: zh ? '待测试' : 'Ready to test', tone: 'info' })
+  } else {
+    badges.push({ text: zh ? '待配置' : 'Needs setup', tone: 'warning' })
+  }
+
+  const body = zh
+    ? [
+        '### 常见服务商配置参考',
+        '',
+        '| 服务商 | 目录地址示例 | 说明 |',
+        '| --- | --- | --- |',
+        '| 坚果云 | `https://dav.jianguoyun.com/dav/kettu` | 需先建目录并用应用密码 |',
+        '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/kettu` | 建议使用应用密码 |',
+        '| Alist / OpenList | `http://127.0.0.1:5244/dav/kettu` | 需开启 WebDAV 写入权限 |',
+        '| 群晖 NAS | `https://nas.example.com:5006/kettu` | 需启用 WebDAV Server |',
+        '',
+        '请先在 WebDAV 服务中创建目标文件夹；测试通过后前往 **设置 › 云同步** 选择 **WebDAV 存储** 即可启用。',
+      ].join('\n')
+    : [
+        '### Provider setup reference',
+        '',
+        '| Provider | Directory URL example | Note |',
+        '| --- | --- | --- |',
+        '| Jianguoyun | `https://dav.jianguoyun.com/dav/kettu` | Create folder first; use app password |',
+        '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/kettu` | App password recommended |',
+        '| Alist / OpenList | `http://127.0.0.1:5244/dav/kettu` | Enable WebDAV write permission |',
+        '| Synology NAS | `https://nas.example.com:5006/kettu` | Enable WebDAV Server package |',
+        '',
+        'Create the target folder in your WebDAV service first. After testing succeeds, open **Settings > Cloud sync** and choose **WebDAV Storage**.',
+      ].join('\n')
+
+  return {
+    title: zh ? 'WebDAV 云同步' : 'WebDAV Cloud Sync',
+    subtitle: zh
+      ? '零知识端到端加密存储后端（扁平文件，无需建子目录）'
+      : 'Zero-knowledge E2EE storage backend (flat layout, no subdirectories)',
+    icon: 'database',
+    badges,
+    fields,
+    body,
+    actions: [
+      {
+        id: 'test',
+        label: zh ? '测试连接' : 'Test connection',
+        icon: 'check',
+      },
+    ],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Register Kettu listeners
+// ---------------------------------------------------------------------------
+
+kettu.on('sync.getStatus', () => handleGetStatus())
+kettu.on('sync.listItems', (req) => handleListItems(req))
+kettu.on('sync.getItem', (req) => handleGetItem(req))
+kettu.on('sync.putItem', (req) => handlePutItem(req))
+kettu.on('sync.deleteItem', (req) => handleDeleteItem(req))
+kettu.on('sync.resetVault', () => handleResetVault())
+
+kettu.on('view.data', async ({ view, locale }) => {
+  if (view !== 'status') return
+  return renderStatusView(locale)
+})
+
+kettu.on('view.action', async ({ view, action, locale }) => {
+  if (view !== 'status' || action !== 'test') return
+  const result = await runConnectionTest(locale)
+  return result.ok ? { notice: result.message } : { error: result.message }
+})
+
+kettu.on('settings.changed', () => {
+  conditionalPutSupported = null
+  lastCheckResult = null
+})
