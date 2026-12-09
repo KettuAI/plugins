@@ -1550,7 +1550,7 @@ async function renderStatusView(hintLocale) {
         '| 腾讯云 COS | `https://<bucket>.cos.ap-shanghai.myqcloud.com` | `ap-shanghai` |',
         '| AWS S3 | `https://s3.us-east-1.amazonaws.com` | 对应区域 |',
         '',
-        '测试通过后，前往 **设置 › 云同步** 选择 **S3 对象存储** 即可启用。',
+        '测试通过后，前往 **设置 › 云与同步** 选择 **S3 对象存储** 即可启用。',
       ].join('\n')
     : [
         '### Provider setup reference',
@@ -1563,7 +1563,7 @@ async function renderStatusView(hintLocale) {
         '| Tencent COS | `https://<bucket>.cos.ap-shanghai.myqcloud.com` | `ap-shanghai` |',
         '| AWS S3 | `https://s3.us-east-1.amazonaws.com` | Bucket region |',
         '',
-        'After testing succeeds, open **Settings > Cloud sync** and choose **S3 Object Storage**.',
+        'After testing succeeds, open **Settings > Cloud & Sync** and choose **S3 Object Storage**.',
       ].join('\n')
 
   return {

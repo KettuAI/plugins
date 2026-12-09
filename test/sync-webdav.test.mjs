@@ -10,6 +10,7 @@ function createMockWebDav(opts = {}) {
   const username = opts.username ?? 'user@example.com'
   const password = opts.password ?? 'app-secret-密码-123'
   const dirMissing = opts.dirMissing ?? false
+  const rejectMkcolAsUnsupported = opts.rejectMkcolAsUnsupported ?? false
   const rejectIfMatchWith501 = opts.rejectIfMatchWith501 ?? false
   let failNextIfMatchOnce = false
 
@@ -18,6 +19,10 @@ function createMockWebDav(opts = {}) {
       ? `Bearer ${password}`
       : `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`
 
+  /** Existing collections (normalized without trailing slash). */
+  const dirs = new Set(opts.existingDirs ?? (dirMissing ? [] : [basePath]))
+  /** @type {string[]} */
+  const mkcolCalls = []
   /** @type {Map<string, { body: string; etag: string }>} */
   const files = new Map()
   let etagCounter = 1
@@ -34,18 +39,38 @@ function createMockWebDav(opts = {}) {
     assert.ok(Buffer.byteLength(req.raw ?? '', 'utf8') <= FETCH_LIMIT_BYTES, 'Request exceeds 256 KiB fetch cap')
 
     const parsedUrl = new URL(req.url)
+    const cleanPath = decodeURIComponent(parsedUrl.pathname).replace(/\/+$/, '')
+
+    if (req.method === 'MKCOL') {
+      if (rejectMkcolAsUnsupported) {
+        throw new Error('The method must be one of GET, HEAD, POST, PUT, PATCH, DELETE')
+      }
+      mkcolCalls.push(cleanPath)
+      if (dirMissing) return respond({ status: 403, body: 'Forbidden' })
+      if (dirs.has(cleanPath)) return respond({ status: 405, body: 'Method Not Allowed (Already Exists)' })
+      const parent = cleanPath.slice(0, cleanPath.lastIndexOf('/'))
+      if (parent && !dirs.has(parent)) {
+        return respond({ status: 409, body: 'Conflict: parent collection missing' })
+      }
+      dirs.add(cleanPath)
+      return respond({ status: 201, body: '' })
+    }
+
     assert.ok(parsedUrl.pathname.startsWith(basePath + '/'), `Unexpected path: ${parsedUrl.pathname}`)
     const rel = decodeURIComponent(parsedUrl.pathname.slice(basePath.length + 1))
     assert.ok(!rel.includes('/'), `WebDAV plugin must stay flat without subdirectories: ${rel}`)
 
     if (req.method === 'GET') {
+      if (!dirs.has(basePath)) return respond({ status: 404, body: 'Not Found' })
       const found = files.get(rel)
       if (!found) return respond({ status: 404, body: 'Not Found' })
       return respond({ status: 200, headers: { etag: found.etag }, body: found.body })
     }
 
     if (req.method === 'PUT') {
-      if (dirMissing) return respond({ status: 409, body: 'Conflict: parent collection does not exist' })
+      if (!dirs.has(basePath)) {
+        return respond({ status: 409, body: 'Conflict: parent collection does not exist' })
+      }
       const ifMatch = req.headers['if-match']
       if (ifMatch !== undefined) {
         if (rejectIfMatchWith501) return respond({ status: 501, body: 'Not Implemented' })
@@ -71,6 +96,8 @@ function createMockWebDav(opts = {}) {
   }
 
   return {
+    dirs,
+    mkcolCalls,
     files,
     fetch,
     credentials: { username, password },
@@ -173,6 +200,45 @@ test('sync-webdav: flat lifecycle, UTF-8 Basic Auth, optimistic concurrency, and
   assert.deepEqual([...dav.files.keys()], ['kettu-sync--manifest.json'])
 })
 
+test('sync-webdav: auto-creates missing nested directories via MKCOL without touching root ancestors', async () => {
+  const dav = createMockWebDav({
+    basePath: '/dav/apps/kettu',
+    existingDirs: ['/dav'],
+  })
+  const plugin = loadPlugin('sync-webdav', {
+    locale: 'zh-CN',
+    settings: {
+      url: 'https://dav.jianguoyun.com/dav/apps/kettu',
+      username: dav.credentials.username,
+      prefix: 'kettu-sync',
+      authMode: 'basic',
+    },
+    secrets: { password: dav.credentials.password },
+    fetch: dav.fetch,
+  })
+
+  // Test connection triggers recursive MKCOL (/dav/apps/kettu -> 409, /dav/apps -> 201, /dav/apps/kettu -> 201)
+  const probe = await plugin.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'zh-CN' })
+  assert.ok(probe.notice && probe.notice.includes('连接成功'))
+  assert.equal(dav.dirs.has('/dav/apps'), true)
+  assert.equal(dav.dirs.has('/dav/apps/kettu'), true)
+  assert.deepEqual(dav.mkcolCalls, ['/dav/apps/kettu', '/dav/apps', '/dav/apps/kettu'])
+  assert.equal(dav.files.size, 0, 'Temporary probe file must be removed')
+
+  // Subsequent putItem reuses cached ensuredBaseUrl without sending extra MKCOL requests
+  const mkcolCountBefore = dav.mkcolCalls.length
+  const put = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'theme',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('enc-theme').toString('base64'),
+  })
+  assert.equal(put.ok, true)
+  assert.equal(dav.mkcolCalls.length, mkcolCountBefore)
+})
+
 test('sync-webdav: transparent flat chunking for 650 KB payloads and PROPFIND-free GC', async () => {
   const dav = createMockWebDav({ basePath: '/dav/kettu' })
   const plugin = loadPlugin('sync-webdav', {
@@ -228,7 +294,7 @@ test('sync-webdav: transparent flat chunking for 650 KB payloads and PROPFIND-fr
   assert.deepEqual([...dav.files.keys()], ['vault--manifest.json'])
 })
 
-test('sync-webdav: Bearer auth, PUT+DELETE probe, 409/404 missing dir hints, and 412/501 handling', async () => {
+test('sync-webdav: Bearer auth, graceful MKCOL fallback on older Kettu, 404/409 hints, and 412/501 handling', async () => {
   const dav = createMockWebDav({
     basePath: '/remote.php/dav/files/alice/kettu',
     authMode: 'bearer',
@@ -253,6 +319,7 @@ test('sync-webdav: Bearer auth, PUT+DELETE probe, 409/404 missing dir hints, and
   const view = await plugin.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
   assert.equal(view.title, 'WebDAV 云同步')
   assert.equal(view.badges[0].tone, 'success')
+  assert.ok(view.body.includes('云与同步'))
 
   await plugin.hook('sync.putItem', {
     domain: 'settings',
@@ -274,13 +341,18 @@ test('sync-webdav: Bearer auth, PUT+DELETE probe, 409/404 missing dir hints, and
   assert.equal(after412.ok, true)
   assert.equal(after412.revision, 2)
 
-  const dav501 = createMockWebDav({ basePath: '/dav', rejectIfMatchWith501: true })
-  const plugin501 = loadPlugin('sync-webdav', {
-    settings: { url: 'http://127.0.0.1:8080/dav', username: dav501.credentials.username },
-    secrets: { password: dav501.credentials.password },
-    fetch: dav501.fetch,
+  // Older Kettu (< 0.1.61) rejecting MKCOL falls back cleanly when directory already exists
+  const davOldKettu = createMockWebDav({
+    basePath: '/dav/kettu',
+    rejectMkcolAsUnsupported: true,
+    rejectIfMatchWith501: true,
   })
-  await plugin501.hook('sync.putItem', {
+  const pluginOld = loadPlugin('sync-webdav', {
+    settings: { url: 'http://127.0.0.1:8080/dav/kettu', username: davOldKettu.credentials.username },
+    secrets: { password: davOldKettu.credentials.password },
+    fetch: davOldKettu.fetch,
+  })
+  await pluginOld.hook('sync.putItem', {
     domain: 'settings',
     itemId: 'a',
     generation: 1,
@@ -288,7 +360,7 @@ test('sync-webdav: Bearer auth, PUT+DELETE probe, 409/404 missing dir hints, and
     schemaVersion: 1,
     ciphertextBase64: Buffer.from('one').toString('base64'),
   })
-  const second501 = await plugin501.hook('sync.putItem', {
+  const second501 = await pluginOld.hook('sync.putItem', {
     domain: 'settings',
     itemId: 'b',
     generation: 1,
@@ -298,23 +370,18 @@ test('sync-webdav: Bearer auth, PUT+DELETE probe, 409/404 missing dir hints, and
   })
   assert.equal(second501.ok, true)
 
-  const dav409 = createMockWebDav({ basePath: '/dav/missing', dirMissing: true })
-  const plugin409 = loadPlugin('sync-webdav', {
-    settings: { url: 'https://dav.jianguoyun.com/dav/missing', username: dav409.credentials.username },
-    secrets: { password: dav409.credentials.password },
-    fetch: dav409.fetch,
-  })
-  const fail409 = await plugin409.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'en' })
-  assert.ok(fail409.error && /409/.test(fail409.error) && /MKCOL/.test(fail409.error))
-
+  // Jianguoyun read-only /dav/ root 404 ObjectNotFound surfaces actionable subfolder hint
   const plugin404 = loadPlugin('sync-webdav', {
     settings: { url: 'https://dav.jianguoyun.com/dav', username: 'u@example.com' },
     secrets: { password: 'app-password' },
-    fetch: () => ({
-      status: 404,
-      body: '<d:error xmlns:d="DAV:"><s:exception>ObjectNotFound</s:exception><s:message>The directory does not exist</s:message></d:error>',
-    }),
+    fetch: (req) => {
+      if (req.method === 'MKCOL') return { status: 405, body: 'Already exists' }
+      return {
+        status: 404,
+        body: '<d:error xmlns:d="DAV:"><s:exception>ObjectNotFound</s:exception><s:message>The directory does not exist</s:message></d:error>',
+      }
+    },
   })
   const fail404 = await plugin404.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'en' })
-  assert.ok(fail404.error && /404/.test(fail404.error) && /MKCOL/.test(fail404.error))
+  assert.ok(fail404.error && /404/.test(fail404.error) && /\/dav\/kettu/.test(fail404.error))
 })

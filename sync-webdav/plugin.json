@@ -45,7 +45,7 @@
           "type": "url",
           "required": true,
           "title": "WebDAV 目录地址",
-          "description": "指向已创建目录的 WebDAV URL；Kettu 沙箱暂不支持 MKCOL，请先在服务端手动建好该文件夹。"
+          "description": "目标 WebDAV 目录 URL（如 https://dav.jianguoyun.com/dav/kettu）；目录不存在时会自动通过 MKCOL 创建。"
         },
         {
           "key": "username",
@@ -66,7 +66,7 @@
           "type": "string",
           "default": "kettu-sync",
           "title": "文件名前缀",
-          "description": "可选，默认 kettu-sync；Kettu 沙箱暂不支持 MKCOL 建子目录，采用扁平文件名前缀隔离。"
+          "description": "可选，用于隔离同目录下的其他文件，默认 kettu-sync。"
         },
         {
           "key": "authMode",

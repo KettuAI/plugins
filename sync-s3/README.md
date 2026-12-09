@@ -10,4 +10,4 @@ Quick setup:
 1. Enter your S3 Endpoint URL, Bucket, Region, Access Key ID, and Secret Access Key.
 2. For Path Style services (Cloudflare R2, MinIO, self-hosted S3), enter the service endpoint such as https://<account-id>.r2.cloudflarestorage.com or http://127.0.0.1:9000.
 3. For Virtual-Hosted Style services (Aliyun OSS, Tencent COS, AWS S3 virtual-hosted), put the bucket host directly in Endpoint URL (for example https://<bucket>.oss-cn-hangzhou.aliyuncs.com) so Kettu authorizes that exact origin.
-4. Click Test connection on the plugin page, then choose S3 Object Storage under Settings > Cloud sync.
+4. Click Test connection on the plugin page, then choose S3 Object Storage under Settings > Cloud & Sync.

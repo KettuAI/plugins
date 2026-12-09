@@ -43,6 +43,9 @@ let writeQueue = Promise.resolve()
 /** @type {boolean | null} */
 let conditionalPutSupported = null
 
+/** @type {string | null} */
+let ensuredBaseUrl = null
+
 /** @type {{ ok: boolean; at: number; summary: string; detail?: string } | null} */
 let lastCheckResult = null
 
@@ -234,7 +237,7 @@ function sha256Hex(text) {
 /**
  * Validates and normalizes a WebDAV directory URL (strips trailing slash, rejects query/hash/userinfo).
  * @param {string} raw
- * @returns {{ origin: string; baseUrl: string }}
+ * @returns {{ origin: string; baseUrl: string; basePath: string }}
  */
 function parseWebDavUrl(raw) {
   const trimmed = String(raw || '').trim()
@@ -278,8 +281,9 @@ function parseWebDavUrl(raw) {
   const host = normalizedPort ? hostname + ':' + normalizedPort : hostname
   const origin = scheme + '://' + host
   const cleanPath = (match[3] || '').replace(/\/+$/, '')
-  const baseUrl = origin + (cleanPath === '/' ? '' : cleanPath)
-  return { origin, baseUrl }
+  const basePath = cleanPath === '/' ? '' : cleanPath
+  const baseUrl = origin + basePath
+  return { origin, baseUrl, basePath }
 }
 
 /**
@@ -299,6 +303,7 @@ function normalizeFlatPrefix(raw) {
  * @typedef {{
  *   origin: string
  *   baseUrl: string
+ *   basePath: string
  *   username: string
  *   password: string
  *   prefix: string
@@ -323,7 +328,7 @@ async function readConfig() {
     throw new Error('WebDAV username is not configured.')
   }
 
-  const { origin, baseUrl } = parseWebDavUrl(urlRaw)
+  const { origin, baseUrl, basePath } = parseWebDavUrl(urlRaw)
   const prefix = normalizeFlatPrefix(prefixRaw)
   const authHeader =
     authMode === 'bearer'
@@ -333,6 +338,7 @@ async function readConfig() {
   return {
     origin,
     baseUrl,
+    basePath,
     username,
     password,
     prefix,
@@ -344,16 +350,16 @@ async function readConfig() {
 /**
  * Executes an authenticated WebDAV HTTP request via Kettu's network.fetch.
  * @param {WebDavConfig} cfg
- * @param {'GET' | 'HEAD' | 'PUT' | 'DELETE'} method
+ * @param {'GET' | 'HEAD' | 'PUT' | 'DELETE' | 'MKCOL' | 'PROPFIND'} method
  * @param {string} fileName
- * @param {{ headers?: Record<string, string>; body?: string; timeoutMs?: number }} [opts]
+ * @param {{ headers?: Record<string, string>; body?: string; timeoutMs?: number; rawUrl?: string }} [opts]
  * @returns {Promise<FetchResponse>}
  */
 async function davRequest(cfg, method, fileName, opts) {
   const o = opts || {}
-  const targetUrl = fileName
-    ? cfg.baseUrl + '/' + encodeURIComponent(fileName)
-    : cfg.baseUrl + '/'
+  const targetUrl =
+    o.rawUrl ||
+    (fileName ? cfg.baseUrl + '/' + encodeURIComponent(fileName) : cfg.baseUrl + '/')
   /** @type {Record<string, string>} */
   const headers = {
     authorization: cfg.authHeader,
@@ -372,6 +378,99 @@ async function davRequest(cfg, method, fileName, opts) {
 }
 
 /**
+ * Sends a single MKCOL request for a collection URL.
+ * Returns 'ok' when created or already exists, 'missing_parent' on 409/404,
+ * 'unsupported' if an older Kettu host rejects MKCOL, or throws on auth/other errors.
+ * @param {WebDavConfig} cfg
+ * @param {string} collectionUrl
+ * @returns {Promise<'ok' | 'missing_parent' | 'unsupported'>}
+ */
+async function tryMkcol(cfg, collectionUrl) {
+  /** @type {FetchResponse} */
+  let res
+  try {
+    res = await davRequest(cfg, 'MKCOL', '', { rawUrl: collectionUrl })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/method must be one of/i.test(msg)) {
+      return 'unsupported'
+    }
+    throw err
+  }
+  // 201 Created, 200/204 OK, 405 Method Not Allowed (collection already exists per RFC 4918),
+  // 301/302/308 (some servers redirect existing collection URLs).
+  if (
+    res.status === 201 ||
+    res.status === 200 ||
+    res.status === 204 ||
+    res.status === 405 ||
+    res.status === 301 ||
+    res.status === 308
+  ) {
+    return 'ok'
+  }
+  if (res.status === 409 || res.status === 404) {
+    return 'missing_parent'
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw davHttpError('MKCOL', res)
+  }
+  // Treat 501 / other non-fatal MKCOL rejections gracefully and let PUT report the concrete error.
+  return 'unsupported'
+}
+
+/**
+ * Ensures the configured WebDAV target directory exists via MKCOL (creating missing
+ * parent folders recursively when needed). Cached per baseUrl until settings change.
+ * @param {WebDavConfig} cfg
+ * @param {boolean} [force]
+ * @returns {Promise<void>}
+ */
+async function ensureDirectory(cfg, force) {
+  if (!cfg.basePath) return
+  if (!force && ensuredBaseUrl === cfg.baseUrl) return
+
+  const segments = cfg.basePath.split('/').filter(Boolean)
+  if (segments.length === 0) return
+
+  const leafUrl = cfg.origin + '/' + segments.join('/') + '/'
+  const first = await tryMkcol(cfg, leafUrl)
+  if (first === 'ok') {
+    ensuredBaseUrl = cfg.baseUrl
+    return
+  }
+  if (first === 'unsupported') return
+
+  // Leaf returned 409/404 (missing intermediate parent): walk up to find the deepest
+  // existing ancestor (at most 6 levels), then create missing directories top-down.
+  const maxAscend = Math.min(segments.length - 1, 6)
+  /** @type {string[]} */
+  const toCreate = [leafUrl]
+  let createdAncestor = false
+
+  for (let depth = 1; depth <= maxAscend; depth++) {
+    const ancestorSegments = segments.slice(0, segments.length - depth)
+    if (ancestorSegments.length === 0) break
+    const ancestorUrl = cfg.origin + '/' + ancestorSegments.join('/') + '/'
+    const outcome = await tryMkcol(cfg, ancestorUrl)
+    if (outcome === 'ok') {
+      createdAncestor = true
+      break
+    }
+    if (outcome === 'unsupported') return
+    toCreate.push(ancestorUrl)
+  }
+
+  if (!createdAncestor) return
+
+  for (let i = toCreate.length - 1; i >= 0; i--) {
+    const res = await tryMkcol(cfg, toCreate[i])
+    if (res !== 'ok') return
+  }
+  ensuredBaseUrl = cfg.baseUrl
+}
+
+/**
  * Formats a WebDAV HTTP error with clear troubleshooting hints.
  * @param {string} op
  * @param {FetchResponse} res
@@ -385,7 +484,7 @@ function davHttpError(op, res) {
     hint = ' (access denied; check folder write permissions or app password)'
   } else if (res.status === 409 || (res.status === 404 && op.startsWith('PUT'))) {
     hint =
-      ' (target directory does not exist or root is read-only; because Kettu sandbox does not support MKCOL yet, please create the folder manually in your WebDAV service first, e.g. /dav/kettu on Jianguoyun)'
+      ' (target directory cannot be written; on Jianguoyun the /dav/ root is read-only — use a subfolder such as /dav/kettu)'
   } else if (res.status === 301 || res.status === 302 || res.status === 307 || res.status === 308) {
     hint = ' (WebDAV server redirected; check the exact directory URL)'
   }
@@ -614,6 +713,8 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
     )
   }
 
+  await ensureDirectory(cfg)
+
   /** @type {Record<string, string>} */
   const headers = { 'content-type': 'application/json; charset=utf-8' }
   const useIfMatch = Boolean(expectedHttpEtag) && conditionalPutSupported !== false
@@ -701,6 +802,7 @@ async function deleteChunkRef(cfg, domain, itemId, ref) {
  * @returns {Promise<ChunkRef | null>}
  */
 async function putEncryptedObject(cfg, item) {
+  await ensureDirectory(cfg)
   const b64 = item.ciphertextBase64
   /** @type {Record<string, unknown>} */
   let envelope
@@ -1163,6 +1265,7 @@ async function runConnectionTest(hintLocale) {
   const started = Date.now()
   try {
     const cfg = await readConfig()
+    await ensureDirectory(cfg, true)
     const probeToken = await kettu.call('random.bytes', 6)
     const probeFile = flatFile(cfg, 'probe-' + probeToken + '.tmp')
 
@@ -1282,24 +1385,24 @@ async function renderStatusView(hintLocale) {
         '',
         '| 服务商 | 目录地址示例 | 说明 |',
         '| --- | --- | --- |',
-        '| 坚果云 | `https://dav.jianguoyun.com/dav/kettu` | 需先建目录并用应用密码 |',
+        '| 坚果云 | `https://dav.jianguoyun.com/dav/kettu` | 不存在时自动创建；需用应用密码 |',
         '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/kettu` | 建议使用应用密码 |',
         '| Alist / OpenList | `http://127.0.0.1:5244/dav/kettu` | 需开启 WebDAV 写入权限 |',
         '| 群晖 NAS | `https://nas.example.com:5006/kettu` | 需启用 WebDAV Server |',
         '',
-        '请先在 WebDAV 服务中创建目标文件夹；测试通过后前往 **设置 › 云同步** 选择 **WebDAV 存储** 即可启用。',
+        '测试通过后，前往 **设置 › 云与同步** 选择 **WebDAV 存储** 即可启用。',
       ].join('\n')
     : [
         '### Provider setup reference',
         '',
         '| Provider | Directory URL example | Note |',
         '| --- | --- | --- |',
-        '| Jianguoyun | `https://dav.jianguoyun.com/dav/kettu` | Create folder first; use app password |',
+        '| Jianguoyun | `https://dav.jianguoyun.com/dav/kettu` | Auto-created via MKCOL; use app password |',
         '| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/kettu` | App password recommended |',
         '| Alist / OpenList | `http://127.0.0.1:5244/dav/kettu` | Enable WebDAV write permission |',
         '| Synology NAS | `https://nas.example.com:5006/kettu` | Enable WebDAV Server package |',
         '',
-        'Create the target folder in your WebDAV service first. After testing succeeds, open **Settings > Cloud sync** and choose **WebDAV Storage**.',
+        'After testing succeeds, open **Settings > Cloud & Sync** and choose **WebDAV Storage**.',
       ].join('\n')
 
   return {
@@ -1345,5 +1448,6 @@ kettu.on('view.action', async ({ view, action, locale }) => {
 
 kettu.on('settings.changed', () => {
   conditionalPutSupported = null
+  ensuredBaseUrl = null
   lastCheckResult = null
 })
