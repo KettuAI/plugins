@@ -1,0 +1,142 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sync-s3",
+  "version": "1.0.0",
+  "description": "Zero-knowledge end-to-end encrypted Kettu cloud sync storage backend for AWS S3, Cloudflare R2, MinIO, Aliyun OSS, Tencent COS, and other S3-compatible object storage.",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/sync-s3",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "kettu",
+    "sync",
+    "s3",
+    "r2",
+    "minio",
+    "oss",
+    "cos",
+    "e2ee",
+    "backup",
+    "storage"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.59 || 0.0.0",
+      "title": {
+        "en": "S3 Cloud Sync",
+        "zh-CN": "S3 对象存储同步"
+      },
+      "description": {
+        "en": "Use AWS S3, Cloudflare R2, MinIO, Aliyun OSS, Tencent COS, or any S3-compatible bucket as a zero-knowledge encrypted storage backend for Kettu Cloud Sync.",
+        "zh-CN": "将 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 或任意 S3 兼容存储桶用作 Kettu 端到端加密云同步后端。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network.custom"
+      ],
+      "settings": [
+        {
+          "key": "endpoint",
+          "type": "url",
+          "required": true,
+          "title": "端点地址（Endpoint）",
+          "description": "S3 服务根地址；Kettu 仅放行端点精确源，阿里云 OSS / 腾讯云 COS 等虚拟主机风格请直接填含桶名地址。"
+        },
+        {
+          "key": "bucket",
+          "type": "string",
+          "required": true,
+          "title": "存储桶（Bucket）",
+          "description": "用于存放 Kettu 加密同步数据的存储桶名称。"
+        },
+        {
+          "key": "region",
+          "type": "string",
+          "default": "auto",
+          "title": "区域（Region）",
+          "description": "SigV4 签名区域，如 auto（R2）、us-east-1（AWS / MinIO）、cn-east-1 等。"
+        },
+        {
+          "key": "prefix",
+          "type": "string",
+          "default": "kettu-sync",
+          "title": "路径前缀",
+          "description": "可选，用于在桶内隔离 Kettu 同步文件，默认 kettu-sync。"
+        },
+        {
+          "key": "addressStyle",
+          "type": "select",
+          "default": "auto",
+          "title": "寻址风格",
+          "description": "Kettu 仅放行端点精确源，虚拟主机风格需在端点中自带 <bucket>. 前缀；自动模式会按端点自动识别。",
+          "options": [
+            {
+              "value": "auto",
+              "title": "自动"
+            },
+            {
+              "value": "path",
+              "title": "路径风格（endpoint/bucket/key）"
+            },
+            {
+              "value": "virtual-hosted",
+              "title": "虚拟主机风格（bucket.endpoint/key）"
+            }
+          ]
+        },
+        {
+          "key": "accessKeyId",
+          "type": "secret",
+          "required": true,
+          "title": "Access Key ID",
+          "description": "访问密钥 ID，加密保存在本机钥匙串中。"
+        },
+        {
+          "key": "secretAccessKey",
+          "type": "secret",
+          "required": true,
+          "title": "Secret Access Key",
+          "description": "仅在本地计算 SigV4 签名，加密保存在本机钥匙串中。"
+        },
+        {
+          "key": "sessionToken",
+          "type": "secret",
+          "title": "Session Token（可选）",
+          "description": "临时 STS 令牌（X-Amz-Security-Token），无需时留空。"
+        }
+      ],
+      "syncBackend": {
+        "id": "s3",
+        "title": {
+          "en": "S3 Object Storage",
+          "zh-CN": "S3 对象存储"
+        },
+        "description": {
+          "en": "Zero-knowledge E2EE sync storage on AWS S3, Cloudflare R2, MinIO, Aliyun OSS, Tencent COS, or any S3-compatible service.",
+          "zh-CN": "基于 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等 S3 兼容存储的零知识端到端加密同步后端。"
+        }
+      },
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": {
+            "en": "S3 Sync",
+            "zh-CN": "S3 同步状态"
+          },
+          "description": {
+            "en": "Inspect resolved S3 addressing, vault status, and test bucket connectivity.",
+            "zh-CN": "查看 S3 配置状态并测试存储桶连通性。"
+          },
+          "icon": "database",
+          "page": true
+        }
+      ]
+    }
+  }
+}
