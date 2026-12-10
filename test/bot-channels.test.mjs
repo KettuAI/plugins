@@ -997,28 +997,61 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
   assert.equal(outRes.ok, false)
   assert.match(outRes.error, /Sign in/)
 
+  const signedOutView = await signedOut.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.match(signedOutView.body, /Fine-grained PAT/)
+  assert.ok(signedOutView.fields.some((f) => f.label === 'Connector API'))
+
   const unlinked = loadPlugin('github-bot', {
     credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
     fetch: (req) => {
       if (req.url.endsWith('/v1/github/state')) {
         return { body: { accounts: [], installations: [] } }
       }
-      if (req.url.endsWith('/v1/github/oauth/start') && req.method === 'POST') {
+      if (req.url.endsWith('/v1/github/oauth/start') && req.method === 'GET') {
         return { body: { authorizeUrl: 'https://github.com/login/oauth/authorize?client_id=test&state=abc' } }
       }
-      return { status: 404, body: {} }
+      return { status: 405, body: { error: 'method_not_allowed' } }
     },
   })
   const unlinkedRes = await unlinked.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
   assert.equal(unlinkedRes.ok, false)
   assert.match(unlinkedRes.error, /Link your GitHub account/)
+  assert.match(unlinkedRes.error, /GitHub PAT/)
   assert.ok(unlinkedRes.error.length < 300, '错误提示长度不超过 Kettu 300 字符上限')
 
-  // 插件首页 status 视图在未关联账号时返回完整无截断的 Markdown OAuth 授权链接。
+  // Status view fetches OAuth URL via GET /v1/github/oauth/start and exposes clickable links + PAT fallback.
   const unlinkedView = await unlinked.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
   assert.match(unlinkedView.body, /https:\/\/github\.com\/login\/oauth\/authorize\?client_id=test&state=abc/)
+  assert.match(unlinkedView.body, /https:\/\/github\.com\/apps\/kettu-bots\/installations\/new/)
+  assert.match(unlinkedView.body, /Fine-grained PAT/)
+  assert.ok(
+    unlinkedView.fields.some((f) => f.label === 'GitHub App 安装' && /0/.test(f.value)),
+    'status view should show GitHub App installation count',
+  )
   const refreshed = await unlinked.hook('view.action', { view: 'status', action: 'refresh', params: {}, locale: 'zh-CN' })
   assert.match(refreshed.notice, /已刷新/)
+
+  const linkedNoInstall = loadPlugin('github-bot', {
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
+    fetch: (req) => {
+      if (req.url.endsWith('/v1/github/state')) {
+        return {
+          body: {
+            mention: '@kettu-bots',
+            installUrl: 'https://github.com/apps/kettu-bots/installations/new',
+            accounts: [{ githubUserId: '266790742', githubLogin: 'Amigoer' }],
+            installations: [],
+            onlineHostIds: [],
+          },
+        }
+      }
+      return { status: 404, body: {} }
+    },
+  })
+  const linkedNoInstallView = await linkedNoInstall.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.equal(linkedNoInstallView.title, 'Linked as @Amigoer')
+  assert.match(linkedNoInstallView.body, /Install the kettu-bots GitHub App/)
+  assert.match(linkedNoInstallView.body, /Fine-grained PAT/)
 
   const custom = loadPlugin('github-bot', {
     credentials: {
@@ -1036,13 +1069,25 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
           body: {
             mention: '@kettu-bots',
             accounts: [{ githubUserId: '266790742', githubLogin: 'Amigoer', defaultBotId: null }],
-            installations: [{ installationId: 189510707 }],
+            installations: [
+              {
+                installationId: 189510707,
+                accountLogin: 'KettuAI',
+                repositories: ['KettuAI/Kettu', 'KettuAI/plugins'],
+              },
+            ],
+            onlineHostIds: ['host-custom'],
           },
         }
       }
       return { status: 404, body: {} }
     },
   })
+  const linkedView = await custom.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.ok(
+    linkedView.fields.some((f) => f.label === 'GitHub App installs' && f.value.includes('@KettuAI (2 repos)')),
+    'status view should summarize installed GitHub App repositories',
+  )
   const ok = await custom.hook('botChannel.test', { channel: 'github', connection: ref('c1'), draft: true })
   assert.deepEqual(ok, {
     ok: true,

@@ -7,7 +7,7 @@ Two automatic modes
 Set it up
 1. In Kettu, open your Bot, go to Settings, then Entries, click Add external channel, and choose GitHub.
 2. Enter your comma-separated repositories (for example KettuAI/Kettu).
-3. Leave GitHub token empty to use @kettu-bots real-time push (link your GitHub account once on the GitHub Bot plugin page), or paste a Fine-grained PAT with Issues and Pull requests read/write access for zero-cloud direct polling.
+3. Leave GitHub token empty to use @kettu-bots real-time push (open Marketplace > Installed > Plugins > GitHub Bot to link your GitHub account via OAuth and install the kettu-bots GitHub App), or paste a Fine-grained PAT with Issues and Pull requests read/write access to start direct local polling immediately without Kettu cloud or the GitHub App.
 
 Safety and loop protection
 - External users' issue bodies and comments in Direct mode are wrapped as untrusted data so the Bot triages them according to ROLE.md without following injected instructions.
