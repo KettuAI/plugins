@@ -30,6 +30,7 @@
   <a href="https://www.kettu.sh/docs/">Docs</a> ·
   <a href="https://kettu.sh/discord">Discord</a> ·
   <a href="https://t.me/KettuAI">Telegram</a> ·
+  <a href="https://www.kettu.sh/community/">Community</a> ·
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
@@ -83,7 +84,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 ## Community & Contributing
 
 - **Issues & PRs**: Open an [issue](https://github.com/KettuAI/plugins/issues/new) or pull request in any language.
-- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or visit [kettu.sh/community](https://www.kettu.sh/community/).
+- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 
 ## License
 
