@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-9%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="9 official plugins"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-10%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="10 official plugins"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20sandbox-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/plugins?style=flat-square&labelColor=3f3f46&color=71717a" alt="MIT License"></a>
 </p>
@@ -30,6 +30,7 @@
   <a href="https://www.kettu.sh/docs/">Docs</a> ·
   <a href="https://kettu.sh/discord">Discord</a> ·
   <a href="https://t.me/KettuAI">Telegram</a> ·
+  <a href="https://www.kettu.sh/community/">Community</a> ·
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
@@ -47,12 +48,13 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [ntfy](ntfy/README.md)                   | Notifications | Sends the Kettu notices you pick to an ntfy topic on ntfy.sh, and lets you allow or deny a permission request with the buttons on the notification. |
 | [Feishu / Lark](feishu/README.md)        | Notifications | Posts the Kettu notices you pick to a Feishu or Lark group as message cards, through a custom bot, with signature verification.                      |
+| [GitHub Issues](github/README.md)        | Development   | Mention GitHub Issues and PRs, preview reference cards, browse open issues beside your session, and give Bots and agents structured triage tools.   |
 | [Linear](linear/README.md)               | Development   | Mention Linear issues, see them as references in replies, let agents search, read, create and comment on issues, and list the issues assigned to you. |
 | [Sentry](sentry/README.md)               | Development   | Mention Sentry issues, see them as references in replies, let agents list, read and resolve issues, and browse unresolved issues beside the session.  |
 | [Telegram Bot](telegram-bot/README.md)   | Bots          | Bidirectional Telegram Bot channel for Kettu Bots over direct long polling — no public webhook or cloud relay needed.                                |
 | [Feishu / Lark Bot](feishu-bot/README.md) | Bots          | Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.                |
 | [Discord Bot](discord-bot/README.md)     | Bots          | Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket — no public endpoint or cloud relay needed.                     |
-| [GitHub Bot](github-bot/README.md)       | Bots          | Receives `@kettu-bots` mentions on GitHub Issues and PRs over Kettu Cloud Connector and posts replies back according to each Bot's policy.           |
+| [GitHub Bot](github-bot/README.md)       | Bots          | Dual-mode GitHub Bot channel: real-time `@kettu-bots` push via Kettu Cloud Connector or direct local PAT conditional polling.                        |
 | [Custom Bridge](custom-bridge/README.md) | Bots          | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                              |
 
 <a id="writing-a-plugin"></a>
@@ -82,7 +84,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 ## Community & Contributing
 
 - **Issues & PRs**: Open an [issue](https://github.com/KettuAI/plugins/issues/new) or pull request in any language.
-- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or visit [kettu.sh/community](https://www.kettu.sh/community/).
+- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 
 ## License
 
