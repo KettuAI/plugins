@@ -1,0 +1,196 @@
+name: Release Remote Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version to publish (defaults to remote-desktop/native-plugin.json)'
+        required: false
+        type: string
+      draft:
+        description: 'Create or update as draft release instead of publishing immediately'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'remote-desktop-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: resolve
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            ver="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/remote-desktop-v* ]]; then
+            ver="${GITHUB_REF#refs/tags/remote-desktop-v}"
+          else
+            ver="$(node -p "JSON.parse(require('fs').readFileSync('remote-desktop/native-plugin.json','utf8')).version")"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=remote-desktop-v$ver" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    needs: meta
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: remote-desktop
+      - name: Run tests
+        working-directory: remote-desktop
+        run: cargo test --workspace
+      - name: Build universal macOS binary
+        run: |
+          mkdir -p release
+          node remote-desktop/build.mjs release --universal --name kettu-remote-desktop-darwin-universal
+          lipo -info release/kettu-remote-desktop-darwin-universal
+      - name: Run integration tests against universal binary
+        env:
+          KETTU_RD_BIN: release/kettu-remote-desktop-darwin-universal
+        run: node --test test/remote-desktop.test.mjs
+      - name: Sign and notarize macOS binary
+        env:
+          MAC_SIGNED: ${{ vars.MAC_SIGNED }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node remote-desktop/scripts/sign-mac.mjs \
+            release/kettu-remote-desktop-darwin-universal \
+            --meta release/kettu-remote-desktop-darwin-universal.meta.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-desktop-darwin
+          path: |
+            release/kettu-remote-desktop-darwin-universal
+            release/kettu-remote-desktop-darwin-universal.meta.json
+
+  build-windows:
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: remote-desktop
+      - name: Run tests
+        working-directory: remote-desktop
+        run: cargo test --workspace
+      - name: Build Windows x64 binary
+        run: node remote-desktop/build.mjs release --name kettu-remote-desktop-win32-x64.exe
+      - name: Run integration tests against Windows binary
+        env:
+          KETTU_RD_BIN: release/kettu-remote-desktop-win32-x64.exe
+        run: node --test test/remote-desktop.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-desktop-win32
+          path: release/kettu-remote-desktop-win32-x64.exe
+
+  publish:
+    needs: [meta, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-desktop-darwin
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-desktop-win32
+          path: release
+      - name: Fetch previous channel manifest (best effort)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download remote-desktop-latest \
+            -p manifest.json \
+            -O release/previous-manifest.json \
+            2>/dev/null || true
+      - name: Build and sign multi-platform channel manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          prev_arg=""
+          if [ -f release/previous-manifest.json ]; then
+            prev_arg="--previous-manifest release/previous-manifest.json"
+          fi
+          node remote-desktop/scripts/build-manifest.mjs \
+            --version "${{ needs.meta.outputs.version }}" \
+            --darwin-binary release/kettu-remote-desktop-darwin-universal \
+            --darwin-meta release/kettu-remote-desktop-darwin-universal.meta.json \
+            --win32-binary release/kettu-remote-desktop-win32-x64.exe \
+            $prev_arg \
+            --out release/manifest.json
+      - name: Publish versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ needs.meta.outputs.tag }}"
+          ver="${{ needs.meta.outputs.version }}"
+          draft_flag=""
+          if [ "${{ inputs.draft }}" = "true" ]; then
+            draft_flag="--draft"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" \
+              release/kettu-remote-desktop-darwin-universal \
+              release/kettu-remote-desktop-win32-x64.exe \
+              release/manifest.json \
+              --clobber
+          else
+            gh release create "$tag" \
+              release/kettu-remote-desktop-darwin-universal \
+              release/kettu-remote-desktop-win32-x64.exe \
+              release/manifest.json \
+              --target "$GITHUB_SHA" \
+              --title "Remote Desktop v$ver" \
+              --notes "Independent release of Kettu Remote Desktop (sh.kettu.remote-desktop) v$ver for macOS (universal) and Windows (x64)." \
+              $draft_flag
+          fi
+      - name: Update remote-desktop-latest rolling manifest pointer
+        if: inputs.draft != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="remote-desktop-latest"
+          ver="${{ needs.meta.outputs.version }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release/manifest.json --clobber
+          else
+            gh release create "$tag" \
+              release/manifest.json \
+              --target "$GITHUB_SHA" \
+              --title "Remote Desktop Latest Channel Manifest" \
+              --notes "Rolling signed channel manifest pointing to Remote Desktop v$ver."
+          fi
