@@ -1,0 +1,30 @@
+name: Dynamic Island CI
+
+on:
+  pull_request:
+    paths:
+      - 'dynamic-island/**'
+      - 'test/dynamic-island.test.mjs'
+      - '.github/workflows/dynamic-island-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'dynamic-island/**'
+      - 'test/dynamic-island.test.mjs'
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Node manifest and asset tests
+        run: node --test test/dynamic-island.test.mjs
+      - name: Run Swift unit tests
+        run: node dynamic-island/test.mjs
+      - name: Build universal macOS binary
+        run: node dynamic-island/build.mjs dynamic-island/out --universal --name kettu-island-darwin-universal
+      - name: Verify universal Mach-O architectures
+        run: lipo -info dynamic-island/out/kettu-island-darwin-universal
