@@ -24,6 +24,7 @@ function customOrigin(raw) {
   try {
     const parsed = new URL(trimmed)
     if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) return null
+    if (parsed.username !== '' || parsed.password !== '') return null
     const proto = parsed.protocol === 'ws:' ? 'http:' : parsed.protocol === 'wss:' ? 'https:' : parsed.protocol
     return `${proto}//${parsed.host}`.toLowerCase()
   } catch {
@@ -70,6 +71,7 @@ export function loadPlugin(name, options = {}) {
   const wsSent = []
   let nextSocketId = 1
   const logs = []
+  const statuses = []
   const clock = { now: options.now ?? Date.UTC(2026, 10, 24, 12, 0, 0), timers: [], next: 1 }
 
   const need = (permission) => {
@@ -104,6 +106,9 @@ export function loadPlugin(name, options = {}) {
     if (!(allowWs ? isWs : isHttp)) {
       throw new Error(allowWs ? 'Only ws/wss addresses can be reached' : 'Only https addresses can be reached')
     }
+    if (url.username !== '' || url.password !== '') {
+      throw new Error('Embedded credentials in URLs are not allowed')
+    }
     const normalizedOrigin = `${proto === 'ws:' ? 'http:' : proto === 'wss:' ? 'https:' : proto}//${url.host}`.toLowerCase()
     if (hasCustomNetwork && customOrigins().includes(normalizedOrigin)) return url
     if (allowWs ? proto !== 'wss:' : proto !== 'https:') {
@@ -129,6 +134,12 @@ export function loadPlugin(name, options = {}) {
     'settings.secret': (key) => {
       if (declared.get(key)?.type !== 'secret') throw new Error(`No secret "${key}"`)
       return secrets[key] ?? null
+    },
+    'status.set': (text) => {
+      if (text !== null && typeof text !== 'string') throw new Error('status.set takes a string or null')
+      if (typeof text === 'string' && text.length > 120) throw new Error('status.set exceeds 120 characters')
+      statuses.push(text)
+      return null
     },
     'storage.get': (key) => (storage.has(key) ? json(storage.get(key)) : null),
     'storage.set': (key, value) => (storage.set(key, json(value ?? null)), null),
@@ -320,6 +331,7 @@ export function loadPlugin(name, options = {}) {
     wsSockets,
     wsSent,
     logs,
+    statuses,
     storage,
     clock,
     setSetting: (key, value) => void (settings[key] = value),

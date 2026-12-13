@@ -16,6 +16,8 @@ const NAMES = [
   'discord-bot',
   'github-bot',
   'custom-bridge',
+  'sync-s3',
+  'sync-webdav',
 ]
 const LISTENERS = {
   mentions: 'mention.search',
@@ -43,6 +45,8 @@ const EXPECTED_CATEGORIES = {
   'discord-bot': 'bots',
   'github-bot': 'bots',
   'custom-bridge': 'bots',
+  'sync-s3': 'productivity',
+  'sync-webdav': 'productivity',
 }
 const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])
 
@@ -96,6 +100,13 @@ for (const name of NAMES) {
         if (item.description) assert.deepEqual(Object.keys(item.description).sort(), ['en', 'zh-CN'])
       }
     }
+    if (entry.syncBackend) {
+      assert.match(entry.syncBackend.id, /^[a-z][a-z0-9-]{0,39}$/, `${name} syncBackend.id`)
+      assert.deepEqual(Object.keys(entry.syncBackend.title).sort(), ['en', 'zh-CN'], `${name} syncBackend.title`)
+      if (entry.syncBackend.description) {
+        assert.deepEqual(Object.keys(entry.syncBackend.description).sort(), ['en', 'zh-CN'], `${name} syncBackend.description`)
+      }
+    }
     const keys = (entry.settings ?? []).map((s) => s.key)
     assert.equal(new Set(keys).size, keys.length)
     assert.ok(keys.every((key) => /^[a-z][a-zA-Z0-9_]{0,63}$/.test(key)))
@@ -141,6 +152,18 @@ for (const name of NAMES) {
         assert.match(source, new RegExp(`kettu\\.on\\('${ev.replace('.', '\\.')}'`), `botChannels need ${ev}`)
       }
     }
+    if (entry.syncBackend) {
+      for (const ev of [
+        'sync.getStatus',
+        'sync.listItems',
+        'sync.getItem',
+        'sync.putItem',
+        'sync.deleteItem',
+        'sync.resetVault',
+      ]) {
+        assert.match(source, new RegExp(`kettu\\.on\\('${ev.replace('.', '\\.')}'`), `syncBackend needs ${ev}`)
+      }
+    }
     assert.deepEqual(Object.keys(plugin.exports).sort(), (entry.tools ?? []).map((tool) => tool.name).sort())
   })
 
@@ -177,9 +200,11 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('discord-bot'), [])
   assert.deepEqual(requiredOf('github-bot'), [])
   assert.deepEqual(requiredOf('custom-bridge'), [])
+  assert.deepEqual(requiredOf('sync-s3'), ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey'])
+  assert.deepEqual(requiredOf('sync-webdav'), ['url', 'username', 'password'])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy', 'github-bot']) {
+  for (const name of ['feishu', 'ntfy', 'github-bot', 'sync-s3', 'sync-webdav']) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)

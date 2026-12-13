@@ -1,0 +1,118 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sync-webdav",
+  "version": "1.0.0",
+  "description": "Zero-knowledge end-to-end encrypted Kettu cloud sync storage backend for WebDAV services such as Jianguoyun, Nextcloud, Alist, and Synology NAS.",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/sync-webdav",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "kettu",
+    "sync",
+    "webdav",
+    "jianguoyun",
+    "nextcloud",
+    "alist",
+    "nas",
+    "e2ee",
+    "backup",
+    "storage"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.59 || 0.0.0",
+      "title": {
+        "en": "WebDAV Cloud Sync",
+        "zh-CN": "WebDAV 云同步"
+      },
+      "description": {
+        "en": "Use Jianguoyun, Nextcloud, Alist, Synology NAS, or any WebDAV folder as a zero-knowledge encrypted storage backend for Kettu Cloud Sync.",
+        "zh-CN": "将坚果云、Nextcloud、Alist、群晖 NAS 或任意 WebDAV 目录用作 Kettu 端到端加密云同步后端。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network.custom"
+      ],
+      "settings": [
+        {
+          "key": "url",
+          "type": "url",
+          "required": true,
+          "title": "WebDAV server URL",
+          "description": "Root URL of your WebDAV service (for Jianguoyun, enter https://dav.jianguoyun.com/dav/)."
+        },
+        {
+          "key": "folder",
+          "type": "string",
+          "default": "kettu-sync",
+          "title": "Sync folder",
+          "description": "Subfolder created automatically under the server URL (such as kettu-sync or apps/kettu). Leave empty to store files directly in the URL above."
+        },
+        {
+          "key": "username",
+          "type": "string",
+          "required": true,
+          "title": "Username",
+          "description": "WebDAV account username (use your registered email for Jianguoyun; optional for Bearer token mode)."
+        },
+        {
+          "key": "password",
+          "type": "secret",
+          "required": true,
+          "title": "Password / App password",
+          "description": "WebDAV password, app-specific password, or Bearer token, stored encrypted in your system keychain."
+        },
+        {
+          "key": "authMode",
+          "type": "select",
+          "default": "basic",
+          "title": "Authentication mode",
+          "description": "Choose HTTP Basic for standard WebDAV servers, or Bearer Token if your server uses token authentication.",
+          "options": [
+            {
+              "value": "basic",
+              "title": "HTTP Basic"
+            },
+            {
+              "value": "bearer",
+              "title": "Bearer Token"
+            }
+          ]
+        }
+      ],
+      "syncBackend": {
+        "id": "webdav",
+        "title": {
+          "en": "WebDAV Storage",
+          "zh-CN": "WebDAV 存储"
+        },
+        "description": {
+          "en": "Zero-knowledge E2EE sync storage on Jianguoyun, Nextcloud, Alist, Synology NAS, or any WebDAV server.",
+          "zh-CN": "基于坚果云、Nextcloud、Alist、群晖 NAS 等 WebDAV 服务的零知识端到端加密同步后端。"
+        }
+      },
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": {
+            "en": "WebDAV Sync",
+            "zh-CN": "WebDAV 同步状态"
+          },
+          "description": {
+            "en": "Inspect WebDAV directory settings, vault status, and test read/write connectivity.",
+            "zh-CN": "查看 WebDAV 目录配置并测试读写连通性。"
+          },
+          "icon": "database",
+          "page": true
+        }
+      ]
+    }
+  }
+}
