@@ -11,6 +11,7 @@ import {
   CHANNEL_SCHEMA_VERSION,
   canonicalJson,
 } from '../dynamic-island/scripts/build-manifest.mjs'
+import { resolveNotaryKeyPath } from '../dynamic-island/scripts/sign-mac.mjs'
 
 const ISLAND_DIR = path.resolve(import.meta.dirname, '..', 'dynamic-island')
 
@@ -108,6 +109,29 @@ test('dynamic-island channel manifest builder signs with Ed25519 and retains pri
       v2.releases.map((r) => r.version),
       ['1.1.0', '1.0.0'],
     )
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('dynamic-island sign-mac resolves raw PEM, base64 PEM, and file paths for notarytool', () => {
+  const work = mkdtempSync(path.join(tmpdir(), 'kettu-di-p8-'))
+  try {
+    const samplePem = '-----BEGIN PRIVATE KEY-----\nTESTKEYDATA\n-----END PRIVATE KEY-----'
+
+    const fromRaw = resolveNotaryKeyPath(samplePem, work)
+    assert.equal(fromRaw, path.join(work, 'notarization-key.p8'))
+    assert.equal(readFileSync(fromRaw, 'utf8'), `${samplePem}\n`)
+
+    const fromBase64 = resolveNotaryKeyPath(Buffer.from(samplePem, 'utf8').toString('base64'), work)
+    assert.equal(fromBase64, path.join(work, 'notarization-key.p8'))
+    assert.equal(readFileSync(fromBase64, 'utf8'), `${samplePem}\n`)
+
+    const existing = path.join(work, 'existing.p8')
+    writeFileSync(existing, samplePem)
+    assert.equal(resolveNotaryKeyPath(existing, work), existing)
+
+    assert.throws(() => resolveNotaryKeyPath('not-a-valid-path-or-pem', work))
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
