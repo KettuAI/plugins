@@ -1,0 +1,33 @@
+{
+  "id": "sh.kettu.dynamic-island",
+  "name": "Dynamic Island",
+  "version": "1.0.0",
+  "publisher": "@kettu-labs",
+  "official": true,
+  "runtimeTier": 3,
+  "category": "desktop",
+  "platforms": ["darwin"],
+  "arches": ["arm64", "x64"],
+  "binaryName": "kettu-island",
+  "assetName": "kettu-island-darwin-universal",
+  "minProtocolVersion": 4,
+  "maxProtocolVersion": 4,
+  "minKettuVersion": "0.1.64",
+  "license": "AGPL-3.0",
+  "locales": {
+    "en": {
+      "title": "Dynamic Island",
+      "summary": "Shows live turn progress, stuck alerts, quota warnings, and interactive approval cards right in the macOS notch or pill cutout.",
+      "description": "Native Swift HUD anchored to the macOS notch, MacBook Pro floating pill cutout, or menu bar center. Displays running turns, stuck alerts, plan limits, updates, and lets you answer permission approvals without switching windows."
+    },
+    "zh-CN": {
+      "title": "灵动岛",
+      "summary": "在 macOS 刘海屏、药丸屏或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。",
+      "description": "基于原生 Swift 编写的 macOS 顶部刘海与药丸屏扩展。无需切换窗口即可实时查看会话状态、处理授权审批、接收更新与套餐额度提醒；卸载后自动彻底清理二进制并恢复系统通知。"
+    }
+  },
+  "releaseNotes": {
+    "en": "First independent release with floating pill cutout support for the latest MacBook Pro displays and live cutout style switching.",
+    "zh-CN": "首个独立发版版本：适配最新款 MacBook Pro 悬空药丸屏，并支持在插件页实时切换屏幕形态。"
+  }
+}
