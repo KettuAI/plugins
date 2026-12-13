@@ -1,0 +1,198 @@
+// @ts-check
+// Signs and notarizes the standalone macOS universal binary for `sh.kettu.dynamic-island`
+// with Apple Developer ID credentials, writing `{ notarized, signingIdentity }` metadata JSON.
+// When `MAC_SIGNED != 'true'`, skips Developer ID signing and writes `notarized: false`.
+
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+
+/**
+ * @param {string} output
+ * @returns {{ hash: string, name: string } | null}
+ */
+export function parseDeveloperIdIdentity(output) {
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"(Developer ID Application:[^"]+)"/.exec(line)
+    if (match) return { hash: match[1], name: match[2] }
+  }
+  return null
+}
+
+/**
+ * @param {string} identityName
+ * @returns {string}
+ */
+export function formatSigningIdentity(identityName) {
+  const trimmed = identityName.replace(/^Developer ID Application:\s*/i, '').trim()
+  const match = /^(.+?)\s*\(([A-Z0-9]{10})\)$/.exec(trimmed)
+  if (match) return `${match[1].trim()} · Team ${match[2]}`
+  return trimmed || identityName
+}
+
+/** @param {string} rawLink */
+function readCertificateBytes(rawLink) {
+  const trimmed = rawLink.trim()
+  if (trimmed.startsWith('file://')) return readFileSync(new URL(trimmed))
+  if (trimmed.startsWith('/') || trimmed.endsWith('.p12')) return readFileSync(trimmed)
+  return Buffer.from(trimmed.replace(/\s+/g, ''), 'base64')
+}
+
+/** @param {string} command @param {string[]} args */
+function run(command, args) {
+  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+}
+
+function listUserKeychains() {
+  const out = run('security', ['list-keychains', '-d', 'user'])
+  const keychains = []
+  for (const line of out.split(/\r?\n/)) {
+    const match = /^\s*"([^"]+)"\s*$/.exec(line)
+    if (match) keychains.push(match[1])
+  }
+  return keychains
+}
+
+/** @param {string[]} argv */
+function parseArgs(argv) {
+  /** @type {string | null} */
+  let binaryPath = null
+  /** @type {string | null} */
+  let metaPath = null
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--meta') metaPath = argv[++i] ?? null
+    else if (arg.startsWith('--meta=')) metaPath = arg.slice('--meta='.length)
+    else if (!arg.startsWith('-') && binaryPath === null) binaryPath = arg
+    else throw new Error(`Unknown argument: ${arg}`)
+  }
+  if (!binaryPath) throw new Error('Usage: node sign-mac.mjs <binaryPath> [--meta <metaJsonPath>]')
+  return { binaryPath: resolve(binaryPath), metaPath: metaPath ? resolve(metaPath) : null }
+}
+
+/** @param {string} binaryPath @param {NodeJS.ProcessEnv} env */
+function signAndNotarizeBinary(binaryPath, env) {
+  if (env.MAC_SIGNED !== 'true') {
+    console.log(`[dynamic-island] MAC_SIGNED != true, skipping Developer ID signing: ${basename(binaryPath)}`)
+    return { notarized: false, signingIdentity: 'Ad-hoc (unsigned)' }
+  }
+  const cscLink = env.CSC_LINK ?? ''
+  const cscPassword = env.CSC_KEY_PASSWORD ?? ''
+  if (!cscLink.trim() || !cscPassword) {
+    throw new Error('MAC_SIGNED=true requires CSC_LINK and CSC_KEY_PASSWORD')
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kettu-island-sign-'))
+  const keychainPath = join(workDir, 'signing.keychain-db')
+  const keychainPass = randomBytes(24).toString('hex')
+  const p12Path = join(workDir, 'cert.p12')
+  const previousKeychains = listUserKeychains()
+  let keychainCreated = false
+
+  try {
+    writeFileSync(p12Path, readCertificateBytes(cscLink), { mode: 0o600 })
+    run('security', ['create-keychain', '-p', keychainPass, keychainPath])
+    keychainCreated = true
+    run('security', ['set-keychain-settings', '-lut', '21600', keychainPath])
+    run('security', ['unlock-keychain', '-p', keychainPass, keychainPath])
+    run('security', [
+      'import',
+      p12Path,
+      '-k',
+      keychainPath,
+      '-P',
+      cscPassword,
+      '-T',
+      '/usr/bin/codesign',
+      '-T',
+      '/usr/bin/security',
+    ])
+    run('security', [
+      'set-key-partition-list',
+      '-S',
+      'apple-tool:,apple:,codesign:',
+      '-s',
+      '-k',
+      keychainPass,
+      keychainPath,
+    ])
+    run('security', ['list-keychains', '-d', 'user', '-s', keychainPath, ...previousKeychains])
+
+    const identityOut = run('security', ['find-identity', '-v', '-p', 'codesigning', keychainPath])
+    const identity = parseDeveloperIdIdentity(identityOut)
+    if (!identity) throw new Error('Developer ID Application identity not found in temporary keychain')
+
+    run('codesign', [
+      '--force',
+      '--options',
+      'runtime',
+      '--timestamp',
+      '--keychain',
+      keychainPath,
+      '--sign',
+      identity.hash,
+      binaryPath,
+    ])
+    run('codesign', ['--verify', '--strict', '--verbose=2', binaryPath])
+
+    const zipPath = join(workDir, `${basename(binaryPath)}.zip`)
+    run('ditto', ['-c', '-k', '--keepParent', binaryPath, zipPath])
+
+    const notaryArgs = ['notarytool', 'submit', zipPath, '--wait']
+    if (env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER) {
+      notaryArgs.push('--key', env.APPLE_API_KEY, '--key-id', env.APPLE_API_KEY_ID, '--issuer', env.APPLE_API_ISSUER)
+    } else if (env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID) {
+      notaryArgs.push(
+        '--apple-id',
+        env.APPLE_ID,
+        '--password',
+        env.APPLE_APP_SPECIFIC_PASSWORD,
+        '--team-id',
+        env.APPLE_TEAM_ID,
+      )
+    } else {
+      throw new Error('MAC_SIGNED=true requires Apple notarization credentials (API Key or Apple ID)')
+    }
+
+    const notaryOut = run('xcrun', notaryArgs)
+    if (!/status:\s*Accepted/i.test(notaryOut)) {
+      throw new Error(`Apple notarytool did not return Accepted:\n${notaryOut}`)
+    }
+
+    const signingIdentity = formatSigningIdentity(identity.name)
+    console.log(`[dynamic-island] Signed and notarized ${basename(binaryPath)} (${signingIdentity})`)
+    return { notarized: true, signingIdentity }
+  } finally {
+    if (previousKeychains.length > 0) {
+      try {
+        run('security', ['list-keychains', '-d', 'user', '-s', ...previousKeychains])
+      } catch {
+        // Ignore cleanup restore error
+      }
+    }
+    if (keychainCreated) {
+      try {
+        run('security', ['delete-keychain', keychainPath])
+      } catch {
+        // Ignore cleanup delete error
+      }
+    }
+    rmSync(workDir, { recursive: true, force: true })
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const { binaryPath, metaPath } = parseArgs(process.argv.slice(2))
+    const meta = signAndNotarizeBinary(binaryPath, process.env)
+    if (metaPath) {
+      mkdirSync(dirname(metaPath), { recursive: true })
+      writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  }
+}

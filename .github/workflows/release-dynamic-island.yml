@@ -1,0 +1,135 @@
+name: Release Dynamic Island
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version to publish (defaults to dynamic-island/native-plugin.json)'
+        required: false
+        type: string
+      draft:
+        description: 'Create or update as draft release instead of publishing immediately'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'dynamic-island-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            ver="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/dynamic-island-v* ]]; then
+            ver="${GITHUB_REF#refs/tags/dynamic-island-v}"
+          else
+            ver="$(node -p "JSON.parse(require('fs').readFileSync('dynamic-island/native-plugin.json','utf8')).version")"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=dynamic-island-v$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        run: |
+          node --test test/dynamic-island.test.mjs
+          node dynamic-island/test.mjs
+
+      - name: Build universal macOS binary
+        run: |
+          mkdir -p release
+          node dynamic-island/build.mjs release --universal --name kettu-island-darwin-universal
+          lipo -info release/kettu-island-darwin-universal
+
+      - name: Sign and notarize binary
+        env:
+          MAC_SIGNED: ${{ vars.MAC_SIGNED }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          node dynamic-island/scripts/sign-mac.mjs \
+            release/kettu-island-darwin-universal \
+            --meta release/kettu-island-darwin-universal.meta.json
+
+      - name: Fetch previous channel manifest (best effort)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download dynamic-island-latest \
+            -p manifest.json \
+            -O release/previous-manifest.json \
+            2>/dev/null || true
+
+      - name: Build and sign channel manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          prev_arg=""
+          if [ -f release/previous-manifest.json ]; then
+            prev_arg="--previous-manifest release/previous-manifest.json"
+          fi
+          node dynamic-island/scripts/build-manifest.mjs \
+            --version "${{ steps.meta.outputs.version }}" \
+            --binary release/kettu-island-darwin-universal \
+            --meta release/kettu-island-darwin-universal.meta.json \
+            $prev_arg \
+            --out release/manifest.json
+
+      - name: Publish versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          ver="${{ steps.meta.outputs.version }}"
+          draft_flag=""
+          if [ "${{ inputs.draft }}" = "true" ]; then
+            draft_flag="--draft"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" \
+              release/kettu-island-darwin-universal \
+              release/manifest.json \
+              --clobber
+          else
+            gh release create "$tag" \
+              release/kettu-island-darwin-universal \
+              release/manifest.json \
+              --target "$GITHUB_SHA" \
+              --title "Dynamic Island v$ver" \
+              --notes "Independent release of Kettu Dynamic Island (sh.kettu.dynamic-island) v$ver." \
+              $draft_flag
+          fi
+
+      - name: Update dynamic-island-latest rolling manifest pointer
+        if: inputs.draft != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="dynamic-island-latest"
+          ver="${{ steps.meta.outputs.version }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release/manifest.json --clobber
+          else
+            gh release create "$tag" \
+              release/manifest.json \
+              --target "$GITHUB_SHA" \
+              --title "Dynamic Island Latest Channel Manifest" \
+              --notes "Rolling signed channel manifest pointing to Dynamic Island v$ver."
+          fi
