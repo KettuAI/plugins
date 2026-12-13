@@ -31,10 +31,23 @@ const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 // Kettu's network.fetch enforces a 256 KiB request/response body cap.
 // Base64 is pure ASCII, so 180,000 chars leaves generous headroom for JSON envelope fields.
 const CHUNK_CHAR_SIZE = 180000
+const MAX_CHUNKS = 24
 const MAX_MANIFEST_BYTES = 248000
 const MAX_MANIFEST_RETRIES = 3
 const DEFAULT_FETCH_TIMEOUT_MS = 25000
 const DELETE_CONCURRENCY = 6
+const ETAG_TAG_RE = /^[0-9a-f]{16}$/
+const UNSAFE_HEADER_RE = /[\r\n\u0000-\u001f\u007f]/
+
+/** @param {string} value @returns {boolean} */
+function hasUnsafeHeaderChars(value) {
+  return UNSAFE_HEADER_RE.test(value)
+}
+
+/** @param {string | null | undefined} etag @returns {boolean} */
+function isWeakHttpEtag(etag) {
+  return typeof etag === 'string' && /^W\//i.test(etag.trim())
+}
 
 /** @type {Promise<unknown>} */
 let writeQueue = Promise.resolve()
@@ -278,7 +291,10 @@ function awsUriEncode(input, encodeSlash) {
  */
 function parseEndpointUrl(raw) {
   const trimmed = String(raw || '').trim()
-  const match = /^(https?):\/\/([^/?#]+)([^?#]*)/i.exec(trimmed)
+  if (trimmed.indexOf('\\') !== -1 || trimmed.indexOf('?') !== -1 || trimmed.indexOf('#') !== -1) {
+    throw new Error('S3 Endpoint URL must not contain backslashes, query strings, or fragments.')
+  }
+  const match = /^(https?):\/\/([^/?#\\]+)([^?#\\]*)$/i.exec(trimmed)
   if (!match) {
     throw new Error('Invalid S3 Endpoint URL. Expected http:// or https:// followed by a host.')
   }
@@ -307,8 +323,10 @@ function parseEndpointUrl(raw) {
     }
   }
 
-  if (!hostname) throw new Error('Missing host in S3 Endpoint URL.')
-  if (port !== '' && !/^\d+$/.test(port)) {
+  if (!hostname || hasUnsafeHeaderChars(hostname) || /\s/.test(hostname)) {
+    throw new Error('Missing or invalid host in S3 Endpoint URL.')
+  }
+  if (port !== '' && (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)) {
     throw new Error('Invalid port in S3 Endpoint URL.')
   }
 
@@ -319,21 +337,35 @@ function parseEndpointUrl(raw) {
   const host = normalizedPort ? hostname + ':' + normalizedPort : hostname
   const origin = scheme + '://' + host
   const rawPath = (match[3] || '').replace(/\/+$/, '')
+  const pathSegments = rawPath.split('/').filter(Boolean)
+  for (let i = 0; i < pathSegments.length; i++) {
+    if (pathSegments[i] === '.' || pathSegments[i] === '..') {
+      throw new Error('S3 Endpoint URL path must not contain "." or ".." segments.')
+    }
+  }
   const basePath = rawPath === '' || rawPath === '/' ? '' : rawPath
 
   return { scheme, hostname, port: normalizedPort, host, origin, basePath }
 }
 
 /**
- * Normalizes an S3 object key prefix (no leading or trailing slashes).
+ * Normalizes an S3 object key prefix (no leading or trailing slashes; rejects `.` / `..`).
  * @param {string} raw
  * @returns {string}
  */
 function normalizePrefix(raw) {
-  return String(raw || '')
-    .trim()
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\/{2,}/g, '/')
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.indexOf('\\') !== -1 || hasUnsafeHeaderChars(trimmed)) {
+    throw new Error('S3 key prefix must not contain backslashes or control characters.')
+  }
+  const parts = trimmed.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '.' || parts[i] === '..') {
+      throw new Error('S3 key prefix must not contain "." or ".." segments.')
+    }
+  }
+  return parts.join('/')
 }
 
 /**
@@ -367,12 +399,29 @@ async function readConfig() {
 
   if (!endpointRaw) throw new Error('S3 Endpoint URL is not configured.')
   if (!bucket) throw new Error('S3 Bucket is not configured.')
+  if (
+    bucket === '.' ||
+    bucket === '..' ||
+    hasUnsafeHeaderChars(bucket) ||
+    /[\/\\?#\s]/.test(bucket)
+  ) {
+    throw new Error('Invalid S3 Bucket name.')
+  }
   if (!accessKeyId || !secretAccessKey) {
     throw new Error('S3 Access Key ID and Secret Access Key must be configured.')
+  }
+  if (hasUnsafeHeaderChars(accessKeyId) || /[\s/,]/.test(accessKeyId)) {
+    throw new Error('Invalid S3 Access Key ID.')
+  }
+  if (sessionToken && hasUnsafeHeaderChars(sessionToken)) {
+    throw new Error('Invalid S3 Session Token.')
   }
 
   const endpoint = parseEndpointUrl(endpointRaw)
   const region = regionRaw || 'auto'
+  if (hasUnsafeHeaderChars(region) || /[\s/,]/.test(region)) {
+    throw new Error('Invalid S3 Region.')
+  }
   const prefix = normalizePrefix(prefixRaw)
   /** @type {'auto' | 'path' | 'virtual-hosted'} */
   const addressStyle =
@@ -380,6 +429,13 @@ async function readConfig() {
 
   const hostHasBucketPrefix =
     endpoint.hostname.startsWith(bucket.toLowerCase() + '.')
+  if (addressStyle === 'virtual-hosted' && !hostHasBucketPrefix) {
+    throw new Error(
+      'Virtual-hosted addressing requires the Endpoint URL host to start with "' +
+        bucket +
+        '." (or switch Addressing style to Auto / Path style).',
+    )
+  }
   /** @type {'path' | 'virtual-hosted'} */
   const resolvedStyle =
     addressStyle === 'virtual-hosted'
@@ -435,7 +491,15 @@ function buildS3Target(cfg, objectKey, queryParams) {
       cfg.endpoint.basePath
         .replace(/^\/+/, '')
         .split('/')
-        .map((seg) => awsUriEncode(seg, true))
+        .map((seg) => {
+          let decoded = seg
+          try {
+            decoded = decodeURIComponent(seg)
+          } catch {
+            // Keep raw segment if not valid percent-encoding.
+          }
+          return awsUriEncode(decoded, true)
+        })
         .join('/')
     : ''
 
@@ -572,8 +636,14 @@ function decodeXmlEntities(xml) {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (raw, num) => {
+      const cp = Number(num)
+      return Number.isSafeInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : raw
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (raw, hex) => {
+      const cp = parseInt(hex, 16)
+      return Number.isSafeInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : raw
+    })
     .replace(/&amp;/g, '&')
 }
 
@@ -615,7 +685,15 @@ function xmlAllTags(xml, tag) {
 function parseS3Error(status, body) {
   const text = String(body || '')
   const code = xmlTag(text, 'Code') || 'HTTP_' + status
-  const message = xmlTag(text, 'Message') || text.slice(0, 200).replace(/\s+/g, ' ').trim() || 'S3 request failed'
+  const redacted = text
+    .replace(/<AWSAccessKeyId>[\s\S]*?<\/AWSAccessKeyId>/gi, '')
+    .replace(/<SignatureProvided>[\s\S]*?<\/SignatureProvided>/gi, '')
+    .replace(/<StringToSign>[\s\S]*?<\/StringToSign>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
+  const message = xmlTag(text, 'Message') || redacted || 'S3 request failed'
   return { code, message }
 }
 
@@ -692,14 +770,19 @@ function itemHash(domain, itemId) {
   return sha256Hex(compositeId(domain, itemId))
 }
 
+/** @param {string} etag @returns {string} */
+function etagToTag(etag) {
+  return sha256Hex(etag).slice(0, 16)
+}
+
 /** @param {S3Config} cfg @returns {string} */
 function manifestKey(cfg) {
   return prefixedKey(cfg, 'manifest.json')
 }
 
-/** @param {S3Config} cfg @param {string} domain @param {string} itemId @returns {string} */
-function itemObjectKey(cfg, domain, itemId) {
-  return prefixedKey(cfg, 'items/' + itemHash(domain, itemId) + '.json')
+/** @param {S3Config} cfg @param {string} domain @param {string} itemId @param {string} etagTag @returns {string} */
+function itemObjectKey(cfg, domain, itemId, etagTag) {
+  return prefixedKey(cfg, 'items/' + itemHash(domain, itemId) + '/' + etagTag + '.json')
 }
 
 /** @param {S3Config} cfg @param {string} domain @param {string} itemId @param {string} etagTag @returns {string} */
@@ -778,37 +861,51 @@ function encodeManifest(manifest) {
  */
 function decodeManifest(body) {
   const parsed = JSON.parse(body)
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Corrupt S3 sync manifest: not a JSON object.')
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.v !== MANIFEST_VERSION ||
+    !Number.isSafeInteger(parsed.g) ||
+    parsed.g < 1 ||
+    !Number.isSafeInteger(parsed.r) ||
+    parsed.r < 1 ||
+    !parsed.i ||
+    typeof parsed.i !== 'object' ||
+    Array.isArray(parsed.i)
+  ) {
+    throw new Error('Corrupt S3 sync manifest: unexpected structure or version.')
   }
-  const generation = Number.isSafeInteger(parsed.g) && parsed.g >= 1 ? parsed.g : 1
-  const nextRevision = Number.isSafeInteger(parsed.r) && parsed.r >= 1 ? parsed.r : 1
+  const generation = parsed.g
+  const nextRevision = parsed.r
   const updatedAt = typeof parsed.u === 'number' && Number.isFinite(parsed.u) ? parsed.u : Date.now()
   /** @type {Map<string, SyncBackendListItem>} */
   const items = new Map()
-  if (parsed.i && typeof parsed.i === 'object') {
-    const keys = Object.keys(parsed.i)
-    for (let idx = 0; idx < keys.length; idx++) {
-      const k = keys[idx]
-      const row = parsed.i[k]
-      if (!Array.isArray(row) || row.length < 10) continue
-      const domain = String(row[0])
-      const itemId = String(row[1])
-      /** @type {SyncBackendListItem} */
-      const entry = {
-        domain,
-        itemId,
-        revision: Number(row[2]) || 0,
-        etag: String(row[3] || ''),
-        schemaVersion: Number(row[4]) || 1,
-        sizeBytes: Number(row[5]) || 0,
-        deleted: Boolean(row[6]),
-        tombstoneExpiresAt: typeof row[7] === 'number' ? row[7] : null,
-        deviceId: typeof row[8] === 'string' ? row[8] : null,
-        updatedAt: Number(row[9]) || 0,
-      }
-      items.set(compositeId(domain, itemId), entry)
+  const keys = Object.keys(parsed.i)
+  for (let idx = 0; idx < keys.length; idx++) {
+    const k = keys[idx]
+    const row = parsed.i[k]
+    if (!Array.isArray(row) || row.length < 10) continue
+    const domain = String(row[0])
+    const itemId = String(row[1])
+    const rev = Number(row[2])
+    const schemaVer = Number(row[4])
+    const size = Number(row[5])
+    const updated = Number(row[9])
+    /** @type {SyncBackendListItem} */
+    const entry = {
+      domain,
+      itemId,
+      revision: Number.isSafeInteger(rev) && rev >= 0 ? rev : 0,
+      etag: String(row[3] || ''),
+      schemaVersion: Number.isSafeInteger(schemaVer) && schemaVer >= 1 ? schemaVer : 1,
+      sizeBytes: Number.isFinite(size) && size >= 0 ? size : 0,
+      deleted: Boolean(row[6]),
+      tombstoneExpiresAt: typeof row[7] === 'number' && Number.isFinite(row[7]) ? row[7] : null,
+      deviceId: typeof row[8] === 'string' ? row[8] : null,
+      updatedAt: Number.isFinite(updated) && updated >= 0 ? updated : 0,
     }
+    items.set(compositeId(domain, itemId), entry)
   }
   return { generation, nextRevision, updatedAt, items }
 }
@@ -866,7 +963,12 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
 
   /** @type {Record<string, string>} */
   const headers = { 'content-type': 'application/json; charset=utf-8' }
-  const useIfMatch = Boolean(expectedHttpEtag) && conditionalPutSupported !== false
+  const canSendIfMatch =
+    typeof expectedHttpEtag === 'string' &&
+    expectedHttpEtag.trim() !== '' &&
+    !isWeakHttpEtag(expectedHttpEtag) &&
+    !hasUnsafeHeaderChars(expectedHttpEtag)
+  const useIfMatch = canSendIfMatch && conditionalPutSupported !== false
   if (useIfMatch && expectedHttpEtag) {
     headers['if-match'] = expectedHttpEtag
   }
@@ -903,7 +1005,7 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
 // ---------------------------------------------------------------------------
 
 /**
- * Stores an encrypted item envelope (and chunks if needed) on S3.
+ * Stores an immutable per-version encrypted item envelope (and chunks if needed) on S3.
  * @param {S3Config} cfg
  * @param {{
  *   domain: string
@@ -916,10 +1018,14 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
  *   updatedAt: number
  *   ciphertextBase64: string
  * }} item
- * @returns {Promise<void>}
+ * @returns {Promise<{ itemKey: string; chunkKeys: string[]; etagTag: string }>}
  */
 async function putEncryptedObject(cfg, item) {
   const b64 = item.ciphertextBase64
+  const etagTag = etagToTag(item.etag)
+  const itemKey = itemObjectKey(cfg, item.domain, item.itemId, etagTag)
+  /** @type {string[]} */
+  const chunkKeys = []
   /** @type {Record<string, unknown>} */
   let envelope
 
@@ -937,18 +1043,33 @@ async function putEncryptedObject(cfg, item) {
       ciphertextBase64: b64,
     }
   } else {
-    const etagTag = sha256Hex(item.etag).slice(0, 16)
     const base = chunkBaseKey(cfg, item.domain, item.itemId, etagTag)
     const chunkCount = Math.ceil(b64.length / CHUNK_CHAR_SIZE)
-    for (let idx = 0; idx < chunkCount; idx++) {
-      const part = b64.slice(idx * CHUNK_CHAR_SIZE, (idx + 1) * CHUNK_CHAR_SIZE)
-      const chunkRes = await s3Request(cfg, 'PUT', base + '/' + idx + '.txt', {
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-        body: part,
-      })
-      if (chunkRes.status < 200 || chunkRes.status >= 300) {
-        throw s3HttpError('PUT chunk ' + idx, cfg, chunkRes)
+    if (chunkCount > MAX_CHUNKS) {
+      throw new Error('Encrypted sync item exceeds the maximum allowed chunk count (' + MAX_CHUNKS + ').')
+    }
+    try {
+      for (let idx = 0; idx < chunkCount; idx++) {
+        const part = b64.slice(idx * CHUNK_CHAR_SIZE, (idx + 1) * CHUNK_CHAR_SIZE)
+        const key = base + '/' + idx + '.txt'
+        const chunkRes = await s3Request(cfg, 'PUT', key, {
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+          body: part,
+        })
+        if (chunkRes.status < 200 || chunkRes.status >= 300) {
+          throw s3HttpError('PUT chunk ' + idx, cfg, chunkRes)
+        }
+        chunkKeys.push(key)
       }
+    } catch (err) {
+      if (chunkKeys.length > 0) {
+        try {
+          await deleteKeys(cfg, chunkKeys)
+        } catch {
+          // Best-effort cleanup of partially uploaded chunks.
+        }
+      }
+      throw err
     }
     envelope = {
       v: ITEM_ENVELOPE_VERSION,
@@ -961,18 +1082,26 @@ async function putEncryptedObject(cfg, item) {
       deviceId: item.deviceId,
       updatedAt: item.updatedAt,
       chunked: true,
-      chunkPrefix: base,
+      etagTag,
       chunkCount,
     }
   }
 
-  const res = await s3Request(cfg, 'PUT', itemObjectKey(cfg, item.domain, item.itemId), {
+  const res = await s3Request(cfg, 'PUT', itemKey, {
     headers: { 'content-type': 'application/json; charset=utf-8' },
     body: JSON.stringify(envelope),
   })
   if (res.status < 200 || res.status >= 300) {
+    if (chunkKeys.length > 0) {
+      try {
+        await deleteKeys(cfg, chunkKeys)
+      } catch {
+        // Best-effort cleanup of candidate chunks if envelope PUT fails.
+      }
+    }
     throw s3HttpError('PUT item', cfg, res)
   }
+  return { itemKey, chunkKeys, etagTag }
 }
 
 /**
@@ -980,28 +1109,40 @@ async function putEncryptedObject(cfg, item) {
  * @param {S3Config} cfg
  * @param {string} domain
  * @param {string} itemId
+ * @param {string} expectedEtag
  * @returns {Promise<{ ciphertextBase64: string; envelope: Record<string, unknown> } | null>}
  */
-async function getEncryptedObject(cfg, domain, itemId) {
-  const res = await s3Request(cfg, 'GET', itemObjectKey(cfg, domain, itemId))
+async function getEncryptedObject(cfg, domain, itemId, expectedEtag) {
+  const expectedTag = etagToTag(expectedEtag)
+  const res = await s3Request(cfg, 'GET', itemObjectKey(cfg, domain, itemId, expectedTag))
   if (res.status === 404) return null
   if (res.status !== 200) throw s3HttpError('GET item', cfg, res)
 
   const envelope = JSON.parse(res.body)
-  if (!envelope || typeof envelope !== 'object') {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
     throw new Error('Corrupt S3 item envelope for ' + domain + '/' + itemId)
+  }
+  if (envelope.etag !== expectedEtag) {
+    throw new Error('S3 item envelope ETag mismatch for ' + domain + '/' + itemId)
   }
 
   if (envelope.chunked === true) {
-    const chunkCount = Number(envelope.chunkCount) || 0
-    const chunkPrefix = String(envelope.chunkPrefix || '')
-    if (chunkCount < 1 || !chunkPrefix) {
+    const chunkCount = Number(envelope.chunkCount)
+    const etagTag = typeof envelope.etagTag === 'string' ? envelope.etagTag : ''
+    if (
+      !Number.isSafeInteger(chunkCount) ||
+      chunkCount < 1 ||
+      chunkCount > MAX_CHUNKS ||
+      !ETAG_TAG_RE.test(etagTag) ||
+      etagTag !== expectedTag
+    ) {
       throw new Error('Invalid chunk metadata for ' + domain + '/' + itemId)
     }
+    const base = chunkBaseKey(cfg, domain, itemId, etagTag)
     /** @type {string[]} */
     const parts = []
     for (let idx = 0; idx < chunkCount; idx++) {
-      const partRes = await s3Request(cfg, 'GET', chunkPrefix + '/' + idx + '.txt')
+      const partRes = await s3Request(cfg, 'GET', base + '/' + idx + '.txt')
       if (partRes.status !== 200) {
         throw s3HttpError('GET chunk ' + idx, cfg, partRes)
       }
@@ -1060,6 +1201,26 @@ async function deleteKeys(cfg, keys) {
       }),
     )
   }
+}
+
+/**
+ * Collects all object keys under a given prefix (paginated ListObjectsV2).
+ * @param {S3Config} cfg
+ * @param {string} prefix
+ * @returns {Promise<string[]>}
+ */
+async function listAllKeysByPrefix(cfg, prefix) {
+  /** @type {string[]} */
+  const all = []
+  /** @type {string | undefined} */
+  let token = undefined
+  for (let page = 0; page < 200; page++) {
+    const { keys, isTruncated, nextToken } = await listObjectsPage(cfg, prefix, 100, token)
+    for (let i = 0; i < keys.length; i++) all.push(keys[i])
+    if (!isTruncated || !nextToken) break
+    token = nextToken
+  }
+  return all
 }
 
 /**
@@ -1182,7 +1343,7 @@ async function handleGetItem(req) {
     }
   }
 
-  const stored = await getEncryptedObject(cfg, req.domain, req.itemId)
+  const stored = await getEncryptedObject(cfg, req.domain, req.itemId, meta.etag)
   if (!stored) return null
 
   return {
@@ -1213,6 +1374,15 @@ async function handlePutItem(req) {
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
       const { manifest, httpEtag } = await loadManifest(cfg)
+      if (Number.isSafeInteger(req.generation) && req.generation !== manifest.generation) {
+        throw new Error(
+          'S3 sync vault generation mismatch (remote generation ' +
+            manifest.generation +
+            ', request generation ' +
+            req.generation +
+            '); refresh vault status before syncing.',
+        )
+      }
       const existing = manifest.items.get(key)
 
       if (req.expectedEtag === null && existing && !existing.deleted) {
@@ -1242,7 +1412,7 @@ async function handlePutItem(req) {
       const updatedAt = Date.now()
       const deviceId = typeof req.deviceId === 'string' && req.deviceId ? req.deviceId : null
 
-      await putEncryptedObject(cfg, {
+      const uploaded = await putEncryptedObject(cfg, {
         domain: req.domain,
         itemId: req.itemId,
         revision,
@@ -1269,17 +1439,38 @@ async function handlePutItem(req) {
         updatedAt,
       })
 
-      const saved = await saveManifest(cfg, manifest, httpEtag)
+      let saved = false
+      try {
+        saved = await saveManifest(cfg, manifest, httpEtag)
+      } catch (err) {
+        try {
+          await deleteKeys(cfg, [uploaded.itemKey, ...uploaded.chunkKeys])
+        } catch {
+          // Best-effort cleanup of uncommitted candidate objects.
+        }
+        throw err
+      }
       if (saved) {
-        if (existing && !existing.deleted && existing.sizeBytes > 120000) {
-          try {
-            const oldTag = sha256Hex(existing.etag).slice(0, 16)
-            await deleteByPrefix(cfg, chunkBaseKey(cfg, req.domain, req.itemId, oldTag) + '/')
-          } catch (err) {
-            console.warn('Failed to clean up superseded S3 chunks:', err)
+        if (existing && !existing.deleted && existing.etag) {
+          const oldTag = etagToTag(existing.etag)
+          if (oldTag !== uploaded.etagTag) {
+            try {
+              await deleteKeys(cfg, [itemObjectKey(cfg, req.domain, req.itemId, oldTag)])
+              if (existing.sizeBytes > 120000) {
+                await deleteByPrefix(cfg, chunkBaseKey(cfg, req.domain, req.itemId, oldTag) + '/')
+              }
+            } catch (err) {
+              console.warn('Failed to clean up superseded S3 item version:', err)
+            }
           }
         }
         return { ok: true, revision, etag, sizeBytes, updatedAt }
+      }
+      // 412 Precondition Failed: remove uncommitted candidate version before retrying.
+      try {
+        await deleteKeys(cfg, [uploaded.itemKey, ...uploaded.chunkKeys])
+      } catch {
+        // Best-effort cleanup on conflict retry.
       }
     }
 
@@ -1299,6 +1490,15 @@ async function handleDeleteItem(req) {
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
       const { manifest, httpEtag } = await loadManifest(cfg)
+      if (Number.isSafeInteger(req.generation) && req.generation !== manifest.generation) {
+        throw new Error(
+          'S3 sync vault generation mismatch (remote generation ' +
+            manifest.generation +
+            ', request generation ' +
+            req.generation +
+            '); refresh vault status before syncing.',
+        )
+      }
       const existing = manifest.items.get(key)
 
       if (
@@ -1338,12 +1538,17 @@ async function handleDeleteItem(req) {
 
       const saved = await saveManifest(cfg, manifest, httpEtag)
       if (saved) {
-        // Best-effort cleanup of stored encrypted payload and any chunks.
-        try {
-          await deleteKeys(cfg, [itemObjectKey(cfg, req.domain, req.itemId)])
-          await deleteByPrefix(cfg, prefixedKey(cfg, 'chunks/' + itemHash(req.domain, req.itemId) + '/'))
-        } catch (err) {
-          console.warn('Failed to clean up deleted S3 item payload:', err)
+        // Best-effort cleanup of only the superseded version's envelope and chunks.
+        if (existing && !existing.deleted && existing.etag) {
+          try {
+            const oldTag = etagToTag(existing.etag)
+            await deleteKeys(cfg, [itemObjectKey(cfg, req.domain, req.itemId, oldTag)])
+            if (existing.sizeBytes > 120000) {
+              await deleteByPrefix(cfg, chunkBaseKey(cfg, req.domain, req.itemId, oldTag) + '/')
+            }
+          } catch (err) {
+            console.warn('Failed to clean up deleted S3 item payload:', err)
+          }
         }
         return { ok: true, revision, etag, tombstoneExpiresAt }
       }
@@ -1359,8 +1564,11 @@ async function handleResetVault() {
     const cfg = await readConfig()
     const { manifest } = await loadManifest(cfg)
 
-    await deleteByPrefix(cfg, prefixedKey(cfg, 'items/'))
-    await deleteByPrefix(cfg, prefixedKey(cfg, 'chunks/'))
+    // Snapshot pre-reset keys before saving the bumped manifest so cleanup never removes
+    // objects written to the new generation, and a mid-reset timeout never leaves an old
+    // generation partially deleted.
+    const oldItemKeys = await listAllKeysByPrefix(cfg, prefixedKey(cfg, 'items/'))
+    const oldChunkKeys = await listAllKeysByPrefix(cfg, prefixedKey(cfg, 'chunks/'))
 
     const generation = Math.max(1, manifest.generation) + 1
     const nextRevision = 1
@@ -1378,6 +1586,15 @@ async function handleResetVault() {
     const saved = await saveManifest(cfg, fresh, null)
     if (!saved) {
       throw new Error('Failed to save reset S3 manifest.')
+    }
+
+    const oldKeys = [...oldItemKeys, ...oldChunkKeys]
+    if (oldKeys.length > 0) {
+      try {
+        await deleteKeys(cfg, oldKeys)
+      } catch (err) {
+        console.warn('Failed to clean up pre-reset S3 objects:', err)
+      }
     }
 
     return { generation, nextRevision, updatedAt }
@@ -1457,7 +1674,13 @@ async function renderStatusView(hintLocale) {
   const endpointRaw = String((await kettu.call('settings.get', 'endpoint')) || '').trim()
   const bucket = String((await kettu.call('settings.get', 'bucket')) || '').trim()
   const region = String((await kettu.call('settings.get', 'region')) || 'auto').trim() || 'auto'
-  const prefix = normalizePrefix(String((await kettu.call('settings.get', 'prefix')) || ''))
+  const prefixRaw = String((await kettu.call('settings.get', 'prefix')) || '')
+  let prefix = ''
+  try {
+    prefix = normalizePrefix(prefixRaw)
+  } catch {
+    prefix = prefixRaw.trim() + (zh ? '（无效前缀）' : ' (invalid prefix)')
+  }
   const styleRaw = String((await kettu.call('settings.get', 'addressStyle')) || 'auto').trim()
   const hasAk = Boolean(await kettu.call('settings.secret', 'accessKeyId'))
   const hasSk = Boolean(await kettu.call('settings.secret', 'secretAccessKey'))

@@ -496,3 +496,227 @@ test('sync-s3: Virtual-Hosted Style auto-detection, STS token, 412 retry, 501 fa
   const check = await pluginMissing.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'en' })
   assert.ok(check.error && check.error.includes('NoSuchBucket'))
 })
+
+test('sync-s3: versioned envelopes preserve committed data on 412 conflict and clean up candidates', async () => {
+  const s3 = createMockS3({ bucket: 'kettu-vault', region: 'auto', style: 'path' })
+  const baseOpts = {
+    settings: {
+      endpoint: 'https://acc123.r2.cloudflarestorage.com',
+      bucket: 'kettu-vault',
+      region: 'auto',
+      prefix: 'kettu-sync',
+    },
+    secrets: {
+      accessKeyId: s3.credentials.accessKeyId,
+      secretAccessKey: s3.credentials.secretAccessKey,
+    },
+  }
+
+  const deviceA = loadPlugin('sync-s3', { ...baseOpts, fetch: s3.fetch })
+  const b64V1 = Buffer.from('committed-v1').toString('base64')
+  const put1 = await deviceA.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'shared',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: b64V1,
+    deviceId: 'dev-a',
+  })
+  assert.equal(put1.ok, true)
+
+  // Simulate Device A committing v2 right before Device B's manifest PUT lands (412 race).
+  const b64V2A = Buffer.from('committed-v2-from-device-A').toString('base64')
+  const b64V2B = Buffer.from('uncommitted-v2-from-device-B').toString('base64')
+  let intercepted = false
+  let put2AResult = null
+  const deviceB = loadPlugin('sync-s3', {
+    ...baseOpts,
+    fetch: async (req) => {
+      if (!intercepted && req.method === 'PUT' && req.url.includes('/manifest.json')) {
+        intercepted = true
+        put2AResult = await deviceA.hook('sync.putItem', {
+          domain: 'settings',
+          itemId: 'shared',
+          generation: 1,
+          expectedEtag: put1.etag,
+          schemaVersion: 1,
+          ciphertextBase64: b64V2A,
+          deviceId: 'dev-a',
+        })
+      }
+      return s3.fetch(req)
+    },
+  })
+
+  const conflictRes = await deviceB.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'shared',
+    generation: 1,
+    expectedEtag: put1.etag,
+    schemaVersion: 1,
+    ciphertextBase64: b64V2B,
+    deviceId: 'dev-b',
+  })
+  assert.equal(put2AResult?.ok, true)
+  assert.deepEqual(conflictRes, {
+    ok: false,
+    conflict: true,
+    currentEtag: put2AResult.etag,
+    currentRevision: 2,
+  })
+
+  // Device A's committed ciphertext must remain intact and Device B's candidate must be cleaned up.
+  const fetched = await deviceA.hook('sync.getItem', { domain: 'settings', itemId: 'shared' })
+  assert.equal(fetched.etag, put2AResult.etag)
+  assert.equal(fetched.ciphertextBase64, b64V2A)
+  const itemKeys = [...s3.objects.keys()].filter((k) => k.startsWith('kettu-sync/items/'))
+  assert.equal(itemKeys.length, 1, 'Only the committed version envelope should remain')
+})
+
+test('sync-s3: enforces generation, weak ETags, envelope bounds, input validation, and secret redaction', async () => {
+  const s3 = createMockS3({ bucket: 'kettu-vault', region: 'us-east-1', style: 'path' })
+  const plugin = loadPlugin('sync-s3', {
+    settings: {
+      endpoint: 'https://s3.us-east-1.amazonaws.com',
+      bucket: 'kettu-vault',
+      region: 'us-east-1',
+      prefix: 'vault',
+    },
+    secrets: {
+      accessKeyId: s3.credentials.accessKeyId,
+      secretAccessKey: s3.credentials.secretAccessKey,
+    },
+    fetch: s3.fetch,
+  })
+
+  // Generation mismatch after resetVault rejects stale puts and deletes
+  const p1 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'k1',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('one').toString('base64'),
+  })
+  assert.equal(p1.ok, true)
+  const reset = await plugin.hook('sync.resetVault', {})
+  assert.equal(reset.generation, 2)
+  await assert.rejects(
+    () =>
+      plugin.hook('sync.putItem', {
+        domain: 'settings',
+        itemId: 'stale',
+        generation: 1,
+        expectedEtag: null,
+        schemaVersion: 1,
+        ciphertextBase64: Buffer.from('stale').toString('base64'),
+      }),
+    /generation mismatch/i,
+  )
+  await assert.rejects(
+    () =>
+      plugin.hook('sync.deleteItem', {
+        domain: 'settings',
+        itemId: 'k1',
+        generation: 1,
+        expectedEtag: p1.etag,
+      }),
+    /generation mismatch/i,
+  )
+
+  // Weak HTTP ETag on manifest.json skips If-Match instead of looping 412
+  const manifestObj = s3.objects.get('vault/manifest.json')
+  manifestObj.etag = 'W/"weak-etag-1"'
+  const p2 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'after-weak',
+    generation: 2,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('ok-after-weak').toString('base64'),
+  })
+  assert.equal(p2.ok, true)
+
+  // Tampered item envelope (etag mismatch & absurd chunkCount) rejected
+  const itemKey = [...s3.objects.keys()].find((k) => k.startsWith('vault/items/'))
+  const origEnvelope = s3.objects.get(itemKey)
+  s3.objects.set(itemKey, {
+    ...origEnvelope,
+    body: JSON.stringify({ ...JSON.parse(origEnvelope.body), etag: '"tampered"' }),
+  })
+  await assert.rejects(() => plugin.hook('sync.getItem', { domain: 'settings', itemId: 'after-weak' }), /ETag mismatch/)
+
+  s3.objects.set(itemKey, {
+    ...origEnvelope,
+    body: JSON.stringify({
+      v: 1,
+      domain: 'settings',
+      itemId: 'after-weak',
+      etag: p2.etag,
+      chunked: true,
+      etagTag: '0123456789abcdef',
+      chunkCount: 999999,
+    }),
+  })
+  await assert.rejects(() => plugin.hook('sync.getItem', { domain: 'settings', itemId: 'after-weak' }), /Invalid chunk/)
+
+  // Corrupt/captive-portal {} manifest rejected instead of treated as empty vault
+  s3.objects.set('vault/manifest.json', { body: '{}', etag: '"portal"' })
+  await assert.rejects(() => plugin.hook('sync.getStatus', {}), /Corrupt S3 sync manifest/)
+
+  // Input validation (path traversal, CRLF headers, invalid URL/port, mismatched virtual-hosted)
+  const makeBad = (settings, secrets = {}) =>
+    loadPlugin('sync-s3', {
+      settings: {
+        endpoint: 'https://s3.us-east-1.amazonaws.com',
+        bucket: 'kettu-vault',
+        region: 'us-east-1',
+        ...settings,
+      },
+      secrets: {
+        accessKeyId: 'AKIAVALID',
+        secretAccessKey: 'SECRETVALID',
+        ...secrets,
+      },
+      fetch: s3.fetch,
+    })
+
+  await assert.rejects(() => makeBad({ prefix: 'a/../escape' }).hook('sync.getStatus', {}), /\.\./)
+  await assert.rejects(() => makeBad({ bucket: '../bad' }).hook('sync.getStatus', {}), /Invalid S3 Bucket/)
+  await assert.rejects(() => makeBad({ region: 'us-east-1\r\nX: y' }).hook('sync.getStatus', {}), /Invalid S3 Region/)
+  await assert.rejects(
+    () => makeBad({}, { accessKeyId: 'AKIA\nINJECT' }).hook('sync.getStatus', {}),
+    /Invalid S3 Access Key ID/,
+  )
+  await assert.rejects(
+    () => makeBad({}, { sessionToken: 'tok\r\nval' }).hook('sync.getStatus', {}),
+    /Invalid S3 Session Token/,
+  )
+  await assert.rejects(
+    () => makeBad({ addressStyle: 'virtual-hosted' }).hook('sync.getStatus', {}),
+    /Virtual-hosted addressing/,
+  )
+  await assert.rejects(
+    () => makeBad({ endpoint: 'https://s3.us-east-1.amazonaws.com:0443' }).hook('sync.getStatus', {}),
+    /Invalid port/,
+  )
+  await assert.rejects(
+    () => makeBad({ endpoint: 'https://s3.us-east-1.amazonaws.com/?foo=bar' }).hook('sync.getStatus', {}),
+    /query strings/i,
+  )
+
+  // S3 error XML fallback redacts AWSAccessKeyId
+  const leakPlugin = loadPlugin('sync-s3', {
+    settings: { endpoint: 'https://s3.us-east-1.amazonaws.com', bucket: 'kettu-vault', region: 'us-east-1' },
+    secrets: { accessKeyId: 'AKIA_SUPER_SECRET_ID', secretAccessKey: 'SECRET' },
+    fetch: () => ({
+      status: 403,
+      body: '<Error><Code>InvalidAccessKeyId</Code><AWSAccessKeyId>AKIA_SUPER_SECRET_ID</AWSAccessKeyId></Error>',
+    }),
+  })
+  await assert.rejects(
+    () => leakPlugin.hook('sync.getStatus', {}),
+    (err) => typeof err?.message === 'string' && /InvalidAccessKeyId/.test(err.message) && !err.message.includes('AKIA_SUPER_SECRET_ID'),
+  )
+})

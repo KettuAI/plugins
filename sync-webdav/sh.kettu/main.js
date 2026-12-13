@@ -21,9 +21,9 @@
 
 // Zero-knowledge E2EE cloud sync storage backend plugin for WebDAV services
 // (Jianguoyun, Nextcloud, OwnCloud, Alist / OpenList, Synology NAS, etc.).
-// Uses a flat file layout inside the configured WebDAV directory so it runs strictly
-// on standard GET / PUT / DELETE / HEAD requests within Kettu's QuickJS Wasm sandbox
-// without requiring MKCOL or PROPFIND.
+// Uses a flat versioned file layout inside the configured WebDAV directory so it runs
+// strictly on GET / PUT / DELETE / MKCOL (with fallback) within Kettu's QuickJS Wasm
+// sandbox without requiring PROPFIND.
 
 'use strict'
 
@@ -32,10 +32,23 @@ const ITEM_ENVELOPE_VERSION = 1
 const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 // Kettu's network.fetch enforces a 256 KiB request/response body cap.
 const CHUNK_CHAR_SIZE = 180000
+const MAX_CHUNKS = 24
 const MAX_MANIFEST_BYTES = 248000
 const MAX_MANIFEST_RETRIES = 3
 const DEFAULT_FETCH_TIMEOUT_MS = 25000
 const DELETE_CONCURRENCY = 4
+const ETAG_TAG_RE = /^[0-9a-f]{16}$/
+const UNSAFE_HEADER_RE = /[\r\n\u0000-\u001f\u007f]/
+
+/** @param {string} value @returns {boolean} */
+function hasUnsafeHeaderChars(value) {
+  return UNSAFE_HEADER_RE.test(value)
+}
+
+/** @param {string | null | undefined} etag @returns {boolean} */
+function isWeakHttpEtag(etag) {
+  return typeof etag === 'string' && /^W\//i.test(etag.trim())
+}
 
 /** @type {Promise<unknown>} */
 let writeQueue = Promise.resolve()
@@ -241,7 +254,10 @@ function sha256Hex(text) {
  */
 function parseWebDavUrl(raw) {
   const trimmed = String(raw || '').trim()
-  const match = /^(https?):\/\/([^/?#]+)([^?#]*)/i.exec(trimmed)
+  if (trimmed.indexOf('\\') !== -1 || trimmed.indexOf('?') !== -1 || trimmed.indexOf('#') !== -1) {
+    throw new Error('WebDAV URL must not contain backslashes, query strings, or fragments.')
+  }
+  const match = /^(https?):\/\/([^/?#\\]+)([^?#\\]*)$/i.exec(trimmed)
   if (!match) {
     throw new Error('Invalid WebDAV URL. Expected http:// or https:// followed by a host.')
   }
@@ -270,8 +286,10 @@ function parseWebDavUrl(raw) {
     }
   }
 
-  if (!hostname) throw new Error('Missing host in WebDAV URL.')
-  if (port !== '' && !/^\d+$/.test(port)) {
+  if (!hostname || hasUnsafeHeaderChars(hostname) || /\s/.test(hostname)) {
+    throw new Error('Missing or invalid host in WebDAV URL.')
+  }
+  if (port !== '' && (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)) {
     throw new Error('Invalid port in WebDAV URL.')
   }
 
@@ -281,6 +299,12 @@ function parseWebDavUrl(raw) {
   const host = normalizedPort ? hostname + ':' + normalizedPort : hostname
   const origin = scheme + '://' + host
   const cleanPath = (match[3] || '').replace(/\/+$/, '')
+  const pathSegments = cleanPath.split('/').filter(Boolean)
+  for (let i = 0; i < pathSegments.length; i++) {
+    if (pathSegments[i] === '.' || pathSegments[i] === '..') {
+      throw new Error('WebDAV URL path must not contain "." or ".." segments.')
+    }
+  }
   const basePath = cleanPath === '/' ? '' : cleanPath
   const baseUrl = origin + basePath
   return { origin, baseUrl, basePath }
@@ -313,6 +337,7 @@ function normalizeFolderSegments(raw) {
  *   baseUrl: string
  *   basePath: string
  *   folder: string
+ *   folderSegmentCount: number
  *   username: string
  *   password: string
  *   authMode: 'basic' | 'bearer'
@@ -332,8 +357,18 @@ async function readConfig() {
 
   if (!urlRaw) throw new Error('WebDAV server URL is not configured.')
   if (!password) throw new Error('WebDAV password / token is not configured.')
-  if (authMode === 'basic' && !username) {
-    throw new Error('WebDAV username is not configured.')
+  if (authMode === 'basic') {
+    if (!username) {
+      throw new Error('WebDAV username is not configured.')
+    }
+    if (username.indexOf(':') !== -1 || hasUnsafeHeaderChars(username)) {
+      throw new Error('WebDAV username must not contain ":" or control characters.')
+    }
+  } else {
+    const bearerToken = password.trim()
+    if (!bearerToken || hasUnsafeHeaderChars(bearerToken) || /[^\x21-\x7e]/.test(bearerToken)) {
+      throw new Error('WebDAV Bearer token must contain only printable ASCII characters without spaces.')
+    }
   }
 
   const parsed = parseWebDavUrl(urlRaw)
@@ -354,6 +389,7 @@ async function readConfig() {
     baseUrl,
     basePath,
     folder: folderSegments.join('/'),
+    folderSegmentCount: folderSegments.length,
     username,
     password,
     authMode,
@@ -426,16 +462,17 @@ async function tryMkcol(cfg, collectionUrl) {
   if (res.status === 409 || res.status === 404) {
     return 'missing_parent'
   }
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     throw davHttpError('MKCOL', res)
   }
-  // Treat 501 / other non-fatal MKCOL rejections gracefully and let PUT report the concrete error.
+  // Treat 403 / 501 / other non-fatal MKCOL rejections gracefully so pre-created folders
+  // still work when MKCOL is disabled, and let PUT report the concrete write error.
   return 'unsupported'
 }
 
 /**
  * Ensures the configured WebDAV target directory exists via MKCOL (creating missing
- * parent folders recursively when needed). Cached per baseUrl until settings change.
+ * parent folders recursively within the configured sync folder). Cached per baseUrl until settings change.
  * @param {WebDavConfig} cfg
  * @param {boolean} [force]
  * @returns {Promise<void>}
@@ -455,9 +492,10 @@ async function ensureDirectory(cfg, force) {
   }
   if (first === 'unsupported') return
 
-  // Leaf returned 409/404 (missing intermediate parent): walk up to find the deepest
-  // existing ancestor (at most 6 levels), then create missing directories top-down.
-  const maxAscend = Math.min(segments.length - 1, 6)
+  // Leaf returned 409/404 (missing intermediate parent): walk up only within the configured
+  // sync folder segments (never above the server root URL), then create missing folders top-down.
+  const maxAscend = cfg.folderSegmentCount > 0 ? Math.min(cfg.folderSegmentCount - 1, 6) : 0
+  if (maxAscend <= 0) return
   /** @type {string[]} */
   const toCreate = [leafUrl]
   let createdAncestor = false
@@ -526,14 +564,19 @@ function itemHash(domain, itemId) {
   return sha256Hex(compositeId(domain, itemId))
 }
 
+/** @param {string} etag @returns {string} */
+function etagToTag(etag) {
+  return sha256Hex(etag).slice(0, 16)
+}
+
 /** @returns {string} */
 function manifestFileName() {
   return 'manifest.json'
 }
 
-/** @param {string} domain @param {string} itemId @returns {string} */
-function itemFileName(domain, itemId) {
-  return 'item-' + itemHash(domain, itemId) + '.json'
+/** @param {string} domain @param {string} itemId @param {string} etagTag @returns {string} */
+function itemFileName(domain, itemId, etagTag) {
+  return 'item-' + itemHash(domain, itemId) + '-' + etagTag + '.json'
 }
 
 /**
@@ -627,46 +670,68 @@ function encodeManifest(manifest) {
  */
 function decodeManifest(body) {
   const parsed = JSON.parse(body)
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Corrupt WebDAV sync manifest: not a JSON object.')
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.v !== MANIFEST_VERSION ||
+    !Number.isSafeInteger(parsed.g) ||
+    parsed.g < 1 ||
+    !Number.isSafeInteger(parsed.r) ||
+    parsed.r < 1 ||
+    !parsed.i ||
+    typeof parsed.i !== 'object' ||
+    Array.isArray(parsed.i)
+  ) {
+    throw new Error('Corrupt WebDAV sync manifest: unexpected structure or version.')
   }
-  const generation = Number.isSafeInteger(parsed.g) && parsed.g >= 1 ? parsed.g : 1
-  const nextRevision = Number.isSafeInteger(parsed.r) && parsed.r >= 1 ? parsed.r : 1
+  const generation = parsed.g
+  const nextRevision = parsed.r
   const updatedAt = typeof parsed.u === 'number' && Number.isFinite(parsed.u) ? parsed.u : Date.now()
   /** @type {Map<string, SyncBackendListItem>} */
   const items = new Map()
-  if (parsed.i && typeof parsed.i === 'object') {
-    const keys = Object.keys(parsed.i)
-    for (let idx = 0; idx < keys.length; idx++) {
-      const row = parsed.i[keys[idx]]
-      if (!Array.isArray(row) || row.length < 10) continue
-      const domain = String(row[0])
-      const itemId = String(row[1])
-      /** @type {SyncBackendListItem} */
-      const entry = {
-        domain,
-        itemId,
-        revision: Number(row[2]) || 0,
-        etag: String(row[3] || ''),
-        schemaVersion: Number(row[4]) || 1,
-        sizeBytes: Number(row[5]) || 0,
-        deleted: Boolean(row[6]),
-        tombstoneExpiresAt: typeof row[7] === 'number' ? row[7] : null,
-        deviceId: typeof row[8] === 'string' ? row[8] : null,
-        updatedAt: Number(row[9]) || 0,
-      }
-      items.set(compositeId(domain, itemId), entry)
+  const keys = Object.keys(parsed.i)
+  for (let idx = 0; idx < keys.length; idx++) {
+    const row = parsed.i[keys[idx]]
+    if (!Array.isArray(row) || row.length < 10) continue
+    const domain = String(row[0])
+    const itemId = String(row[1])
+    const rev = Number(row[2])
+    const schemaVer = Number(row[4])
+    const size = Number(row[5])
+    const updated = Number(row[9])
+    /** @type {SyncBackendListItem} */
+    const entry = {
+      domain,
+      itemId,
+      revision: Number.isSafeInteger(rev) && rev >= 0 ? rev : 0,
+      etag: String(row[3] || ''),
+      schemaVersion: Number.isSafeInteger(schemaVer) && schemaVer >= 1 ? schemaVer : 1,
+      sizeBytes: Number.isFinite(size) && size >= 0 ? size : 0,
+      deleted: Boolean(row[6]),
+      tombstoneExpiresAt: typeof row[7] === 'number' && Number.isFinite(row[7]) ? row[7] : null,
+      deviceId: typeof row[8] === 'string' ? row[8] : null,
+      updatedAt: Number.isFinite(updated) && updated >= 0 ? updated : 0,
     }
+    items.set(compositeId(domain, itemId), entry)
   }
   /** @type {Map<string, ChunkRef>} */
   const chunks = new Map()
-  if (parsed.c && typeof parsed.c === 'object') {
+  if (parsed.c && typeof parsed.c === 'object' && !Array.isArray(parsed.c)) {
     const cKeys = Object.keys(parsed.c)
     for (let idx = 0; idx < cKeys.length; idx++) {
       const k = cKeys[idx]
       const row = parsed.c[k]
-      if (Array.isArray(row) && typeof row[0] === 'string' && Number(row[1]) > 0) {
-        chunks.set(k, { etagTag: row[0], chunkCount: Number(row[1]) })
+      const count = Array.isArray(row) ? Number(row[1]) : 0
+      if (
+        Array.isArray(row) &&
+        typeof row[0] === 'string' &&
+        ETAG_TAG_RE.test(row[0]) &&
+        Number.isSafeInteger(count) &&
+        count >= 1 &&
+        count <= MAX_CHUNKS
+      ) {
+        chunks.set(k, { etagTag: row[0], chunkCount: count })
       }
     }
   }
@@ -725,7 +790,12 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
 
   /** @type {Record<string, string>} */
   const headers = { 'content-type': 'application/json; charset=utf-8' }
-  const useIfMatch = Boolean(expectedHttpEtag) && conditionalPutSupported !== false
+  const canSendIfMatch =
+    typeof expectedHttpEtag === 'string' &&
+    expectedHttpEtag.trim() !== '' &&
+    !isWeakHttpEtag(expectedHttpEtag) &&
+    !hasUnsafeHeaderChars(expectedHttpEtag)
+  const useIfMatch = canSendIfMatch && conditionalPutSupported !== false
   if (useIfMatch && expectedHttpEtag) {
     headers['if-match'] = expectedHttpEtag
   }
@@ -793,8 +863,7 @@ async function deleteChunkRef(cfg, domain, itemId, ref) {
 }
 
 /**
- * Stores an encrypted item envelope (and flat chunks if needed) on WebDAV.
- * Returns ChunkRef when chunked, or null when stored inline.
+ * Stores an immutable per-version encrypted item envelope (and flat chunks if needed) on WebDAV.
  * @param {WebDavConfig} cfg
  * @param {{
  *   domain: string
@@ -807,15 +876,19 @@ async function deleteChunkRef(cfg, domain, itemId, ref) {
  *   updatedAt: number
  *   ciphertextBase64: string
  * }} item
- * @returns {Promise<ChunkRef | null>}
+ * @returns {Promise<{ fileName: string; chunkRef: ChunkRef | null; etagTag: string }>}
  */
 async function putEncryptedObject(cfg, item) {
   await ensureDirectory(cfg)
   const b64 = item.ciphertextBase64
+  const etagTag = etagToTag(item.etag)
+  const fileName = itemFileName(item.domain, item.itemId, etagTag)
   /** @type {Record<string, unknown>} */
   let envelope
   /** @type {ChunkRef | null} */
   let chunkRef = null
+  /** @type {string[]} */
+  const writtenChunks = []
 
   if (b64.length <= CHUNK_CHAR_SIZE) {
     envelope = {
@@ -831,18 +904,32 @@ async function putEncryptedObject(cfg, item) {
       ciphertextBase64: b64,
     }
   } else {
-    const etagTag = sha256Hex(item.etag).slice(0, 16)
     const chunkCount = Math.ceil(b64.length / CHUNK_CHAR_SIZE)
-    for (let idx = 0; idx < chunkCount; idx++) {
-      const part = b64.slice(idx * CHUNK_CHAR_SIZE, (idx + 1) * CHUNK_CHAR_SIZE)
-      const partName = chunkFileName(item.domain, item.itemId, etagTag, idx)
-      const chunkRes = await davRequest(cfg, 'PUT', partName, {
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-        body: part,
-      })
-      if (chunkRes.status < 200 || chunkRes.status >= 300) {
-        throw davHttpError('PUT chunk ' + idx, chunkRes)
+    if (chunkCount > MAX_CHUNKS) {
+      throw new Error('Encrypted sync item exceeds the maximum allowed chunk count (' + MAX_CHUNKS + ').')
+    }
+    try {
+      for (let idx = 0; idx < chunkCount; idx++) {
+        const part = b64.slice(idx * CHUNK_CHAR_SIZE, (idx + 1) * CHUNK_CHAR_SIZE)
+        const partName = chunkFileName(item.domain, item.itemId, etagTag, idx)
+        const chunkRes = await davRequest(cfg, 'PUT', partName, {
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+          body: part,
+        })
+        if (chunkRes.status < 200 || chunkRes.status >= 300) {
+          throw davHttpError('PUT chunk ' + idx, chunkRes)
+        }
+        writtenChunks.push(partName)
       }
+    } catch (err) {
+      if (writtenChunks.length > 0) {
+        try {
+          await deleteFiles(cfg, writtenChunks)
+        } catch {
+          // Best-effort cleanup of partially uploaded chunks.
+        }
+      }
+      throw err
     }
     chunkRef = { etagTag, chunkCount }
     envelope = {
@@ -861,14 +948,21 @@ async function putEncryptedObject(cfg, item) {
     }
   }
 
-  const res = await davRequest(cfg, 'PUT', itemFileName(item.domain, item.itemId), {
+  const res = await davRequest(cfg, 'PUT', fileName, {
     headers: { 'content-type': 'application/json; charset=utf-8' },
     body: JSON.stringify(envelope),
   })
   if (res.status < 200 || res.status >= 300) {
+    if (writtenChunks.length > 0) {
+      try {
+        await deleteFiles(cfg, writtenChunks)
+      } catch {
+        // Best-effort cleanup of candidate chunks if envelope PUT fails.
+      }
+    }
     throw davHttpError('PUT item', res)
   }
-  return chunkRef
+  return { fileName, chunkRef, etagTag }
 }
 
 /**
@@ -876,22 +970,33 @@ async function putEncryptedObject(cfg, item) {
  * @param {WebDavConfig} cfg
  * @param {string} domain
  * @param {string} itemId
+ * @param {string} expectedEtag
  * @returns {Promise<{ ciphertextBase64: string; envelope: Record<string, unknown> } | null>}
  */
-async function getEncryptedObject(cfg, domain, itemId) {
-  const res = await davRequest(cfg, 'GET', itemFileName(domain, itemId))
+async function getEncryptedObject(cfg, domain, itemId, expectedEtag) {
+  const expectedTag = etagToTag(expectedEtag)
+  const res = await davRequest(cfg, 'GET', itemFileName(domain, itemId, expectedTag))
   if (res.status === 404) return null
   if (res.status !== 200) throw davHttpError('GET item', res)
 
   const envelope = JSON.parse(res.body)
-  if (!envelope || typeof envelope !== 'object') {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
     throw new Error('Corrupt WebDAV item envelope for ' + domain + '/' + itemId)
+  }
+  if (envelope.etag !== expectedEtag) {
+    throw new Error('WebDAV item envelope ETag mismatch for ' + domain + '/' + itemId)
   }
 
   if (envelope.chunked === true) {
-    const chunkCount = Number(envelope.chunkCount) || 0
-    const etagTag = String(envelope.etagTag || '')
-    if (chunkCount < 1 || !etagTag) {
+    const chunkCount = Number(envelope.chunkCount)
+    const etagTag = typeof envelope.etagTag === 'string' ? envelope.etagTag : ''
+    if (
+      !Number.isSafeInteger(chunkCount) ||
+      chunkCount < 1 ||
+      chunkCount > MAX_CHUNKS ||
+      !ETAG_TAG_RE.test(etagTag) ||
+      etagTag !== expectedTag
+    ) {
       throw new Error('Invalid chunk metadata for ' + domain + '/' + itemId)
     }
     /** @type {string[]} */
@@ -1015,7 +1120,7 @@ async function handleGetItem(req) {
     }
   }
 
-  const stored = await getEncryptedObject(cfg, req.domain, req.itemId)
+  const stored = await getEncryptedObject(cfg, req.domain, req.itemId, meta.etag)
   if (!stored) return null
 
   return {
@@ -1046,6 +1151,15 @@ async function handlePutItem(req) {
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
       const { manifest, httpEtag } = await loadManifest(cfg)
+      if (Number.isSafeInteger(req.generation) && req.generation !== manifest.generation) {
+        throw new Error(
+          'WebDAV sync vault generation mismatch (remote generation ' +
+            manifest.generation +
+            ', request generation ' +
+            req.generation +
+            '); refresh vault status before syncing.',
+        )
+      }
       const existing = manifest.items.get(key)
       const previousChunkRef = manifest.chunks.get(key) || null
 
@@ -1076,7 +1190,7 @@ async function handlePutItem(req) {
       const updatedAt = Date.now()
       const deviceId = typeof req.deviceId === 'string' && req.deviceId ? req.deviceId : null
 
-      const newChunkRef = await putEncryptedObject(cfg, {
+      const uploaded = await putEncryptedObject(cfg, {
         domain: req.domain,
         itemId: req.itemId,
         revision,
@@ -1102,12 +1216,35 @@ async function handlePutItem(req) {
         deviceId,
         updatedAt,
       })
-      if (newChunkRef) manifest.chunks.set(key, newChunkRef)
+      if (uploaded.chunkRef) manifest.chunks.set(key, uploaded.chunkRef)
       else manifest.chunks.delete(key)
 
-      const saved = await saveManifest(cfg, manifest, httpEtag)
+      let saved = false
+      try {
+        saved = await saveManifest(cfg, manifest, httpEtag)
+      } catch (err) {
+        try {
+          await deleteFiles(cfg, [uploaded.fileName])
+          if (uploaded.chunkRef) {
+            await deleteChunkRef(cfg, req.domain, req.itemId, uploaded.chunkRef)
+          }
+        } catch {
+          // Best-effort cleanup of uncommitted candidate files.
+        }
+        throw err
+      }
       if (saved) {
-        if (previousChunkRef && (!newChunkRef || previousChunkRef.etagTag !== newChunkRef.etagTag)) {
+        if (existing && !existing.deleted && existing.etag) {
+          const oldTag = etagToTag(existing.etag)
+          if (oldTag !== uploaded.etagTag) {
+            try {
+              await deleteFiles(cfg, [itemFileName(req.domain, req.itemId, oldTag)])
+            } catch (err) {
+              console.warn('Failed to clean up superseded WebDAV item file:', err)
+            }
+          }
+        }
+        if (previousChunkRef && previousChunkRef.etagTag !== uploaded.etagTag) {
           try {
             await deleteChunkRef(cfg, req.domain, req.itemId, previousChunkRef)
           } catch (err) {
@@ -1115,6 +1252,15 @@ async function handlePutItem(req) {
           }
         }
         return { ok: true, revision, etag, sizeBytes, updatedAt }
+      }
+      // 412 Precondition Failed: remove uncommitted candidate version before retrying.
+      try {
+        await deleteFiles(cfg, [uploaded.fileName])
+        if (uploaded.chunkRef) {
+          await deleteChunkRef(cfg, req.domain, req.itemId, uploaded.chunkRef)
+        }
+      } catch {
+        // Best-effort cleanup on conflict retry.
       }
     }
 
@@ -1134,6 +1280,15 @@ async function handleDeleteItem(req) {
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
       const { manifest, httpEtag } = await loadManifest(cfg)
+      if (Number.isSafeInteger(req.generation) && req.generation !== manifest.generation) {
+        throw new Error(
+          'WebDAV sync vault generation mismatch (remote generation ' +
+            manifest.generation +
+            ', request generation ' +
+            req.generation +
+            '); refresh vault status before syncing.',
+        )
+      }
       const existing = manifest.items.get(key)
       const previousChunkRef = manifest.chunks.get(key) || null
 
@@ -1175,13 +1330,16 @@ async function handleDeleteItem(req) {
 
       const saved = await saveManifest(cfg, manifest, httpEtag)
       if (saved) {
-        try {
-          await deleteFiles(cfg, [itemFileName(req.domain, req.itemId)])
-          if (previousChunkRef) {
-            await deleteChunkRef(cfg, req.domain, req.itemId, previousChunkRef)
+        if (existing && !existing.deleted && existing.etag) {
+          const oldTag = etagToTag(existing.etag)
+          try {
+            await deleteFiles(cfg, [itemFileName(req.domain, req.itemId, oldTag)])
+            if (previousChunkRef && previousChunkRef.etagTag === oldTag) {
+              await deleteChunkRef(cfg, req.domain, req.itemId, previousChunkRef)
+            }
+          } catch (err) {
+            console.warn('Failed to clean up deleted WebDAV item payload:', err)
           }
-        } catch (err) {
-          console.warn('Failed to clean up deleted WebDAV item payload:', err)
         }
         return { ok: true, revision, etag, tombstoneExpiresAt }
       }
@@ -1197,12 +1355,12 @@ async function handleResetVault() {
     const cfg = await readConfig()
     const { manifest } = await loadManifest(cfg)
 
-    // Collect every known item and chunk filename from the manifest (no PROPFIND needed).
+    // Snapshot pre-reset versioned item and chunk filenames from the manifest (no PROPFIND needed).
     /** @type {string[]} */
     const toDelete = []
     for (const [key, item] of manifest.items.entries()) {
-      if (!item.deleted) {
-        toDelete.push(itemFileName(item.domain, item.itemId))
+      if (!item.deleted && item.etag) {
+        toDelete.push(itemFileName(item.domain, item.itemId, etagToTag(item.etag)))
       }
       const chunkRef = manifest.chunks.get(key)
       if (chunkRef) {
@@ -1210,9 +1368,6 @@ async function handleResetVault() {
           toDelete.push(chunkFileName(item.domain, item.itemId, chunkRef.etagTag, idx))
         }
       }
-    }
-    if (toDelete.length > 0) {
-      await deleteFiles(cfg, toDelete)
     }
 
     const generation = Math.max(1, manifest.generation) + 1
@@ -1228,9 +1383,18 @@ async function handleResetVault() {
       chunks: new Map(),
     }
 
+    // Save the bumped manifest first so a cleanup timeout never leaves the old generation half-deleted.
     const saved = await saveManifest(cfg, fresh, null)
     if (!saved) {
       throw new Error('Failed to save reset WebDAV manifest.')
+    }
+
+    if (toDelete.length > 0) {
+      try {
+        await deleteFiles(cfg, toDelete)
+      } catch (err) {
+        console.warn('Failed to clean up pre-reset WebDAV files:', err)
+      }
     }
 
     return { generation, nextRevision, updatedAt }

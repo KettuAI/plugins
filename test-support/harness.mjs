@@ -24,6 +24,7 @@ function customOrigin(raw) {
   try {
     const parsed = new URL(trimmed)
     if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) return null
+    if (parsed.username !== '' || parsed.password !== '') return null
     const proto = parsed.protocol === 'ws:' ? 'http:' : parsed.protocol === 'wss:' ? 'https:' : parsed.protocol
     return `${proto}//${parsed.host}`.toLowerCase()
   } catch {
@@ -104,6 +105,9 @@ export function loadPlugin(name, options = {}) {
     const isWs = proto === 'wss:' || proto === 'ws:'
     if (!(allowWs ? isWs : isHttp)) {
       throw new Error(allowWs ? 'Only ws/wss addresses can be reached' : 'Only https addresses can be reached')
+    }
+    if (url.username !== '' || url.password !== '') {
+      throw new Error('Embedded credentials in URLs are not allowed')
     }
     const normalizedOrigin = `${proto === 'ws:' ? 'http:' : proto === 'wss:' ? 'https:' : proto}//${url.host}`.toLowerCase()
     if (hasCustomNetwork && customOrigins().includes(normalizedOrigin)) return url

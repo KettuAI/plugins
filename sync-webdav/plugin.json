@@ -44,40 +44,40 @@
           "key": "url",
           "type": "url",
           "required": true,
-          "title": "WebDAV 服务地址",
-          "description": "WebDAV 服务根地址（如坚果云直接填 https://dav.jianguoyun.com/dav/）。"
+          "title": "WebDAV server URL",
+          "description": "Root URL of your WebDAV service (for Jianguoyun, enter https://dav.jianguoyun.com/dav/)."
         },
         {
           "key": "folder",
           "type": "string",
           "default": "kettu-sync",
-          "title": "同步目录",
-          "description": "在上方地址下自动创建的子目录（如 kettu-sync 或 apps/kettu）；留空则直接写入上方地址。"
+          "title": "Sync folder",
+          "description": "Subfolder created automatically under the server URL (such as kettu-sync or apps/kettu). Leave empty to store files directly in the URL above."
         },
         {
           "key": "username",
           "type": "string",
           "required": true,
-          "title": "用户名",
-          "description": "WebDAV 登录账号（坚果云请填写注册邮箱；Bearer 模式可任意填）。"
+          "title": "Username",
+          "description": "WebDAV account username (use your registered email for Jianguoyun; optional for Bearer token mode)."
         },
         {
           "key": "password",
           "type": "secret",
           "required": true,
-          "title": "密码 / 应用密码",
-          "description": "WebDAV 密码、应用专用密码或 Bearer 令牌，加密保存在本机钥匙串中。"
+          "title": "Password / App password",
+          "description": "WebDAV password, app-specific password, or Bearer token, stored encrypted in your system keychain."
         },
         {
           "key": "authMode",
           "type": "select",
           "default": "basic",
-          "title": "认证方式",
-          "description": "标准 WebDAV 选 Basic 认证；若服务端使用 Bearer 令牌可切换。",
+          "title": "Authentication mode",
+          "description": "Choose HTTP Basic for standard WebDAV servers, or Bearer Token if your server uses token authentication.",
           "options": [
             {
               "value": "basic",
-              "title": "Basic 认证"
+              "title": "HTTP Basic"
             },
             {
               "value": "bearer",

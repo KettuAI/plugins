@@ -44,48 +44,48 @@
           "key": "endpoint",
           "type": "url",
           "required": true,
-          "title": "端点地址（Endpoint）",
-          "description": "S3 服务根地址；Kettu 仅放行端点精确源，阿里云 OSS / 腾讯云 COS 等虚拟主机风格请直接填含桶名地址。"
+          "title": "Endpoint URL",
+          "description": "Root URL of your S3-compatible service. Kettu only allows the exact endpoint origin, so for virtual-hosted providers (such as Aliyun OSS or Tencent COS) include the <bucket>. prefix in this URL."
         },
         {
           "key": "bucket",
           "type": "string",
           "required": true,
-          "title": "存储桶（Bucket）",
-          "description": "用于存放 Kettu 加密同步数据的存储桶名称。"
+          "title": "Bucket",
+          "description": "Name of the bucket used to store Kettu's encrypted sync data."
         },
         {
           "key": "region",
           "type": "string",
           "default": "auto",
-          "title": "区域（Region）",
-          "description": "SigV4 签名区域，如 auto（R2）、us-east-1（AWS / MinIO）、cn-east-1 等。"
+          "title": "Region",
+          "description": "AWS Signature Version 4 region, such as auto (Cloudflare R2), us-east-1 (AWS / MinIO), or oss-cn-hangzhou."
         },
         {
           "key": "prefix",
           "type": "string",
           "default": "kettu-sync",
-          "title": "路径前缀",
-          "description": "可选，用于在桶内隔离 Kettu 同步文件，默认 kettu-sync。"
+          "title": "Key prefix",
+          "description": "Optional path prefix to isolate Kettu sync objects inside the bucket (defaults to kettu-sync)."
         },
         {
           "key": "addressStyle",
           "type": "select",
           "default": "auto",
-          "title": "寻址风格",
-          "description": "Kettu 仅放行端点精确源，虚拟主机风格需在端点中自带 <bucket>. 前缀；自动模式会按端点自动识别。",
+          "title": "Addressing style",
+          "description": "Auto-detects virtual-hosted style when the endpoint host starts with <bucket>.; otherwise uses path style.",
           "options": [
             {
               "value": "auto",
-              "title": "自动"
+              "title": "Auto"
             },
             {
               "value": "path",
-              "title": "路径风格（endpoint/bucket/key）"
+              "title": "Path style (endpoint/bucket/key)"
             },
             {
               "value": "virtual-hosted",
-              "title": "虚拟主机风格（bucket.endpoint/key）"
+              "title": "Virtual-hosted style (bucket.endpoint/key)"
             }
           ]
         },
@@ -94,20 +94,20 @@
           "type": "secret",
           "required": true,
           "title": "Access Key ID",
-          "description": "访问密钥 ID，加密保存在本机钥匙串中。"
+          "description": "S3 access key ID, stored encrypted in your system keychain."
         },
         {
           "key": "secretAccessKey",
           "type": "secret",
           "required": true,
           "title": "Secret Access Key",
-          "description": "仅在本地计算 SigV4 签名，加密保存在本机钥匙串中。"
+          "description": "Used locally to compute SigV4 signatures and stored encrypted in your system keychain."
         },
         {
           "key": "sessionToken",
           "type": "secret",
-          "title": "Session Token（可选）",
-          "description": "临时 STS 令牌（X-Amz-Security-Token），无需时留空。"
+          "title": "Session Token (optional)",
+          "description": "Optional temporary STS token (X-Amz-Security-Token). Leave empty if not using STS."
         }
       ],
       "syncBackend": {

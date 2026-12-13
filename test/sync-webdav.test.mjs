@@ -395,3 +395,208 @@ test('sync-webdav: empty folder uses URL directly, Bearer auth, MKCOL fallback, 
   const fail404 = await plugin404.hook('view.action', { view: 'status', action: 'test', params: {}, locale: 'en' })
   assert.ok(fail404.error && /404/.test(fail404.error) && /\/dav\/kettu/.test(fail404.error))
 })
+
+test('sync-webdav: versioned files preserve committed data on 412 conflict and clean up candidates', async () => {
+  const dav = createMockWebDav({ basePath: '/dav/kettu-sync' })
+  const baseOpts = {
+    settings: {
+      url: 'https://dav.jianguoyun.com/dav/',
+      folder: 'kettu-sync',
+      username: dav.credentials.username,
+      authMode: 'basic',
+    },
+    secrets: { password: dav.credentials.password },
+  }
+
+  const deviceA = loadPlugin('sync-webdav', { ...baseOpts, fetch: dav.fetch })
+  const put1 = await deviceA.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'shared',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('dav-v1').toString('base64'),
+  })
+  assert.equal(put1.ok, true)
+
+  const b64V2A = Buffer.from('dav-v2-committed-A').toString('base64')
+  const b64V2B = Buffer.from('dav-v2-uncommitted-B').toString('base64')
+  let intercepted = false
+  let put2A = null
+  const deviceB = loadPlugin('sync-webdav', {
+    ...baseOpts,
+    fetch: async (req) => {
+      if (!intercepted && req.method === 'PUT' && req.url.endsWith('/manifest.json')) {
+        intercepted = true
+        put2A = await deviceA.hook('sync.putItem', {
+          domain: 'settings',
+          itemId: 'shared',
+          generation: 1,
+          expectedEtag: put1.etag,
+          schemaVersion: 1,
+          ciphertextBase64: b64V2A,
+        })
+      }
+      return dav.fetch(req)
+    },
+  })
+
+  const conflictRes = await deviceB.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'shared',
+    generation: 1,
+    expectedEtag: put1.etag,
+    schemaVersion: 1,
+    ciphertextBase64: b64V2B,
+  })
+  assert.equal(put2A?.ok, true)
+  assert.deepEqual(conflictRes, {
+    ok: false,
+    conflict: true,
+    currentEtag: put2A.etag,
+    currentRevision: 2,
+  })
+
+  const fetched = await deviceA.hook('sync.getItem', { domain: 'settings', itemId: 'shared' })
+  assert.equal(fetched.etag, put2A.etag)
+  assert.equal(fetched.ciphertextBase64, b64V2A)
+  const itemFiles = [...dav.files.keys()].filter((k) => k.startsWith('item-'))
+  assert.equal(itemFiles.length, 1, 'Only the committed item file should remain')
+})
+
+test('sync-webdav: enforces generation, weak ETags, MKCOL 403 tolerance, manifest/envelope checks, and auth validation', async () => {
+  const dav = createMockWebDav({ basePath: '/dav/kettu-sync' })
+  const plugin = loadPlugin('sync-webdav', {
+    settings: {
+      url: 'https://dav.jianguoyun.com/dav/',
+      folder: 'kettu-sync',
+      username: dav.credentials.username,
+      authMode: 'basic',
+    },
+    secrets: { password: dav.credentials.password },
+    fetch: dav.fetch,
+  })
+
+  const p1 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'k1',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('one').toString('base64'),
+  })
+  assert.equal(p1.ok, true)
+
+  // Generation mismatch after resetVault rejects stale writes & deletes
+  const reset = await plugin.hook('sync.resetVault', {})
+  assert.equal(reset.generation, 2)
+  await assert.rejects(
+    () =>
+      plugin.hook('sync.putItem', {
+        domain: 'settings',
+        itemId: 'stale',
+        generation: 1,
+        expectedEtag: null,
+        schemaVersion: 1,
+        ciphertextBase64: Buffer.from('stale').toString('base64'),
+      }),
+    /generation mismatch/i,
+  )
+  await assert.rejects(
+    () =>
+      plugin.hook('sync.deleteItem', {
+        domain: 'settings',
+        itemId: 'k1',
+        generation: 1,
+        expectedEtag: p1.etag,
+      }),
+    /generation mismatch/i,
+  )
+
+  // Weak HTTP ETag on manifest.json skips If-Match without failing 412 loop
+  const manifestObj = dav.files.get('manifest.json')
+  manifestObj.etag = 'W/"synology-weak-1"'
+  const p2 = await plugin.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'weak-ok',
+    generation: 2,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('weak-ok').toString('base64'),
+  })
+  assert.equal(p2.ok, true)
+
+  // Tampered item envelope rejected (ETag mismatch + out-of-range chunkCount)
+  const itemFile = [...dav.files.keys()].find((k) => k.startsWith('item-'))
+  const orig = dav.files.get(itemFile)
+  dav.files.set(itemFile, {
+    ...orig,
+    body: JSON.stringify({ ...JSON.parse(orig.body), etag: '"wrong"' }),
+  })
+  await assert.rejects(() => plugin.hook('sync.getItem', { domain: 'settings', itemId: 'weak-ok' }), /ETag mismatch/)
+
+  dav.files.set(itemFile, {
+    ...orig,
+    body: JSON.stringify({
+      v: 1,
+      domain: 'settings',
+      itemId: 'weak-ok',
+      etag: p2.etag,
+      chunked: true,
+      etagTag: '0123456789abcdef',
+      chunkCount: 500000,
+    }),
+  })
+  await assert.rejects(() => plugin.hook('sync.getItem', { domain: 'settings', itemId: 'weak-ok' }), /Invalid chunk/)
+
+  // Corrupt/captive-portal {} manifest rejected
+  dav.files.set('manifest.json', { body: '{}', etag: '"portal"' })
+  await assert.rejects(() => plugin.hook('sync.getStatus', {}), /Corrupt WebDAV sync manifest/)
+
+  // MKCOL 403 on an existing directory is non-fatal so PUT succeeds
+  const davMkcol403 = createMockWebDav({ basePath: '/dav/kettu-sync' })
+  const pluginMkcol403 = loadPlugin('sync-webdav', {
+    settings: {
+      url: 'https://dav.jianguoyun.com/dav/',
+      folder: 'kettu-sync',
+      username: davMkcol403.credentials.username,
+      authMode: 'basic',
+    },
+    secrets: { password: davMkcol403.credentials.password },
+    fetch: (req) => {
+      if (req.method === 'MKCOL') return { status: 403, body: 'MKCOL disabled' }
+      return davMkcol403.fetch(req)
+    },
+  })
+  const ok403 = await pluginMkcol403.hook('sync.putItem', {
+    domain: 'settings',
+    itemId: 'precreated',
+    generation: 1,
+    expectedEtag: null,
+    schemaVersion: 1,
+    ciphertextBase64: Buffer.from('works').toString('base64'),
+  })
+  assert.equal(ok403.ok, true)
+
+  // Auth & URL validation
+  const badBasic = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com/dav/', username: 'bad:user', authMode: 'basic' },
+    secrets: { password: 'secret' },
+    fetch: dav.fetch,
+  })
+  await assert.rejects(() => badBasic.hook('sync.getStatus', {}), /":"/)
+
+  const badBearer = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com/dav/', username: 'u', authMode: 'bearer' },
+    secrets: { password: 'tok\r\nInject: 1' },
+    fetch: dav.fetch,
+  })
+  await assert.rejects(() => badBearer.hook('sync.getStatus', {}), /Bearer token/)
+
+  const badUrl = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com:0443/dav/', username: 'u', authMode: 'basic' },
+    secrets: { password: 'secret' },
+    fetch: dav.fetch,
+  })
+  await assert.rejects(() => badUrl.hook('sync.getStatus', {}), /Invalid port/)
+})
