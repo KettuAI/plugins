@@ -286,13 +286,13 @@ impl DxgiDupSession {
         }
 
         // Always release the DXGI frame before returning.
-        struct ReleaseGuard<'a>(&'a IDXGIOutputDuplication);
-        impl<'a> Drop for ReleaseGuard<'a> {
+        struct ReleaseGuard(IDXGIOutputDuplication);
+        impl Drop for ReleaseGuard {
             fn drop(&mut self) {
                 let _ = unsafe { self.0.ReleaseFrame() };
             }
         }
-        let _guard = ReleaseGuard(&self.duplication);
+        let _guard = ReleaseGuard(self.duplication.clone());
 
         // Skip pointer-only metadata frames that did not update desktop pixels.
         if frame_info.LastPresentTime == 0 && frame_info.TotalMetadataBufferSize == 0 {
