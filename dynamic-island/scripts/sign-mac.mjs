@@ -5,7 +5,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -70,6 +70,35 @@ function parseArgs(argv) {
   }
   if (!binaryPath) throw new Error('Usage: node sign-mac.mjs <binaryPath> [--meta <metaJsonPath>]')
   return { binaryPath: resolve(binaryPath), metaPath: metaPath ? resolve(metaPath) : null }
+}
+
+/**
+ * Resolves `APPLE_API_KEY` to a `.p8` file path for `xcrun notarytool submit --key`:
+ * - When given raw PEM contents (or base64-encoded PEM) from GitHub Secrets, writes a `0600` temp file inside `workDir`.
+ * - When given an existing file path, returns it as-is.
+ *
+ * @param {string} rawKey
+ * @param {string} workDir
+ * @returns {string}
+ */
+export function resolveNotaryKeyPath(rawKey, workDir) {
+  const trimmed = rawKey.trim()
+  if (!trimmed) throw new Error('APPLE_API_KEY is empty')
+  if (trimmed.includes('-----BEGIN')) {
+    const out = join(workDir, 'notarization-key.p8')
+    writeFileSync(out, `${trimmed}\n`, { mode: 0o600 })
+    return out
+  }
+  if (!trimmed.includes('\n') && existsSync(trimmed)) {
+    return resolve(trimmed)
+  }
+  const decoded = Buffer.from(trimmed.replace(/\s+/g, ''), 'base64').toString('utf8').trim()
+  if (decoded.includes('-----BEGIN')) {
+    const out = join(workDir, 'notarization-key.p8')
+    writeFileSync(out, `${decoded}\n`, { mode: 0o600 })
+    return out
+  }
+  throw new Error('APPLE_API_KEY must be an existing .p8 file path or PEM private key contents')
 }
 
 /** @param {string} binaryPath @param {NodeJS.ProcessEnv} env */
@@ -142,7 +171,8 @@ function signAndNotarizeBinary(binaryPath, env) {
 
     const notaryArgs = ['notarytool', 'submit', zipPath, '--wait']
     if (env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER) {
-      notaryArgs.push('--key', env.APPLE_API_KEY, '--key-id', env.APPLE_API_KEY_ID, '--issuer', env.APPLE_API_ISSUER)
+      const keyPath = resolveNotaryKeyPath(env.APPLE_API_KEY, workDir)
+      notaryArgs.push('--key', keyPath, '--key-id', env.APPLE_API_KEY_ID, '--issuer', env.APPLE_API_ISSUER)
     } else if (env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID) {
       notaryArgs.push(
         '--apple-id',
