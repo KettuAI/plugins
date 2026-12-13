@@ -1,0 +1,201 @@
+//! `kettu-remote-desktop`: Official Tier 3 native remote desktop engine plugin for Kettu.
+//!
+//! Talks to Kettu's main host process over:
+//! 1. Line-delimited stdio JSON (`kettu.handshake`, `rd.ready`, `rd.state`, `rd.probe`,
+//!    `rd.requestPermission`, `rd.disconnectAll`, `quit`)
+//! 2. Local `0600` Stream Bus binary socket (`KS` v1) carrying `rd/control` and `rd/video` channels.
+
+mod encoder;
+mod keymap;
+mod platform;
+mod session;
+
+use platform::create_backend;
+use rd_ipc::{read_stdio_lines, BusEvent, StdioWriter, StreamBusClient};
+use rd_protocol::{
+    HostStdioMessage, PluginStdioMessage, PLUGIN_ID, PLUGIN_PROTOCOL_VERSION, PLUGIN_VERSION,
+};
+use session::SessionManager;
+use std::time::Duration;
+
+fn should_use_synthetic_source() -> bool {
+    let arg_flag = std::env::args().any(|a| a == "--synthetic-test-source");
+    let env_flag = std::env::var("KETTU_RD_SYNTHETIC_SOURCE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    arg_flag || env_flag
+}
+
+#[tokio::main]
+async fn main() {
+    let synthetic = should_use_synthetic_source();
+    let backend = create_backend(synthetic);
+    let writer = StdioWriter::new();
+    let mut stdio_rx = read_stdio_lines();
+
+    let mut bus_events: Option<tokio::sync::mpsc::Receiver<BusEvent>> = None;
+    let mut sessions: Option<SessionManager> = None;
+
+    let mut last_permissions = backend.probe_permissions();
+    let mut last_displays = backend.list_displays();
+    let mut ready_emitted = false;
+    let mut poll_interval = tokio::time::interval(Duration::from_secs(3));
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            biased;
+            stdio_msg = stdio_rx.recv() => {
+                let Some(msg) = stdio_msg else {
+                    // Host closed stdin: shut down cleanly within 1000ms.
+                    break;
+                };
+                match msg {
+                    HostStdioMessage::KettuHandshake {
+                        protocol_version,
+                        plugin_id,
+                        stream_bus,
+                    } => {
+                        if protocol_version != PLUGIN_PROTOCOL_VERSION {
+                            eprintln!(
+                                "[kettu-remote-desktop] unsupported protocolVersion {protocol_version} (expected {PLUGIN_PROTOCOL_VERSION})"
+                            );
+                            break;
+                        }
+                        if plugin_id != PLUGIN_ID {
+                            eprintln!(
+                                "[kettu-remote-desktop] unexpected pluginId {plugin_id} (expected {PLUGIN_ID})"
+                            );
+                            break;
+                        }
+
+                        if let Some(sb) = stream_bus {
+                            match StreamBusClient::connect(&sb.socket_path, &sb.token_hex).await {
+                                Ok(client) => {
+                                    sessions = Some(SessionManager::new(
+                                        backend.clone(),
+                                        client.handle.clone(),
+                                    ));
+                                    bus_events = Some(client.events);
+                                }
+                                Err(err) => {
+                                    eprintln!(
+                                        "[kettu-remote-desktop] failed to connect stream bus at {}: {err}",
+                                        sb.socket_path
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+
+                        last_permissions = backend.probe_permissions();
+                        last_displays = backend.list_displays();
+                        let ready = PluginStdioMessage::RdReady {
+                            version: PLUGIN_VERSION.to_string(),
+                            platform: backend.platform_name().to_string(),
+                            hardware_encoder: backend.hardware_encoder_available(),
+                            permissions: last_permissions,
+                            displays: last_displays.clone(),
+                        };
+                        if writer.send(&ready).is_err() {
+                            break;
+                        }
+                        ready_emitted = true;
+                    }
+                    HostStdioMessage::RdProbe { id } => {
+                        let permissions = backend.probe_permissions();
+                        let displays = backend.list_displays();
+                        last_permissions = permissions;
+                        last_displays = displays.clone();
+                        let reply = PluginStdioMessage::RdProbeResult {
+                            id,
+                            permissions,
+                            displays,
+                            hardware_encoder: backend.hardware_encoder_available(),
+                        };
+                        if writer.send(&reply).is_err() {
+                            break;
+                        }
+                    }
+                    HostStdioMessage::RdRequestPermission { id, permission } => {
+                        let (ok, permissions) = backend.request_permission(permission);
+                        let changed = permissions != last_permissions;
+                        last_permissions = permissions;
+                        let reply = PluginStdioMessage::RdRequestPermissionResult {
+                            id,
+                            ok,
+                            permissions,
+                        };
+                        if writer.send(&reply).is_err() {
+                            break;
+                        }
+                        if changed {
+                            let state_msg = PluginStdioMessage::RdState {
+                                permissions,
+                                displays: last_displays.clone(),
+                                hardware_encoder: backend.hardware_encoder_available(),
+                            };
+                            let _ = writer.send(&state_msg);
+                        }
+                    }
+                    HostStdioMessage::RdDisconnectAll => {
+                        if let Some(ref mut mgr) = sessions {
+                            mgr.disconnect_all().await;
+                        }
+                    }
+                    HostStdioMessage::Quit => {
+                        break;
+                    }
+                }
+            }
+            bus_ev = async {
+                match bus_events.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending::<Option<BusEvent>>().await,
+                }
+            } => {
+                match bus_ev {
+                    Some(ev) => {
+                        let disconnected = matches!(ev, BusEvent::Disconnected { .. });
+                        if let Some(ref mut mgr) = sessions {
+                            mgr.handle_bus_event(ev).await;
+                        }
+                        if disconnected {
+                            bus_events = None;
+                        }
+                    }
+                    None => {
+                        bus_events = None;
+                    }
+                }
+            }
+            _ = poll_interval.tick() => {
+                if !ready_emitted {
+                    continue;
+                }
+                let perms = backend.probe_permissions();
+                let displays = backend.list_displays();
+                if perms != last_permissions || displays != last_displays {
+                    let displays_changed = displays != last_displays;
+                    last_permissions = perms;
+                    last_displays = displays.clone();
+                    let _ = writer.send(&PluginStdioMessage::RdState {
+                        permissions: perms,
+                        displays: displays.clone(),
+                        hardware_encoder: backend.hardware_encoder_available(),
+                    });
+                    if displays_changed {
+                        if let Some(ref mgr) = sessions {
+                            mgr.notify_displays_changed(displays).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Graceful teardown: stop all capture streams & release encoders immediately.
+    if let Some(ref mut mgr) = sessions {
+        mgr.disconnect_all().await;
+    }
+}

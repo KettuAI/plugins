@@ -1,0 +1,677 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { generateKeyPairSync, randomBytes, verify } from 'node:crypto'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import {
+  buildAndSignChannelManifest,
+  CHANNEL_MANIFEST_SIGNING_DOMAIN,
+  CHANNEL_SCHEMA_VERSION,
+  canonicalJson,
+} from '../remote-desktop/scripts/build-manifest.mjs'
+import {
+  formatSigningIdentity,
+  parseDeveloperIdIdentity,
+  resolveNotaryKeyPath,
+} from '../remote-desktop/scripts/sign-mac.mjs'
+
+const RD_DIR = path.resolve(import.meta.dirname, '..', 'remote-desktop')
+
+const BUS_MAGIC_0 = 0x4b
+const BUS_MAGIC_1 = 0x53
+const BUS_VERSION = 1
+const FRAME_OPEN = 0x01
+const FRAME_ACK = 0x02
+const FRAME_DATA = 0x03
+const FRAME_CREDIT = 0x04
+const FRAME_END = 0x05
+
+const VIDEO_KIND_H264_CONFIG = 0x01
+const VIDEO_KIND_H264_KEY = 0x02
+const VIDEO_KIND_H264_DELTA = 0x03
+const VIDEO_KIND_JPEG = 0x10
+
+function encodeBusFrame(type, streamId, payload = Buffer.alloc(0)) {
+  const hdr = Buffer.alloc(12)
+  hdr[0] = BUS_MAGIC_0
+  hdr[1] = BUS_MAGIC_1
+  hdr[2] = BUS_VERSION
+  hdr[3] = type
+  hdr.writeUInt32BE(streamId, 4)
+  hdr.writeUInt32BE(payload.length, 8)
+  return Buffer.concat([hdr, payload])
+}
+
+function encodeControlMsg(obj) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8')
+  const hdr = Buffer.alloc(4)
+  hdr.writeUInt32BE(body.length, 0)
+  return Buffer.concat([hdr, body])
+}
+
+function encodeCredit(addBytes) {
+  const buf = Buffer.alloc(4)
+  buf.writeUInt32BE(addBytes, 0)
+  return buf
+}
+
+function resolveCompiledBinary() {
+  const explicit = process.env.KETTU_RD_BIN
+  if (explicit) {
+    const resolved = path.resolve(explicit)
+    assert.ok(existsSync(resolved), `KETTU_RD_BIN does not exist: ${resolved}`)
+    return resolved
+  }
+  const ext = process.platform === 'win32' ? '.exe' : ''
+  const candidates = [
+    path.join(RD_DIR, 'out', `kettu-remote-desktop${ext}`),
+    path.join(RD_DIR, 'out', 'kettu-remote-desktop-darwin-universal'),
+    path.join(RD_DIR, 'out', 'kettu-remote-desktop-win32-x64.exe'),
+    path.join(RD_DIR, 'target', 'release', `kettu-remote-desktop${ext}`),
+    path.join(RD_DIR, 'target', 'debug', `kettu-remote-desktop${ext}`),
+  ]
+  return candidates.find((p) => existsSync(p)) ?? null
+}
+
+test('remote-desktop native-plugin.json and Cargo.toml metadata stay in sync', () => {
+  const meta = JSON.parse(readFileSync(path.join(RD_DIR, 'native-plugin.json'), 'utf8'))
+  assert.equal(meta.id, 'sh.kettu.remote-desktop')
+  assert.equal(meta.name, 'Remote Desktop')
+  assert.equal(meta.publisher, '@kettu-labs')
+  assert.equal(meta.official, true)
+  assert.equal(meta.runtimeTier, 3)
+  assert.equal(meta.category, 'desktop')
+  assert.equal(meta.headless, false)
+  assert.equal(meta.streamBus, true)
+  assert.deepEqual(meta.permissions, ['remote.hosts', 'remote.stream', 'desktop.control'])
+  assert.deepEqual(meta.platforms, ['darwin', 'win32'])
+  assert.deepEqual(meta.arches, ['arm64', 'x64'])
+  assert.equal(meta.binaryName, 'kettu-remote-desktop')
+  assert.equal(meta.minProtocolVersion, 4)
+  assert.equal(meta.maxProtocolVersion, 4)
+  assert.equal(meta.license, 'AGPL-3.0')
+  assert.deepEqual(Object.keys(meta.locales).sort(), ['en', 'zh-CN'])
+  assert.deepEqual(Object.keys(meta.releaseNotes).sort(), ['en', 'zh-CN'])
+
+  const cargoToml = readFileSync(path.join(RD_DIR, 'Cargo.toml'), 'utf8')
+  const verMatch = /\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/.exec(cargoToml)
+  assert.ok(verMatch, 'Cargo.toml must declare [workspace.package] version')
+  assert.equal(verMatch[1], meta.version, 'Cargo.toml version must match native-plugin.json')
+
+  const stdioRs = readFileSync(path.join(RD_DIR, 'crates', 'rd-protocol', 'src', 'stdio.rs'), 'utf8')
+  const protoMatch = /pub const PLUGIN_PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/.exec(stdioRs)
+  assert.ok(protoMatch, 'stdio.rs must define PLUGIN_PROTOCOL_VERSION')
+  const proto = Number(protoMatch[1])
+  assert.ok(proto >= meta.minProtocolVersion && proto <= meta.maxProtocolVersion)
+})
+
+test('remote-desktop channel manifest builder signs multi-platform darwin + win32 entries with Ed25519', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const privateKeyPem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+  const rawPubBase64 = Buffer.from(
+    /** @type {{ x: string }} */ (publicKey.export({ format: 'jwk' })).x,
+    'base64url',
+  ).toString('base64')
+
+  const work = mkdtempSync(path.join(tmpdir(), 'kettu-rd-manifest-'))
+  try {
+    const macPath = path.join(work, 'kettu-remote-desktop-darwin-universal')
+    const winPath = path.join(work, 'kettu-remote-desktop-win32-x64.exe')
+    const macBytes = Buffer.from('fake-darwin-universal-binary-bytes')
+    const winBytes = Buffer.from('fake-win32-x64-pe-binary-bytes')
+    writeFileSync(macPath, macBytes)
+    writeFileSync(winPath, winBytes)
+
+    const v1 = buildAndSignChannelManifest({
+      binaries: [
+        { platform: 'darwin', binaryPath: macPath, notarized: true },
+        { platform: 'win32', binaryPath: winPath, notarized: false },
+      ],
+      version: '1.0.0',
+      privateKeyPem,
+      publicKeyRawBase64: rawPubBase64,
+      releasedAt: '2026-12-14T00:00:00Z',
+    })
+
+    assert.equal(v1.schemaVersion, CHANNEL_SCHEMA_VERSION)
+    assert.equal(v1.pluginId, 'sh.kettu.remote-desktop')
+    assert.equal(v1.releases.length, 2)
+
+    const darwinEntry = v1.releases.find((r) => r.platforms.includes('darwin'))
+    const winEntry = v1.releases.find((r) => r.platforms.includes('win32'))
+    assert.ok(darwinEntry && winEntry)
+    assert.equal(darwinEntry.binaryName, 'kettu-remote-desktop')
+    assert.equal(darwinEntry.headless, false)
+    assert.equal(darwinEntry.streamBus, true)
+    assert.deepEqual(darwinEntry.permissions, ['remote.hosts', 'remote.stream', 'desktop.control'])
+    assert.equal(
+      darwinEntry.urls.github,
+      'https://github.com/KettuAI/plugins/releases/download/remote-desktop-v1.0.0/kettu-remote-desktop-darwin-universal',
+    )
+    assert.equal(winEntry.binaryName, 'kettu-remote-desktop.exe')
+    assert.deepEqual(winEntry.arches, ['x64'])
+    assert.equal(
+      winEntry.urls.github,
+      'https://github.com/KettuAI/plugins/releases/download/remote-desktop-v1.0.0/kettu-remote-desktop-win32-x64.exe',
+    )
+
+    // Verify per-binary Ed25519 signatures match `${binaryName}\n + bytes`.
+    assert.equal(
+      verify(
+        null,
+        Buffer.concat([Buffer.from('kettu-remote-desktop\n', 'utf8'), macBytes]),
+        publicKey,
+        Buffer.from(darwinEntry.signature, 'base64'),
+      ),
+      true,
+    )
+    assert.equal(
+      verify(
+        null,
+        Buffer.concat([Buffer.from('kettu-remote-desktop.exe\n', 'utf8'), winBytes]),
+        publicKey,
+        Buffer.from(winEntry.signature, 'base64'),
+      ),
+      true,
+    )
+
+    // Verify channel manifest signature with exact domain prefix.
+    const { signature, ...unsigned } = v1
+    const payload = Buffer.from(`${CHANNEL_MANIFEST_SIGNING_DOMAIN}${canonicalJson(unsigned)}`, 'utf8')
+    assert.equal(verify(null, payload, publicKey, Buffer.from(signature, 'base64url')), true)
+
+    // Verify retaining prior multi-platform releases on 1.1.0 without colliding platforms.
+    const v2 = buildAndSignChannelManifest({
+      binaries: [
+        { platform: 'darwin', binaryPath: macPath, notarized: true },
+        { platform: 'win32', binaryPath: winPath, notarized: false },
+      ],
+      version: '1.1.0',
+      privateKeyPem,
+      publicKeyRawBase64: rawPubBase64,
+      releasedAt: '2026-12-15T00:00:00Z',
+      previousReleases: v1.releases,
+    })
+    assert.equal(v2.releases.length, 4)
+    assert.deepEqual(
+      v2.releases.map((r) => `${r.version}:${r.platforms[0]}`),
+      ['1.1.0:darwin', '1.1.0:win32', '1.0.0:darwin', '1.0.0:win32'],
+    )
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('remote-desktop sign-mac helpers parse identity and resolve notary keys', () => {
+  const work = mkdtempSync(path.join(tmpdir(), 'kettu-rd-sign-test-'))
+  try {
+    const samplePem = '-----BEGIN PRIVATE KEY-----\nTESTKEYDATA\n-----END PRIVATE KEY-----'
+    const fromRaw = resolveNotaryKeyPath(samplePem, work)
+    assert.equal(readFileSync(fromRaw, 'utf8'), `${samplePem}\n`)
+    const fromB64 = resolveNotaryKeyPath(Buffer.from(samplePem, 'utf8').toString('base64'), work)
+    assert.equal(readFileSync(fromB64, 'utf8'), `${samplePem}\n`)
+
+    const id = parseDeveloperIdIdentity(
+      '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: KettuAI (5PY8L3B2PV)"\n',
+    )
+    assert.deepEqual(id, {
+      hash: '0123456789ABCDEF0123456789ABCDEF01234567',
+      name: 'Developer ID Application: KettuAI (5PY8L3B2PV)',
+    })
+    assert.equal(formatSigningIdentity(id.name), 'KettuAI · Team 5PY8L3B2PV')
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('remote-desktop binary E2E: stdio handshake, 0600 Stream Bus, H.264 avcC+IDR+delta, JPEG, read-only guard, and quit', async (t) => {
+  const binPath = resolveCompiledBinary()
+  if (!binPath) {
+    t.skip('kettu-remote-desktop binary not built yet; build via remote-desktop/build.mjs')
+    return
+  }
+
+  const workDir = mkdtempSync(path.join(tmpdir(), 'krd-e2e-'))
+  const socketPath =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\kettu-rd-test-${randomBytes(8).toString('hex')}`
+      : path.join(workDir, 'bus.sock')
+  const token = randomBytes(32)
+  const tokenHex = token.toString('hex')
+
+  /** @type {net.Socket | null} */
+  let busSocket = null
+  let authBuffer = Buffer.alloc(0)
+  let authenticated = false
+  let frameBuf = Buffer.alloc(0)
+
+  /** @type {Map<number, Buffer>} */
+  const controlBuffers = new Map()
+  /** @type {Map<number, Buffer>} */
+  const videoBuffers = new Map()
+  /** @type {Map<number, any>} */
+  const acks = new Map()
+  /** @type {Set<number>} */
+  const endedStreams = new Set()
+  /** @type {Array<{ streamId: number, msg: any }>} */
+  const controlMsgs = []
+  /** @type {Array<{ streamId: number, version: number, kind: number, displayIndex: number, flags: number, seq: number, timestampUs: bigint, width: number, height: number, payload: Buffer }>} */
+  const videoPackets = []
+  /** @type {Array<() => void>} */
+  const waiters = []
+  const notify = () => {
+    for (const w of waiters.splice(0)) w()
+  }
+  const waitFor = async (predicate, timeoutMs = 10_000, label = 'condition') => {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw new Error(`Timed out waiting for ${label}`)
+      }
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(undefined), Math.min(remaining, 100))
+        waiters.push(() => {
+          clearTimeout(timer)
+          resolve(undefined)
+        })
+      })
+    }
+  }
+
+  const server = net.createServer((socket) => {
+    busSocket = socket
+    socket.on('data', (chunk) => {
+      if (!authenticated) {
+        authBuffer = Buffer.concat([authBuffer, chunk])
+        if (authBuffer.length < 32) return
+        const receivedToken = authBuffer.subarray(0, 32)
+        assert.deepEqual(receivedToken, token, 'Stream Bus must send exact 32-byte raw token first')
+        authenticated = true
+        frameBuf = Buffer.concat([frameBuf, authBuffer.subarray(32)])
+        authBuffer = Buffer.alloc(0)
+        notify()
+      } else {
+        frameBuf = Buffer.concat([frameBuf, chunk])
+      }
+
+      while (frameBuf.length >= 12) {
+        assert.equal(frameBuf[0], BUS_MAGIC_0)
+        assert.equal(frameBuf[1], BUS_MAGIC_1)
+        assert.equal(frameBuf[2], BUS_VERSION)
+        const type = frameBuf[3]
+        const streamId = frameBuf.readUInt32BE(4)
+        const payloadLen = frameBuf.readUInt32BE(8)
+        if (frameBuf.length < 12 + payloadLen) break
+        const payload = frameBuf.subarray(12, 12 + payloadLen)
+        frameBuf = frameBuf.subarray(12 + payloadLen)
+
+        if (type === FRAME_ACK) {
+          acks.set(streamId, JSON.parse(payload.toString('utf8')))
+        } else if (type === FRAME_END) {
+          endedStreams.add(streamId)
+        } else if (type === FRAME_DATA) {
+          // Immediately replenish credit so test never stalls.
+          socket.write(encodeBusFrame(FRAME_CREDIT, streamId, encodeCredit(payload.length)))
+
+          if (controlBuffers.has(streamId)) {
+            let buf = Buffer.concat([controlBuffers.get(streamId), payload])
+            while (buf.length >= 4) {
+              const len = buf.readUInt32BE(0)
+              if (buf.length < 4 + len) break
+              const msg = JSON.parse(buf.subarray(4, 4 + len).toString('utf8'))
+              controlMsgs.push({ streamId, msg })
+              buf = buf.subarray(4 + len)
+            }
+            controlBuffers.set(streamId, buf)
+          } else if (videoBuffers.has(streamId)) {
+            let buf = Buffer.concat([videoBuffers.get(streamId), payload])
+            while (buf.length >= 24) {
+              const version = buf[0]
+              const kind = buf[1]
+              const displayIndex = buf[2]
+              const flags = buf[3]
+              const seq = buf.readUInt32BE(4)
+              const timestampUs = buf.readBigUInt64BE(8)
+              const width = buf.readUInt16BE(16)
+              const height = buf.readUInt16BE(18)
+              const pLen = buf.readUInt32BE(20)
+              if (buf.length < 24 + pLen) break
+              const vPayload = Buffer.from(buf.subarray(24, 24 + pLen))
+              videoPackets.push({
+                streamId,
+                version,
+                kind,
+                displayIndex,
+                flags,
+                seq,
+                timestampUs,
+                width,
+                height,
+                payload: vPayload,
+              })
+              buf = buf.subarray(24 + pLen)
+            }
+            videoBuffers.set(streamId, buf)
+          }
+        }
+        notify()
+      }
+    })
+  })
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(socketPath, () => {
+      if (process.platform !== 'win32') {
+        chmodSync(socketPath, 0o600)
+      }
+      resolve(undefined)
+    })
+  })
+
+  const child = spawn(binPath, ['--synthetic-test-source'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+
+  let stderrLog = ''
+  child.stderr.on('data', (d) => {
+    stderrLog += d.toString('utf8')
+  })
+
+  let stdoutBuf = ''
+  /** @type {any[]} */
+  const stdioMsgs = []
+  child.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString('utf8')
+    let idx = stdoutBuf.indexOf('\n')
+    while (idx >= 0) {
+      const line = stdoutBuf.slice(0, idx).trim()
+      stdoutBuf = stdoutBuf.slice(idx + 1)
+      if (line) {
+        stdioMsgs.push(JSON.parse(line))
+        notify()
+      }
+      idx = stdoutBuf.indexOf('\n')
+    }
+  })
+
+  const sendStdio = (obj) => {
+    child.stdin.write(`${JSON.stringify(obj)}\n`)
+  }
+
+  try {
+    // 1. Handshake -> 32-byte socket auth + rd.ready
+    sendStdio({
+      type: 'kettu.handshake',
+      protocolVersion: 4,
+      pluginId: 'sh.kettu.remote-desktop',
+      streamBus: {
+        socketPath,
+        tokenHex,
+        protocolVersion: 1,
+      },
+    })
+
+    await waitFor(() => authenticated, 5000, '32-byte Stream Bus authentication')
+    await waitFor(() => stdioMsgs.some((m) => m.type === 'rd.ready'), 5000, 'rd.ready')
+    const ready = stdioMsgs.find((m) => m.type === 'rd.ready')
+    assert.equal(ready.version, '1.0.0')
+    assert.equal(ready.permissions.screenRecording, true)
+    assert.equal(ready.permissions.accessibility, true)
+    assert.ok(Array.isArray(ready.displays) && ready.displays.length >= 1)
+
+    // 2. rd.probe and rd.requestPermission
+    sendStdio({ type: 'rd.probe', id: 1 })
+    await waitFor(
+      () => stdioMsgs.some((m) => m.type === 'rd.probe.result' && m.id === 1),
+      5000,
+      'rd.probe.result',
+    )
+    sendStdio({ type: 'rd.requestPermission', id: 2, permission: 'screenRecording' })
+    await waitFor(
+      () => stdioMsgs.some((m) => m.type === 'rd.requestPermission.result' && m.id === 2),
+      5000,
+      'rd.requestPermission.result',
+    )
+
+    // 3. Open rd/control (stream 2) and rd/video (stream 4) for H.264 viewer
+    assert.ok(busSocket)
+    controlBuffers.set(2, Buffer.alloc(0))
+    videoBuffers.set(4, Buffer.alloc(0))
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_OPEN,
+        2,
+        Buffer.from(
+          JSON.stringify({
+            channel: 'rd/control',
+            initWindow: 262_144,
+            meta: { viewerId: 'viewer-h264', via: 'direct' },
+          }),
+          'utf8',
+        ),
+      ),
+    )
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_OPEN,
+        4,
+        Buffer.from(
+          JSON.stringify({
+            channel: 'rd/video',
+            initWindow: 1_048_576,
+            meta: { viewerId: 'viewer-h264' },
+          }),
+          'utf8',
+        ),
+      ),
+    )
+
+    await waitFor(() => acks.has(2) && acks.has(4), 5000, 'ACK on streams 2 and 4')
+    assert.equal(acks.get(2).ok, true)
+    assert.equal(acks.get(4).ok, true)
+
+    // 4. Start H.264 session in READ-ONLY mode (`view`) first
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_DATA,
+        2,
+        encodeControlMsg({
+          type: 'session.start',
+          viewerId: 'viewer-h264',
+          mode: 'view',
+          quality: 'smooth',
+          codec: 'h264',
+          displayIndex: 0,
+          mapPrimaryModifier: true,
+        }),
+      ),
+    )
+
+    await waitFor(
+      () => controlMsgs.some((c) => c.streamId === 2 && c.msg.type === 'session.ready'),
+      5000,
+      'session.ready (h264)',
+    )
+    const sessionReady = controlMsgs.find((c) => c.streamId === 2 && c.msg.type === 'session.ready').msg
+    assert.equal(sessionReady.viewerId, 'viewer-h264')
+    assert.equal(sessionReady.codec, 'h264')
+    assert.ok(sessionReady.width > 0 && sessionReady.height > 0)
+
+    // 5. Verify real H264_CONFIG (avcC) + H264_KEY + video.ack + H264_DELTA
+    await waitFor(
+      () =>
+        videoPackets.some((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_CONFIG) &&
+        videoPackets.some((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_KEY),
+      8000,
+      'H264_CONFIG and H264_KEY',
+    )
+    const cfgPkt = videoPackets.find((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_CONFIG)
+    assert.equal(cfgPkt.version, 1)
+    assert.equal(cfgPkt.payload[0], 1, 'avcC configurationVersion must be 1')
+    assert.equal(cfgPkt.payload[4] & 0x03, 3, 'avcC lengthSizeMinusOne must be 3 (4-byte NAL length)')
+
+    const keyPkt = videoPackets.find((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_KEY)
+    assert.ok(keyPkt.seq > cfgPkt.seq, 'keyframe seq must follow config seq')
+    const firstNalLen = keyPkt.payload.readUInt32BE(0)
+    assert.ok(firstNalLen > 0 && 4 + firstNalLen <= keyPkt.payload.length, 'valid 4-byte BE AVCC NAL')
+
+    // Acknowledge frames so ABR allows delta streaming without hitting inFlight=2 cap
+    busSocket.write(
+      encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'video.ack', seq: keyPkt.seq, decodeMs: 3.2 })),
+    )
+    await waitFor(
+      () => videoPackets.some((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_DELTA),
+      8000,
+      'H264_DELTA after ack',
+    )
+    const deltaPkt = videoPackets.find((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_DELTA)
+    assert.ok(deltaPkt.seq > keyPkt.seq)
+    busSocket.write(
+      encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'video.ack', seq: deltaPkt.seq, decodeMs: 2.8 })),
+    )
+
+    // 6. Verify strict read-only guard: input in `view` mode MUST be ignored (no cursor.state)
+    const cursorCountBefore = controlMsgs.filter((c) => c.msg.type === 'cursor.state').length
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_DATA,
+        2,
+        encodeControlMsg({ type: 'input', event: { kind: 'mouseMoveRel', dx: 40, dy: 20 } }),
+      ),
+    )
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(
+      controlMsgs.filter((c) => c.msg.type === 'cursor.state').length,
+      cursorCountBefore,
+      'Read-only mode MUST ignore input events',
+    )
+
+    // 7. Elevate to `control` mode -> mouseMoveRel emits cursor.state, text/key succeed cleanly
+    busSocket.write(
+      encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'session.setMode', mode: 'control' })),
+    )
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_DATA,
+        2,
+        encodeControlMsg({ type: 'input', event: { kind: 'mouseMoveRel', dx: 64, dy: -36 } }),
+      ),
+    )
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_DATA,
+        2,
+        encodeControlMsg({ type: 'input', event: { kind: 'text', text: '你好世界🚀' } }),
+      ),
+    )
+    await waitFor(
+      () => controlMsgs.filter((c) => c.msg.type === 'cursor.state').length > cursorCountBefore,
+      5000,
+      'cursor.state after switching to control mode',
+    )
+
+    // 8. Verify video.pause -> resume immediately emits fresh H264_CONFIG + H264_KEY
+    const keyCountBeforeResume = videoPackets.filter(
+      (p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_KEY,
+    ).length
+    busSocket.write(
+      encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'video.pause', paused: true })),
+    )
+    busSocket.write(
+      encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'video.pause', paused: false })),
+    )
+    await waitFor(
+      () =>
+        videoPackets.filter((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_KEY).length >
+        keyCountBeforeResume,
+      5000,
+      'fresh H264_KEY after unpause',
+    )
+
+    // 9. Open second viewer in JPEG fallback mode (streams 6 & 8)
+    controlBuffers.set(6, Buffer.alloc(0))
+    videoBuffers.set(8, Buffer.alloc(0))
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_OPEN,
+        6,
+        Buffer.from(
+          JSON.stringify({
+            channel: 'rd/control',
+            initWindow: 262_144,
+            meta: { viewerId: 'viewer-jpeg', via: 'relay' },
+          }),
+          'utf8',
+        ),
+      ),
+    )
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_OPEN,
+        8,
+        Buffer.from(
+          JSON.stringify({
+            channel: 'rd/video',
+            initWindow: 1_048_576,
+            meta: { viewerId: 'viewer-jpeg' },
+          }),
+          'utf8',
+        ),
+      ),
+    )
+    await waitFor(() => acks.has(6) && acks.has(8), 5000, 'ACK on JPEG streams 6 and 8')
+    busSocket.write(
+      encodeBusFrame(
+        FRAME_DATA,
+        6,
+        encodeControlMsg({
+          type: 'session.start',
+          viewerId: 'viewer-jpeg',
+          mode: 'view',
+          quality: 'smooth',
+          codec: 'jpeg',
+          displayIndex: 0,
+          mapPrimaryModifier: true,
+        }),
+      ),
+    )
+    await waitFor(
+      () => videoPackets.some((p) => p.streamId === 8 && p.kind === VIDEO_KIND_JPEG),
+      8000,
+      'JPEG_FRAME on stream 8',
+    )
+    const jpgPkt = videoPackets.find((p) => p.streamId === 8 && p.kind === VIDEO_KIND_JPEG)
+    assert.equal(jpgPkt.payload[0], 0xff)
+    assert.equal(jpgPkt.payload[1], 0xd8, 'JPEG payload must begin with SOI (FF D8)')
+    assert.equal(jpgPkt.payload[jpgPkt.payload.length - 2], 0xff)
+    assert.equal(jpgPkt.payload[jpgPkt.payload.length - 1], 0xd9, 'JPEG payload must end with EOI (FF D9)')
+
+    // 10. rd.disconnectAll -> clean END on active streams, then quit exits within 1000ms
+    sendStdio({ type: 'rd.disconnectAll' })
+    await waitFor(() => endedStreams.has(4) && endedStreams.has(8), 5000, 'END on streams after rd.disconnectAll')
+
+    const quitStart = Date.now()
+    const exitPromise = new Promise((resolve) => {
+      child.once('exit', (code, signal) => resolve({ code, signal }))
+    })
+    sendStdio({ type: 'quit' })
+    const exit = await Promise.race([
+      exitPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Process did not exit within 1000ms')), 1000)),
+    ])
+    assert.equal(exit.code, 0, `expected clean exit code 0, stderr=${stderrLog}`)
+    assert.ok(Date.now() - quitStart < 1000, 'graceful quit must complete within 1000ms')
+  } finally {
+    if (!child.killed && child.exitCode === null) {
+      child.kill('SIGKILL')
+    }
+    busSocket?.destroy()
+    server.close()
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})

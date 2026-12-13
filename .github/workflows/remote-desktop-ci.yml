@@ -1,0 +1,66 @@
+name: Remote Desktop CI
+
+on:
+  pull_request:
+    paths:
+      - 'remote-desktop/**'
+      - 'test/remote-desktop.test.mjs'
+      - '.github/workflows/remote-desktop-ci.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'remote-desktop/**'
+      - 'test/remote-desktop.test.mjs'
+      - '.github/workflows/remote-desktop-ci.yml'
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: remote-desktop
+      - name: Run Rust workspace unit tests
+        working-directory: remote-desktop
+        run: cargo test --workspace
+      - name: Build universal macOS binary and helper .app bundle
+        run: |
+          node remote-desktop/build.mjs remote-desktop/out \
+            --universal \
+            --name kettu-remote-desktop-darwin-universal \
+            --app-bundle
+          lipo -info remote-desktop/out/kettu-remote-desktop-darwin-universal
+          test -f "remote-desktop/out/Kettu Remote Desktop.app/Contents/Info.plist"
+          test -x "remote-desktop/out/Kettu Remote Desktop.app/Contents/MacOS/kettu-remote-desktop"
+      - name: Run Node end-to-end Stream Bus & manifest integration tests
+        env:
+          KETTU_RD_BIN: remote-desktop/out/kettu-remote-desktop-darwin-universal
+        run: node --test test/remote-desktop.test.mjs
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: remote-desktop
+      - name: Run Rust workspace unit tests
+        working-directory: remote-desktop
+        run: cargo test --workspace
+      - name: Build Windows x64 binary
+        run: node remote-desktop/build.mjs remote-desktop/out --name kettu-remote-desktop-win32-x64.exe
+      - name: Run Node end-to-end Stream Bus & manifest integration tests
+        env:
+          KETTU_RD_BIN: remote-desktop/out/kettu-remote-desktop-win32-x64.exe
+        run: node --test test/remote-desktop.test.mjs

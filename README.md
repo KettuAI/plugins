@@ -59,6 +59,15 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | [S3 Cloud Sync](sync-s3/README.md)       | Productivity  | Zero-knowledge E2EE Kettu cloud sync backend for AWS S3, Cloudflare R2, MinIO, Aliyun OSS, Tencent COS, and other S3-compatible object storage.      |
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | Zero-knowledge E2EE Kettu cloud sync backend for WebDAV services (Jianguoyun, Nextcloud, Alist / OpenList, Synology NAS) using a flat file layout.   |
 
+## Official Native Plugins (Tier 3)
+
+Tier 3 native plugins are signed, platform-specific binaries distributed via independent Ed25519-verified release channels and managed directly inside Kettu:
+
+| Plugin                                        | Platforms       | What it does                                                                                                                                      |
+| :-------------------------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Dynamic Island](dynamic-island/README.md)    | macOS           | Native Swift HUD anchored to the macOS notch, floating pill cutout, or menu bar showing live turn progress, alerts, and interactive approvals.    |
+| [Remote Desktop](remote-desktop/README.md)    | macOS, Windows  | Low-latency hardware H.264 screen streaming (`ScreenCaptureKit` + `VideoToolbox` / `DXGI`), adaptive quality control, and native input injection. |
+
 <a id="writing-a-plugin"></a>
 
 ## Writing a Plugin

@@ -59,6 +59,15 @@
 | [S3 Cloud Sync](sync-s3/README.md)        | Productivity  | 基于 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等 S3 兼容存储的零知识端到端加密云同步后端 |
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | 基于坚果云、Nextcloud、Alist / OpenList、群晖 NAS 等 WebDAV 服务的扁平零知识端到端加密云同步后端 |
 
+## 官方原生插件（Tier 3）
+
+Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过独立发版频道在 Kettu 内按需安装与管理：
+
+| 插件                                       | 支持平台        | 功能说明                                                                                           |
+| :----------------------------------------- | :-------------- | :------------------------------------------------------------------------------------------------- |
+| [灵动岛](dynamic-island/README.md)          | macOS           | 基于原生 Swift 的刘海屏 / 药丸屏顶部 HUD，实时展示会话进度、卡住提醒、套餐额度与交互式审批卡       |
+| [远程桌面](remote-desktop/README.md)        | macOS、Windows  | 低延迟硬件 H.264 屏幕串流（`ScreenCaptureKit` + `VideoToolbox` / `DXGI`）、四档自适应码率与原生键鼠/中文输入注入 |
+
 <a id="开发新插件"></a>
 
 ## 开发新插件
