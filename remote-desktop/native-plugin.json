@@ -1,0 +1,48 @@
+{
+  "id": "sh.kettu.remote-desktop",
+  "name": "Remote Desktop",
+  "version": "1.0.0",
+  "publisher": "@kettu-labs",
+  "official": true,
+  "runtimeTier": 3,
+  "category": "desktop",
+  "headless": false,
+  "streamBus": true,
+  "permissions": ["remote.hosts", "remote.stream", "desktop.control"],
+  "platforms": ["darwin", "win32"],
+  "arches": ["arm64", "x64"],
+  "binaryName": "kettu-remote-desktop",
+  "assets": {
+    "darwin": {
+      "platforms": ["darwin"],
+      "arches": ["arm64", "x64"],
+      "binaryName": "kettu-remote-desktop",
+      "assetName": "kettu-remote-desktop-darwin-universal"
+    },
+    "win32": {
+      "platforms": ["win32"],
+      "arches": ["x64"],
+      "binaryName": "kettu-remote-desktop.exe",
+      "assetName": "kettu-remote-desktop-win32-x64.exe"
+    }
+  },
+  "minProtocolVersion": 4,
+  "maxProtocolVersion": 4,
+  "license": "AGPL-3.0",
+  "locales": {
+    "en": {
+      "title": "Remote Desktop",
+      "summary": "Low-latency hardware H.264 screen streaming and native keyboard, pointer, and IME input control for paired Kettu devices.",
+      "description": "Official Tier 3 native remote desktop engine for macOS and Windows. Streams multi-display desktop video over Kettu's encrypted Stream Bus with hardware H.264 encoding (plus OpenH264 and JPEG fallbacks), adaptive bitrate and zero-frame static idle suspension, and native pointer, wheel, shortcut, and Unicode IME input injection."
+    },
+    "zh-CN": {
+      "title": "远程桌面",
+      "summary": "为已配对的 Kettu 设备提供低延迟硬件 H.264 屏幕串流与原生键鼠、触控板及中文输入法控制。",
+      "description": "面向 macOS 与 Windows 的官方 Tier 3 原生远程桌面引擎。通过 Kettu 加密流总线实时传输多显示器桌面画面，支持硬件 H.264 编码（内置 OpenH264 软件编码与 JPEG 兜底）、四档自适应码率与静止零帧休眠，以及原生鼠标、滚轮、快捷键与 Unicode 中文输入注入。"
+    }
+  },
+  "releaseNotes": {
+    "en": "Initial release with macOS ScreenCaptureKit + VideoToolbox and Windows DXGI Desktop Duplication backends, OpenH264 and JPEG fallbacks, adaptive 4-tier quality control, and isolated macOS helper app packaging.",
+    "zh-CN": "首个正式版本：支持 macOS ScreenCaptureKit + VideoToolbox 与 Windows DXGI 桌面复制后端，内置 OpenH264 与 JPEG 兜底、四档自适应码率控制，以及独立的 macOS 权限隔离辅助应用打包。"
+  }
+}
