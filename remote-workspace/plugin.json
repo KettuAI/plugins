@@ -1,0 +1,96 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "remote-workspace",
+  "version": "1.0.0",
+  "description": "Develop a local project using Claude Code or another coding agent running on a remote machine (such as a Mac Mini) over Kettu Relay, Direct LAN/VPN, or Kettu Plugin Stream Bus.",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/remote-workspace",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["kettu", "remote", "workspace", "sync", "relay", "bridge", "claude-code"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.60 || 0.0.0",
+      "title": {
+        "en": "Remote Workspace Bridge",
+        "zh-CN": "反向远程工作区"
+      },
+      "description": {
+        "en": "Let Claude Code or another coding agent on a remote computer (such as a Mac Mini) develop your local project with real-time E2EE file sync and controlled local command execution over Kettu Relay.",
+        "zh-CN": "让远端电脑（如 Mac Mini）上的 Claude Code 等智能体，经 Kettu 中继或直连以端到端加密的实时双向同步与受控本地命令桥开发你本机的项目。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["remote.hosts", "remote.stream", "network.custom", "tools"],
+      "settings": [
+        {
+          "key": "bridgeUrl",
+          "type": "url",
+          "title": "Local bridge URL (optional)",
+          "description": "Loopback URL of a local remote-workspace daemon started with --kettu-bus (for example http://127.0.0.1:48720) to tunnel traffic through Kettu's official Relay and Data Lane."
+        },
+        {
+          "key": "bridgeToken",
+          "type": "secret",
+          "title": "Local bridge token (optional)",
+          "description": "Bearer token printed by remote-workspace --kettu-bus. Stored encrypted in this computer's key store."
+        },
+        {
+          "key": "relayLink",
+          "type": "string",
+          "title": "Default self-hosted relay URL (optional)",
+          "description": "Optional self-hosted kettu-relay origin shown in quick-start commands (for example https://relay.example.com)."
+        }
+      ],
+      "tools": [
+        {
+          "name": "bridge_status",
+          "description": "Inspect the Remote Workspace Kettu Bus bridge state, connected local daemon summary, and online paired hosts.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "bridge_hosts",
+          "description": "List Kettu paired hosts currently known to this computer along with their online status and platform.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": {
+            "en": "Remote Workspace",
+            "zh-CN": "反向远程工作区"
+          },
+          "description": {
+            "en": "Check paired hosts, Kettu Bus bridge connection, and quick-start serve/mount commands.",
+            "zh-CN": "查看已配对主机、Kettu 中继通道桥接状态及本机/远端快捷挂载命令。"
+          },
+          "icon": "link",
+          "page": true
+        }
+      ],
+      "actions": [
+        {
+          "id": "reconnect_bus",
+          "title": {
+            "en": "Connect Kettu Bus bridge",
+            "zh-CN": "连接 Kettu 中继通道桥"
+          },
+          "description": {
+            "en": "Open or reconnect the loopback WebSocket bridge between this Kettu host and your local remote-workspace daemon.",
+            "zh-CN": "建立或重连本机 Kettu 与 remote-workspace 守护进程之间的回环通道桥。"
+          }
+        }
+      ]
+    }
+  }
+}
