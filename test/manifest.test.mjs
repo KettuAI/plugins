@@ -18,6 +18,7 @@ const NAMES = [
   'custom-bridge',
   'sync-s3',
   'sync-webdav',
+  'remote-workspace',
 ]
 const LISTENERS = {
   mentions: 'mention.search',
@@ -30,7 +31,7 @@ const LISTENERS = {
 
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
-const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
 const SETTING_TYPES = new Set(['boolean', 'string', 'select', 'secret', 'url'])
 const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 // Marketplace v2 约定的官方插件场景分类映射。
@@ -47,6 +48,7 @@ const EXPECTED_CATEGORIES = {
   'custom-bridge': 'bots',
   'sync-s3': 'productivity',
   'sync-webdav': 'productivity',
+  'remote-workspace': 'development',
 }
 const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])
 
@@ -202,9 +204,10 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('custom-bridge'), [])
   assert.deepEqual(requiredOf('sync-s3'), ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey'])
   assert.deepEqual(requiredOf('sync-webdav'), ['url', 'username', 'password'])
+  assert.deepEqual(requiredOf('remote-workspace'), [])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy', 'github-bot', 'sync-s3', 'sync-webdav']) {
+  for (const name of ['feishu', 'ntfy', 'github-bot', 'sync-s3', 'sync-webdav', 'remote-workspace']) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)

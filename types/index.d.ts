@@ -372,6 +372,36 @@ export interface KettuCalls {
     args: []
     result: ConnectorSessionResult
   }
+  /** Needs `remote.hosts`: minimal sanitized summary of paired Kettu hosts. */
+  'remote.hosts.list': {
+    args: []
+    result: RemoteHostSummary[]
+  }
+  /** Needs `remote.stream`: send a Tier 2 JSON message (<= 256 KiB) to the same plugin on a paired host. */
+  'remote.stream.send': {
+    args: [params: RemoteStreamSendInput]
+    result: null
+  }
+}
+
+export interface RemoteHostSummary {
+  id: string
+  name: string
+  platform: string
+  online: boolean
+  isSelf?: boolean
+}
+
+export interface RemoteStreamSendInput {
+  hostId: string
+  channel: string
+  payload: unknown
+}
+
+export interface RemoteMessageEvent {
+  fromHostId: string
+  channel: string
+  payload: unknown
 }
 
 export type NoticeKind = 'permission' | 'turnEnded' | 'error' | 'routines' | 'planLimits'
@@ -930,6 +960,8 @@ export interface KettuEvents {
   'sync.putItem': SyncBackendPutRequest
   'sync.deleteItem': SyncBackendDeleteRequest
   'sync.resetVault': Record<string, never>
+  /** Needs `remote.stream`: inbound Tier 2 message from the same plugin on a paired host. */
+  'remote.message': RemoteMessageEvent
 }
 
 export interface SyncBackendStatus {

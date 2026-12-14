@@ -58,6 +58,7 @@
 | [Custom Bridge](custom-bridge/README.md)  | Bots          | 使用 `network.custom` 权限连接任意自托管 HTTP/WebSocket 网关的 Bot 渠道参考实现  |
 | [S3 Cloud Sync](sync-s3/README.md)        | Productivity  | 基于 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等 S3 兼容存储的零知识端到端加密云同步后端 |
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | 基于坚果云、Nextcloud、Alist / OpenList、群晖 NAS 等 WebDAV 服务的扁平零知识端到端加密云同步后端 |
+| [反向远程工作区](remote-workspace/README.md) | Development   | 让远端电脑（如 Mac Mini）上的 Claude Code 经 Kettu 中继或直连，以端到端加密双向同步与受控本地命令桥开发本机项目 |
 
 ## 官方原生插件（Tier 3）
 
