@@ -1,7 +1,7 @@
 {
   "id": "sh.kettu.remote-desktop",
   "name": "Remote Desktop",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "@kettu-labs",
   "official": true,
   "runtimeTier": 3,
@@ -42,7 +42,7 @@
     }
   },
   "releaseNotes": {
-    "en": "Fixed macOS main-thread CFRunLoop execution for live ScreenCaptureKit display capture, hardened display name fallback when NSScreen returns an empty localized name, and ensured strictly monotonic VideoToolbox presentation timestamps on keyframe replay.",
-    "zh-CN": "修复 macOS 主线程 CFRunLoop 调度以保障 ScreenCaptureKit 实时屏幕采集正常推流，加固 NSScreen 空显示器名称兜底回退，并确保关键帧重放时 VideoToolbox 时间戳严格单调递增。"
+    "en": "Major streaming latency and performance overhaul: eliminated pre-encode IDR keyframe storms, switched ABR to rolling 10s min-RTT queueing-delay congestion control with byte-level BWE pacing and decoupled decode resolution scaling, added deadline frame scheduling with tail-frame flush and 300 ms static-frame quality refinement, decoupled input injection and video encoding onto dedicated threads, fixed Stream Bus credit wakeup races with frame-only timeout drops and zero-copy Bytes chunking, upgraded OpenH264 to live in-place bitrate updates, added Windows Media Foundation hardware H.264 encoding with SIMD scaling/CSC and DXGI capture gating, upgraded macOS VideoToolbox to truly asynchronous zero-copy CVPixelBuffer encoding with dirtyRects and local cursor streaming, and added per-frame pipeline telemetry.",
+    "zh-CN": "全面升级远程桌面串流延迟与性能：消除编码前丢帧引发的关键帧风暴，重构 ABR 为基于 10 秒滚动最小 RTT 排队延迟的拥塞检测与字节级带宽估计（BWE）且将解码耗时解耦为仅调分辨率，新增截止时间帧调度、尾帧补发定时器与静止 300 毫秒高质量 P 帧锐化，将输入注入与视频编码彻底解耦到独立线程，修复流总线信用唤醒竞态并改为单帧超时丢弃与零拷贝 Bytes 分片，支持 OpenH264 在线动态调码率，新增 Windows Media Foundation 硬件 H.264 编码器、SIMD 缩放转色与 DXGI 到期按需采集及分离光标，升级 macOS VideoToolbox 为真正异步零拷贝 CVPixelBuffer 编码并启用 dirtyRects 与本地分离光标，同时新增逐帧管线诊断指标。"
   }
 }

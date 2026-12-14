@@ -1,5 +1,6 @@
 //! Exact binary framing for the Kettu local Stream Bus (`KS` v1).
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -66,12 +67,12 @@ impl BusFrameType {
     }
 }
 
-/// Decoded Stream Bus binary frame.
+/// Decoded Stream Bus binary frame with zero-copy `Bytes` payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusFrame {
     pub frame_type: BusFrameType,
     pub stream_id: u32,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 /// Standardized host/plugin error payload carried on `ACK`, `CANCEL`, or `ERROR`.
@@ -296,31 +297,44 @@ pub fn encode_error_payload(error: Option<&PortError>) -> Result<Vec<u8>, BusPro
     }
 }
 
-/// Encodes a single `KS` v1 Stream Bus frame (12-byte header + payload).
-pub fn encode_bus_frame(frame: &BusFrame) -> Result<Vec<u8>, BusProtocolError> {
-    if frame.frame_type != BusFrameType::Error && frame.stream_id == 0 {
+/// Validates and encodes only the 12-byte `KS` v1 Stream Bus frame header for zero-copy vectored writes.
+pub fn encode_bus_header(
+    frame_type: BusFrameType,
+    stream_id: u32,
+    payload_len: usize,
+) -> Result<[u8; BUS_HEADER_BYTES], BusProtocolError> {
+    if frame_type != BusFrameType::Error && stream_id == 0 {
         return Err(BusProtocolError::InvalidStreamId(0));
     }
-    if frame.frame_type == BusFrameType::Credit && frame.payload.len() != 4 {
-        return Err(BusProtocolError::InvalidCreditPayload(frame.payload.len()));
+    if frame_type == BusFrameType::Credit && payload_len != 4 {
+        return Err(BusProtocolError::InvalidCreditPayload(payload_len));
     }
-    if frame.frame_type == BusFrameType::End && !frame.payload.is_empty() {
-        return Err(BusProtocolError::NonEmptyEndPayload(frame.payload.len()));
+    if frame_type == BusFrameType::End && payload_len != 0 {
+        return Err(BusProtocolError::NonEmptyEndPayload(payload_len));
     }
-    let max = frame.frame_type.max_payload_bytes();
-    if frame.payload.len() > max {
+    let max = frame_type.max_payload_bytes();
+    if payload_len > max {
         return Err(BusProtocolError::PayloadTooLarge {
-            got: frame.payload.len(),
+            got: payload_len,
             max,
         });
     }
 
+    let mut hdr = [0u8; BUS_HEADER_BYTES];
+    hdr[0] = BUS_MAGIC[0];
+    hdr[1] = BUS_MAGIC[1];
+    hdr[2] = BUS_PROTOCOL_VERSION;
+    hdr[3] = frame_type as u8;
+    hdr[4..8].copy_from_slice(&stream_id.to_be_bytes());
+    hdr[8..12].copy_from_slice(&(payload_len as u32).to_be_bytes());
+    Ok(hdr)
+}
+
+/// Encodes a single `KS` v1 Stream Bus frame (12-byte header + payload).
+pub fn encode_bus_frame(frame: &BusFrame) -> Result<Vec<u8>, BusProtocolError> {
+    let hdr = encode_bus_header(frame.frame_type, frame.stream_id, frame.payload.len())?;
     let mut out = Vec::with_capacity(BUS_HEADER_BYTES + frame.payload.len());
-    out.extend_from_slice(&BUS_MAGIC);
-    out.push(BUS_PROTOCOL_VERSION);
-    out.push(frame.frame_type as u8);
-    out.extend_from_slice(&frame.stream_id.to_be_bytes());
-    out.extend_from_slice(&(frame.payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&hdr);
     out.extend_from_slice(&frame.payload);
     Ok(out)
 }
@@ -413,7 +427,7 @@ impl BusFrameDecoder {
             if self.buf.len() - offset < total {
                 break;
             }
-            let payload = self.buf[offset + BUS_HEADER_BYTES..offset + total].to_vec();
+            let payload = Bytes::copy_from_slice(&self.buf[offset + BUS_HEADER_BYTES..offset + total]);
             frames.push(BusFrame {
                 frame_type,
                 stream_id,
@@ -438,27 +452,29 @@ mod tests {
         let open = BusFrame {
             frame_type: BusFrameType::Open,
             stream_id: 2,
-            payload: encode_open_payload(&OpenPayload {
-                host_id: None,
-                plugin_id: None,
-                channel: "rd/control".into(),
-                init_window: Some(262_144),
-                meta: Some(BTreeMap::from([("viewerId".into(), Value::String("v1".into()))])),
-                peer_device_id: Some("dev-1".into()),
-                peer_device_name: Some("MacBook".into()),
-                via: Some("direct".into()),
-            })
-            .unwrap(),
+            payload: Bytes::from(
+                encode_open_payload(&OpenPayload {
+                    host_id: None,
+                    plugin_id: None,
+                    channel: "rd/control".into(),
+                    init_window: Some(262_144),
+                    meta: Some(BTreeMap::from([("viewerId".into(), Value::String("v1".into()))])),
+                    peer_device_id: Some("dev-1".into()),
+                    peer_device_name: Some("MacBook".into()),
+                    via: Some("direct".into()),
+                })
+                .unwrap(),
+            ),
         };
         let credit = BusFrame {
             frame_type: BusFrameType::Credit,
             stream_id: 2,
-            payload: encode_credit_payload(65_536).to_vec(),
+            payload: Bytes::copy_from_slice(&encode_credit_payload(65_536)),
         };
         let end = BusFrame {
             frame_type: BusFrameType::End,
             stream_id: 2,
-            payload: Vec::new(),
+            payload: Bytes::new(),
         };
 
         let mut wire = Vec::new();

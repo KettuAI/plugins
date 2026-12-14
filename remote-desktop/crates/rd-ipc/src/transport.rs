@@ -1,19 +1,23 @@
 //! Async local `0600` Stream Bus client (Unix Domain Socket on Unix, Named Pipe on Windows)
-//! with 32-byte token authentication, 256 KiB chunking, and strict per-stream `CREDIT` windows.
+//! with 32-byte token authentication, zero-copy `Bytes` 256 KiB chunking, race-free `Notify`
+//! credit wakeups, and strict per-stream `CREDIT` windows.
 
 use crate::bus_frame::{
     decode_credit_payload, decode_hex_token_32, decode_open_payload, encode_ack_payload,
-    encode_bus_frame, encode_credit_payload, encode_error_payload, AckPayload, BusFrame,
-    BusFrameDecoder, BusFrameType, BusProtocolError, OpenPayload, PortError,
+    encode_bus_header, encode_credit_payload, encode_error_payload, AckPayload, BusFrame,
+    BusFrameDecoder, BusFrameType, BusProtocolError, OpenPayload, PortError, BUS_HEADER_BYTES,
     DEFAULT_STREAM_WINDOW_BYTES, MAX_BUS_FRAME_PAYLOAD_BYTES,
 };
+use bytes::Bytes;
 use std::collections::HashMap;
 use std::fmt;
-use std::io;
+use std::io::{self, IoSlice};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Notify};
+
+const CONTINUATION_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Inbound events delivered from the Stream Bus socket to the plugin engine.
 #[derive(Debug)]
@@ -24,7 +28,7 @@ pub enum BusEvent {
     },
     Data {
         stream_id: u32,
-        data: Vec<u8>,
+        data: Bytes,
     },
     End {
         stream_id: u32,
@@ -38,11 +42,15 @@ pub enum BusEvent {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum StreamSendError {
     StreamClosed,
     TransportClosed,
+    /// Timed out waiting for credit before any byte of this payload was committed onto the stream.
+    /// The caller can safely drop this frame and keep the stream alive.
     CreditTimeout,
+    /// Timed out waiting for credit mid-payload after initial bytes were already emitted.
+    PartialCreditTimeout,
     Protocol(BusProtocolError),
 }
 
@@ -52,6 +60,9 @@ impl fmt::Display for StreamSendError {
             Self::StreamClosed => write!(f, "stream is closed"),
             Self::TransportClosed => write!(f, "stream bus transport disconnected"),
             Self::CreditTimeout => write!(f, "timed out waiting for peer stream credit"),
+            Self::PartialCreditTimeout => {
+                write!(f, "timed out waiting for peer stream credit mid-frame")
+            }
             Self::Protocol(err) => write!(f, "protocol error: {err}"),
         }
     }
@@ -61,6 +72,7 @@ impl std::error::Error for StreamSendError {}
 
 struct StreamFlowState {
     send_credit: u32,
+    peer_init_window: u32,
     recv_window: u32,
     recv_consumed_unreported: u32,
     closed: bool,
@@ -88,6 +100,7 @@ impl StreamBusHandle {
                 stream_id,
                 StreamFlowState {
                     send_credit: peer_init_window,
+                    peer_init_window,
                     recv_window: local_recv_window,
                     recv_consumed_unreported: 0,
                     closed: false,
@@ -101,7 +114,7 @@ impl StreamBusHandle {
             .send(BusFrame {
                 frame_type: BusFrameType::Ack,
                 stream_id,
-                payload,
+                payload: Bytes::from(payload),
             })
             .await
             .map_err(|_| StreamSendError::TransportClosed)
@@ -120,7 +133,7 @@ impl StreamBusHandle {
             .send(BusFrame {
                 frame_type: BusFrameType::Ack,
                 stream_id,
-                payload,
+                payload: Bytes::from(payload),
             })
             .await
             .map_err(|_| StreamSendError::TransportClosed)
@@ -134,12 +147,23 @@ impl StreamBusHandle {
             .map(|s| s.send_credit)
     }
 
-    /// Sends an arbitrary byte payload on `stream_id`, splitting into `<= 256 KiB` `DATA` frames
-    /// and strictly honoring the peer's `CREDIT` window at every chunk boundary.
+    /// Sends an arbitrary byte slice on `stream_id`, splitting into `<= 256 KiB` `DATA` frames.
     pub async fn send_data(
         &self,
         stream_id: u32,
         data: &[u8],
+        chunk_wait_timeout: Duration,
+    ) -> Result<(), StreamSendError> {
+        self.send_bytes(stream_id, Bytes::copy_from_slice(data), chunk_wait_timeout)
+            .await
+    }
+
+    /// Sends a zero-copy `Bytes` payload on `stream_id`, slicing into `<= 256 KiB` `DATA` frames
+    /// without copying payload memory and strictly honoring the peer's `CREDIT` window.
+    pub async fn send_bytes(
+        &self,
+        stream_id: u32,
+        data: Bytes,
         chunk_wait_timeout: Duration,
     ) -> Result<(), StreamSendError> {
         if data.is_empty() {
@@ -148,8 +172,9 @@ impl StreamBusHandle {
         let mut offset = 0usize;
         while offset < data.len() {
             let remaining = data.len() - offset;
+            let deadline = Instant::now() + chunk_wait_timeout;
             let chunk_len = loop {
-                let notify = {
+                let notified = {
                     let mut map = self.streams.lock().unwrap_or_else(|e| e.into_inner());
                     let state = map
                         .get_mut(&stream_id)
@@ -164,15 +189,32 @@ impl StreamBusHandle {
                         state.send_credit -= take as u32;
                         break take;
                     }
-                    Arc::clone(&state.credit_notify)
+                    // Pin and enable the waiter BEFORE dropping the lock so concurrent `CREDIT`
+                    // notifications can never be lost between unlock and await.
+                    let mut fut = Box::pin(Arc::clone(&state.credit_notify).notified_owned());
+                    fut.as_mut().enable();
+                    fut
                 };
 
-                tokio::time::timeout(chunk_wait_timeout, notify.notified())
-                    .await
-                    .map_err(|_| StreamSendError::CreditTimeout)?;
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(if offset == 0 {
+                        StreamSendError::CreditTimeout
+                    } else {
+                        StreamSendError::PartialCreditTimeout
+                    });
+                }
+                let wait = deadline.saturating_duration_since(now);
+                if tokio::time::timeout(wait, notified).await.is_err() {
+                    return Err(if offset == 0 {
+                        StreamSendError::CreditTimeout
+                    } else {
+                        StreamSendError::PartialCreditTimeout
+                    });
+                }
             };
 
-            let slice = data[offset..offset + chunk_len].to_vec();
+            let slice = data.slice(offset..offset + chunk_len);
             self.tx
                 .send(BusFrame {
                     frame_type: BusFrameType::Data,
@@ -183,6 +225,133 @@ impl StreamBusHandle {
                 .map_err(|_| StreamSendError::TransportClosed)?;
             offset += chunk_len;
         }
+        Ok(())
+    }
+
+    /// Sends a complete framed message (such as an `rd/video` packet) with atomic pre-commit credit
+    /// reservation whenever the payload fits within the peer's initial window.
+    ///
+    /// If credit does not arrive within `credit_wait_timeout`, returns `Err(StreamSendError::CreditTimeout)`
+    /// with ZERO bytes emitted onto the stream so the caller can drop only the current frame and
+    /// continue streaming without desynchronizing the byte stream.
+    pub async fn send_frame_bytes(
+        &self,
+        stream_id: u32,
+        data: Bytes,
+        credit_wait_timeout: Duration,
+    ) -> Result<(), StreamSendError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        let total_len = data.len();
+        let deadline = Instant::now() + credit_wait_timeout;
+
+        // Reserve either the full packet (when <= peer_init_window) or the first chunk atomically
+        // before committing byte 0 onto the transport channel.
+        let initial_reserved: usize = loop {
+            let notified = {
+                let mut map = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+                let state = map
+                    .get_mut(&stream_id)
+                    .ok_or(StreamSendError::StreamClosed)?;
+                if state.closed {
+                    return Err(StreamSendError::StreamClosed);
+                }
+                let peer_cap = (state.peer_init_window.max(state.send_credit) as usize).max(1);
+                if total_len <= peer_cap {
+                    if (state.send_credit as usize) >= total_len {
+                        state.send_credit -= total_len as u32;
+                        break total_len;
+                    }
+                } else {
+                    let min_first = MAX_BUS_FRAME_PAYLOAD_BYTES.min(peer_cap);
+                    if (state.send_credit as usize) >= min_first {
+                        let take = (state.send_credit as usize)
+                            .min(total_len)
+                            .min(peer_cap);
+                        state.send_credit -= take as u32;
+                        break take;
+                    }
+                }
+                let mut fut = Box::pin(Arc::clone(&state.credit_notify).notified_owned());
+                fut.as_mut().enable();
+                fut
+            };
+
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(StreamSendError::CreditTimeout);
+            }
+            let wait = deadline.saturating_duration_since(now);
+            if tokio::time::timeout(wait, notified).await.is_err() {
+                return Err(StreamSendError::CreditTimeout);
+            }
+        };
+
+        // Emit all initially reserved bytes in <= 256 KiB zero-copy chunks.
+        let mut offset = 0usize;
+        while offset < initial_reserved {
+            let chunk_len = (initial_reserved - offset).min(MAX_BUS_FRAME_PAYLOAD_BYTES);
+            let slice = data.slice(offset..offset + chunk_len);
+            self.tx
+                .send(BusFrame {
+                    frame_type: BusFrameType::Data,
+                    stream_id,
+                    payload: slice,
+                })
+                .await
+                .map_err(|_| StreamSendError::TransportClosed)?;
+            offset += chunk_len;
+        }
+
+        // If the packet exceeded `peer_init_window`, stream any remaining tail chunks.
+        while offset < total_len {
+            let remaining = total_len - offset;
+            let chunk_deadline = Instant::now() + CONTINUATION_CHUNK_TIMEOUT;
+            let chunk_len = loop {
+                let notified = {
+                    let mut map = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+                    let state = map
+                        .get_mut(&stream_id)
+                        .ok_or(StreamSendError::StreamClosed)?;
+                    if state.closed {
+                        return Err(StreamSendError::StreamClosed);
+                    }
+                    if state.send_credit > 0 {
+                        let take = remaining
+                            .min(MAX_BUS_FRAME_PAYLOAD_BYTES)
+                            .min(state.send_credit as usize);
+                        state.send_credit -= take as u32;
+                        break take;
+                    }
+                    let mut fut = Box::pin(Arc::clone(&state.credit_notify).notified_owned());
+                    fut.as_mut().enable();
+                    fut
+                };
+
+                let now = Instant::now();
+                if now >= chunk_deadline {
+                    return Err(StreamSendError::PartialCreditTimeout);
+                }
+                let wait = chunk_deadline.saturating_duration_since(now);
+                if tokio::time::timeout(wait, notified).await.is_err() {
+                    return Err(StreamSendError::PartialCreditTimeout);
+                }
+            };
+
+            let slice = data.slice(offset..offset + chunk_len);
+            self.tx
+                .send(BusFrame {
+                    frame_type: BusFrameType::Data,
+                    stream_id,
+                    payload: slice,
+                })
+                .await
+                .map_err(|_| StreamSendError::TransportClosed)?;
+            offset += chunk_len;
+        }
+
         Ok(())
     }
 
@@ -216,7 +385,7 @@ impl StreamBusHandle {
                 .send(BusFrame {
                     frame_type: BusFrameType::Credit,
                     stream_id,
-                    payload: encode_credit_payload(add_bytes).to_vec(),
+                    payload: Bytes::copy_from_slice(&encode_credit_payload(add_bytes)),
                 })
                 .await
                 .map_err(|_| StreamSendError::TransportClosed)?;
@@ -231,7 +400,7 @@ impl StreamBusHandle {
             .send(BusFrame {
                 frame_type: BusFrameType::End,
                 stream_id,
-                payload: Vec::new(),
+                payload: Bytes::new(),
             })
             .await
             .map_err(|_| StreamSendError::TransportClosed)
@@ -249,7 +418,7 @@ impl StreamBusHandle {
             .send(BusFrame {
                 frame_type: BusFrameType::Cancel,
                 stream_id,
-                payload,
+                payload: Bytes::from(payload),
             })
             .await
             .map_err(|_| StreamSendError::TransportClosed)
@@ -328,14 +497,19 @@ impl StreamBusClient {
         let streams_for_writer = Arc::clone(&streams);
         tokio::spawn(async move {
             while let Some(frame) = write_rx.recv().await {
-                match encode_bus_frame(&frame) {
-                    Ok(encoded) => {
-                        if writer.write_all(&encoded).await.is_err() {
+                match encode_bus_header(frame.frame_type, frame.stream_id, frame.payload.len()) {
+                    Ok(hdr) => {
+                        if write_frame_vectored(&mut writer, &hdr, &frame.payload)
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
                     Err(err) => {
-                        eprintln!("[kettu-remote-desktop] refusing to encode invalid bus frame: {err}");
+                        eprintln!(
+                            "[kettu-remote-desktop] refusing to encode invalid bus frame: {err}"
+                        );
                     }
                 }
             }
@@ -355,10 +529,17 @@ impl StreamBusClient {
                     Ok(0) => break "stream bus EOF".to_string(),
                     Ok(n) => match decoder.push(&buf[..n]) {
                         Ok(frames) => {
+                            let mut open = true;
                             for frame in frames {
-                                if !dispatch_inbound_frame(frame, &streams_for_reader, &event_tx).await {
+                                if !dispatch_inbound_frame(frame, &streams_for_reader, &event_tx)
+                                    .await
+                                {
+                                    open = false;
                                     break;
                                 }
+                            }
+                            if !open {
+                                break "event receiver dropped".to_string();
                             }
                         }
                         Err(err) => break format!("stream bus protocol error: {err}"),
@@ -390,6 +571,42 @@ impl StreamBusClient {
     }
 }
 
+async fn write_frame_vectored<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    hdr: &[u8; BUS_HEADER_BYTES],
+    payload: &[u8],
+) -> io::Result<()> {
+    let mut h_off = 0usize;
+    let mut p_off = 0usize;
+    while h_off < hdr.len() || p_off < payload.len() {
+        let written = if h_off < hdr.len() && p_off < payload.len() {
+            let slices = [
+                IoSlice::new(&hdr[h_off..]),
+                IoSlice::new(&payload[p_off..]),
+            ];
+            writer.write_vectored(&slices).await?
+        } else if h_off < hdr.len() {
+            writer.write(&hdr[h_off..]).await?
+        } else {
+            writer.write(&payload[p_off..]).await?
+        };
+        if written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "stream bus write returned 0 bytes",
+            ));
+        }
+        let h_rem = hdr.len() - h_off;
+        if written <= h_rem {
+            h_off += written;
+        } else {
+            h_off = hdr.len();
+            p_off += written - h_rem;
+        }
+    }
+    Ok(())
+}
+
 async fn dispatch_inbound_frame(
     frame: BusFrame,
     streams: &Arc<Mutex<HashMap<u32, StreamFlowState>>>,
@@ -410,7 +627,10 @@ async fn dispatch_inbound_frame(
                     .is_ok()
             }
             Err(err) => {
-                eprintln!("[kettu-remote-desktop] malformed OPEN payload on stream {}: {err}", frame.stream_id);
+                eprintln!(
+                    "[kettu-remote-desktop] malformed OPEN payload on stream {}: {err}",
+                    frame.stream_id
+                );
                 true
             }
         },
@@ -461,7 +681,7 @@ async fn dispatch_inbound_frame(
             let reason = if frame.payload.is_empty() {
                 None
             } else {
-                String::from_utf8(frame.payload).ok()
+                String::from_utf8(frame.payload.to_vec()).ok()
             };
             event_tx
                 .send(BusEvent::Cancel {
@@ -478,7 +698,7 @@ async fn dispatch_inbound_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus_frame::{encode_open_payload, BusFrameDecoder};
+    use crate::bus_frame::{encode_bus_frame, encode_open_payload, BusFrameDecoder};
     use std::collections::BTreeMap;
 
     #[tokio::test]
@@ -490,17 +710,19 @@ mod tests {
         let open_frame = BusFrame {
             frame_type: BusFrameType::Open,
             stream_id: 2,
-            payload: encode_open_payload(&OpenPayload {
-                host_id: None,
-                plugin_id: None,
-                channel: "rd/video".into(),
-                init_window: Some(64 * 1024),
-                meta: Some(BTreeMap::new()),
-                peer_device_id: None,
-                peer_device_name: None,
-                via: None,
-            })
-            .unwrap(),
+            payload: Bytes::from(
+                encode_open_payload(&OpenPayload {
+                    host_id: None,
+                    plugin_id: None,
+                    channel: "rd/video".into(),
+                    init_window: Some(64 * 1024),
+                    meta: Some(BTreeMap::new()),
+                    peer_device_id: None,
+                    peer_device_name: None,
+                    via: None,
+                })
+                .unwrap(),
+            ),
         };
         server_io
             .write_all(&encode_bus_frame(&open_frame).unwrap())
@@ -521,13 +743,13 @@ mod tests {
             .await
             .unwrap();
 
-        // Send a 300 KiB payload (> 256 KiB and > 64 KiB initial window).
-        let big_payload: Vec<u8> = (0..(300 * 1024)).map(|i| (i % 251) as u8).collect();
+        // Send a 300 KiB payload (> 256 KiB and > 64 KiB initial window) via zero-copy Bytes.
+        let big_payload = Bytes::from((0..(300 * 1024)).map(|i| (i % 251) as u8).collect::<Vec<_>>());
         let handle = client.handle.clone();
         let payload_clone = big_payload.clone();
         let send_task = tokio::spawn(async move {
             handle
-                .send_data(sid, &payload_clone, Duration::from_secs(3))
+                .send_bytes(sid, payload_clone, Duration::from_secs(3))
                 .await
                 .unwrap();
         });
@@ -555,7 +777,9 @@ mod tests {
                         let credit = BusFrame {
                             frame_type: BusFrameType::Credit,
                             stream_id: sid,
-                            payload: encode_credit_payload(frame.payload.len() as u32).to_vec(),
+                            payload: Bytes::copy_from_slice(&encode_credit_payload(
+                                frame.payload.len() as u32,
+                            )),
                         };
                         server_io
                             .write_all(&encode_bus_frame(&credit).unwrap())
@@ -570,6 +794,163 @@ mod tests {
         send_task.await.unwrap();
         assert!(saw_ack);
         assert!(data_chunks >= 5); // 300 KiB / 64 KiB = 5 chunks
-        assert_eq!(received, big_payload);
+        assert_eq!(received.as_slice(), big_payload.as_ref());
+    }
+
+    #[tokio::test]
+    async fn never_loses_credit_wakeup_under_rapid_zero_credit_transitions() {
+        let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+        let mut client = StreamBusClient::from_async_stream(client_io);
+
+        let open_frame = BusFrame {
+            frame_type: BusFrameType::Open,
+            stream_id: 4,
+            payload: Bytes::from(
+                encode_open_payload(&OpenPayload {
+                    host_id: None,
+                    plugin_id: None,
+                    channel: "rd/video".into(),
+                    init_window: Some(1024),
+                    meta: None,
+                    peer_device_id: None,
+                    peer_device_name: None,
+                    via: None,
+                })
+                .unwrap(),
+            ),
+        };
+        server_io
+            .write_all(&encode_bus_frame(&open_frame).unwrap())
+            .await
+            .unwrap();
+        let _ = client.events.recv().await.unwrap();
+        client.handle.accept_stream(4, 1024, 65_536).await.unwrap();
+
+        let iterations = 200usize;
+        let handle = client.handle.clone();
+        let sender = tokio::spawn(async move {
+            let chunk = Bytes::from(vec![0x5Au8; 1024]);
+            for _ in 0..iterations {
+                handle
+                    .send_frame_bytes(4, chunk.clone(), Duration::from_millis(500))
+                    .await
+                    .expect("credit wakeup must never be lost");
+            }
+        });
+
+        let mut dec = BusFrameDecoder::new();
+        let mut got_bytes = 0usize;
+        let mut buf = vec![0u8; 8192];
+        while got_bytes < iterations * 1024 {
+            let n = server_io.read(&mut buf).await.unwrap();
+            assert!(n > 0);
+            for frame in dec.push(&buf[..n]).unwrap() {
+                if frame.frame_type == BusFrameType::Data {
+                    got_bytes += frame.payload.len();
+                    let credit = BusFrame {
+                        frame_type: BusFrameType::Credit,
+                        stream_id: 4,
+                        payload: Bytes::copy_from_slice(&encode_credit_payload(
+                            frame.payload.len() as u32,
+                        )),
+                    };
+                    server_io
+                        .write_all(&encode_bus_frame(&credit).unwrap())
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        sender.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn atomic_frame_credit_timeout_drops_only_current_frame_without_stream_corruption() {
+        let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+        let mut client = StreamBusClient::from_async_stream(client_io);
+
+        let open_frame = BusFrame {
+            frame_type: BusFrameType::Open,
+            stream_id: 6,
+            payload: Bytes::from(
+                encode_open_payload(&OpenPayload {
+                    host_id: None,
+                    plugin_id: None,
+                    channel: "rd/video".into(),
+                    init_window: Some(4096),
+                    meta: None,
+                    peer_device_id: None,
+                    peer_device_name: None,
+                    via: None,
+                })
+                .unwrap(),
+            ),
+        };
+        server_io
+            .write_all(&encode_bus_frame(&open_frame).unwrap())
+            .await
+            .unwrap();
+        let _ = client.events.recv().await.unwrap();
+        client.handle.accept_stream(6, 4096, 65_536).await.unwrap();
+
+        // Exhaust all 4096 bytes of initial credit with frame 1.
+        let frame1 = Bytes::from(vec![0x11u8; 4096]);
+        client
+            .handle
+            .send_frame_bytes(6, frame1.clone(), Duration::from_millis(100))
+            .await
+            .unwrap();
+
+        // Frame 2 must return CreditTimeout cleanly without writing partial bytes.
+        let frame2_dropped = Bytes::from(vec![0x22u8; 2048]);
+        let err = client
+            .handle
+            .send_frame_bytes(6, frame2_dropped, Duration::from_millis(40))
+            .await
+            .unwrap_err();
+        assert_eq!(err, StreamSendError::CreditTimeout);
+
+        // Now server drains frame 1 and replenishes credit.
+        let mut dec = BusFrameDecoder::new();
+        let mut received = Vec::new();
+        let mut buf = vec![0u8; 8192];
+        while received.len() < 4096 {
+            let n = server_io.read(&mut buf).await.unwrap();
+            for frame in dec.push(&buf[..n]).unwrap() {
+                if frame.frame_type == BusFrameType::Data {
+                    received.extend_from_slice(&frame.payload);
+                }
+            }
+        }
+        assert_eq!(received.as_slice(), frame1.as_ref());
+
+        let credit = BusFrame {
+            frame_type: BusFrameType::Credit,
+            stream_id: 6,
+            payload: Bytes::copy_from_slice(&encode_credit_payload(4096)),
+        };
+        server_io
+            .write_all(&encode_bus_frame(&credit).unwrap())
+            .await
+            .unwrap();
+
+        // Frame 3 succeeds cleanly on the same stream with zero corruption from dropped frame 2!
+        let frame3 = Bytes::from(vec![0x33u8; 1024]);
+        client
+            .handle
+            .send_frame_bytes(6, frame3.clone(), Duration::from_millis(500))
+            .await
+            .unwrap();
+
+        let mut received3 = Vec::new();
+        while received3.len() < 1024 {
+            let n = server_io.read(&mut buf).await.unwrap();
+            for frame in dec.push(&buf[..n]).unwrap() {
+                if frame.frame_type == BusFrameType::Data {
+                    received3.extend_from_slice(&frame.payload);
+                }
+            }
+        }
+        assert_eq!(received3.as_slice(), frame3.as_ref());
     }
 }
