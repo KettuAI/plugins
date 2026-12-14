@@ -1,5 +1,6 @@
-//! Platform backend abstraction unifying macOS (ScreenCaptureKit + VideoToolbox + CGEvent),
-//! Windows (DXGI Output Duplication + SendInput), and the internal synthetic test source.
+//! Platform backend abstraction unifying macOS (ScreenCaptureKit + async VideoToolbox + CGEvent),
+//! Windows (DXGI Output Duplication + Media Foundation hardware H.264 + SendInput), and the
+//! internal synthetic test source.
 
 pub mod synthetic;
 
@@ -12,28 +13,81 @@ pub mod windows;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub mod stub;
 
-use crate::encoder::VideoEncoder;
+use crate::encoder::{AsyncEncodedOutput, VideoEncoder};
 use rd_protocol::{
     CursorShape, DisplayInfo, PermissionKind, PermissionsState, RemoteDesktopInputEvent,
 };
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::mpsc;
 
-/// Raw captured desktop frame in 32-bit BGRA pixel layout.
-#[derive(Debug, Clone)]
-pub struct RawBgraFrame {
-    pub data: Vec<u8>,
+/// Pixel backing storage for a captured frame.
+#[derive(Debug)]
+pub enum FrameBacking {
+    /// CPU-accessible 32-bit BGRA pixel buffer.
+    Bgra { data: Vec<u8>, stride: usize },
+    /// Retained macOS `CVPixelBuffer` passed zero-copy from ScreenCaptureKit into VideoToolbox.
+    #[cfg(target_os = "macos")]
+    MacPixelBuffer(macos::RetainedPixelBuffer),
+}
+
+/// Captured desktop frame shared via `Arc` across capture, latest-frame cache, and encoder threads
+/// with zero redundant full-frame copies.
+#[derive(Debug)]
+pub struct CapturedFrame {
+    pub backing: FrameBacking,
     pub width: u32,
     pub height: u32,
-    pub stride: usize,
     pub timestamp_us: u64,
     pub cursor_included: bool,
+    /// Platform-supplied dirty hint (`Some(true)` if OS reported dirty rects / accumulated frames,
+    /// `Some(false)` if OS reported no pixel changes, `None` when CPU fingerprint check is needed).
+    pub dirty_hint: Option<bool>,
+    /// Capture timestamp used for per-frame end-to-end pipeline timing metrics.
+    pub captured_at: Instant,
+}
+
+impl CapturedFrame {
+    pub fn from_bgra(
+        data: Vec<u8>,
+        width: u32,
+        height: u32,
+        stride: usize,
+        timestamp_us: u64,
+        cursor_included: bool,
+        dirty_hint: Option<bool>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            backing: FrameBacking::Bgra { data, stride },
+            width,
+            height,
+            timestamp_us,
+            cursor_included,
+            dirty_hint,
+            captured_at: Instant::now(),
+        })
+    }
+
+    /// Borrows read-only BGRA pixels and stride for software/JPEG encoding or fallback hashing.
+    pub fn with_bgra<R>(&self, f: impl FnOnce(&[u8], usize) -> R) -> Option<R> {
+        match &self.backing {
+            FrameBacking::Bgra { data, stride } => Some(f(data, *stride)),
+            #[cfg(target_os = "macos")]
+            FrameBacking::MacPixelBuffer(pb) => pb.with_locked_bgra(f),
+        }
+    }
 }
 
 /// Asynchronous events emitted by an active display capture stream.
 #[derive(Debug)]
 pub enum CaptureEvent {
-    Frame(RawBgraFrame),
+    Frame(Arc<CapturedFrame>),
+    CursorState {
+        x: f64,
+        y: f64,
+        visible: bool,
+        shape: CursorShape,
+    },
     PermissionLost(String),
 }
 
@@ -45,6 +99,7 @@ pub trait CaptureStream: Send {
         width: u32,
         height: u32,
         fps: u32,
+        local_cursor: bool,
     ) -> Result<(), String>;
 }
 
@@ -52,7 +107,7 @@ pub trait CaptureStream: Send {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum InputResult {
-    /// Event injected successfully, with optional updated normalized cursor state (e.g. `mouseMoveRel`).
+    /// Event injected successfully, with optional updated normalized cursor state.
     Ok(Option<(f64, f64, bool, CursorShape)>),
     /// Event blocked by Windows UIPI against an elevated foreground process.
     UipiBlocked(String),
@@ -74,16 +129,20 @@ pub trait PlatformBackend: Send + Sync {
         width: u32,
         height: u32,
         fps: u32,
+        local_cursor: bool,
     ) -> Result<(Box<dyn CaptureStream>, mpsc::Receiver<CaptureEvent>), String>;
 
     /// Creates a platform-native hardware H.264 encoder when available, or returns `None` to fall
-    /// back to software OpenH264.
+    /// back to software OpenH264. When `async_output_tx` is provided, asynchronous hardware
+    /// encoders (e.g., macOS VideoToolbox) deliver encoded frames directly into the sink without
+    /// blocking the submit thread.
     fn create_h264_encoder(
         &self,
         _width: u32,
         _height: u32,
         _fps: u32,
         _bitrate_bps: u32,
+        _async_output_tx: Option<mpsc::UnboundedSender<AsyncEncodedOutput>>,
     ) -> Option<Box<dyn VideoEncoder>> {
         None
     }
@@ -100,6 +159,7 @@ pub trait PlatformBackend: Send + Sync {
         None
     }
 
+    #[allow(dead_code)]
     fn cursor_state(&self, display_id: u32) -> Option<(f64, f64, bool, CursorShape)>;
 
     fn inject_input(

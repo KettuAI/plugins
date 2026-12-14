@@ -43,6 +43,7 @@ impl PlatformBackend for StubBackend {
         _width: u32,
         _height: u32,
         _fps: u32,
+        _local_cursor: bool,
     ) -> Result<(Box<dyn CaptureStream>, mpsc::Receiver<CaptureEvent>), String> {
         Err("Native desktop capture is not supported on this platform yet".into())
     }

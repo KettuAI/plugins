@@ -1,5 +1,6 @@
 //! `rd/control` bidirectional length-prefixed UTF-8 JSON protocol messages.
 
+use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -46,6 +47,16 @@ pub enum QualityPreset {
     Smooth,
     Crisp,
     Native,
+}
+
+/// Transport path hint passed by the host on `session.start` so `QualityPreset::Auto`
+/// can select LAN-sharp vs WAN-adaptive profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportHint {
+    Direct,
+    P2p,
+    Relay,
 }
 
 /// Negotiated video codec for a viewer session.
@@ -153,6 +164,26 @@ pub enum NoticeCode {
     EncoderFallback,
 }
 
+/// Cumulative IDR keyframe generation counts broken down by cause.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdrReasonCounts {
+    pub initial: u32,
+    pub reconfigure: u32,
+    pub viewer_request: u32,
+    pub post_encode_drop: u32,
+}
+
+/// Smoothed per-frame pipeline stage timings in milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameTimingMetrics {
+    pub capture_to_encode_ms: f64,
+    pub encode_ms: f64,
+    pub encode_to_send_ms: f64,
+    pub send_ms: f64,
+}
+
 fn default_mode() -> SessionMode {
     SessionMode::View
 }
@@ -166,6 +197,10 @@ fn default_codec() -> VideoCodec {
 }
 
 fn default_map_primary() -> bool {
+    true
+}
+
+fn default_local_cursor() -> bool {
     true
 }
 
@@ -186,6 +221,10 @@ pub enum HostControlMessage {
         display_index: u8,
         #[serde(default = "default_map_primary")]
         map_primary_modifier: bool,
+        #[serde(default = "default_local_cursor")]
+        local_cursor: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transport_hint: Option<TransportHint>,
     },
     #[serde(rename = "session.setMode", rename_all = "camelCase")]
     SessionSetMode { mode: SessionMode },
@@ -195,6 +234,8 @@ pub enum HostControlMessage {
     SessionSelectDisplay { display_index: u8 },
     #[serde(rename = "session.setModifierMap", rename_all = "camelCase")]
     SessionSetModifierMap { map_primary_modifier: bool },
+    #[serde(rename = "session.setLocalCursor", rename_all = "camelCase")]
+    SessionSetLocalCursor { local_cursor: bool },
     #[serde(rename = "video.pause", rename_all = "camelCase")]
     VideoPause { paused: bool },
     #[serde(rename = "video.requestKeyframe")]
@@ -204,6 +245,10 @@ pub enum HostControlMessage {
         seq: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decode_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recv_at_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u32>,
     },
     #[serde(rename = "input", rename_all = "camelCase")]
     Input { event: RemoteDesktopInputEvent },
@@ -237,6 +282,26 @@ pub enum PluginControlMessage {
     },
     #[serde(rename = "notice", rename_all = "camelCase")]
     Notice { code: NoticeCode, message: String },
+    #[serde(rename = "session.stats", rename_all = "camelCase")]
+    SessionStats {
+        fps: f64,
+        bitrate_bps: u32,
+        estimated_bandwidth_bps: u32,
+        width: u32,
+        height: u32,
+        rtt_ms: f64,
+        min_rtt_ms: f64,
+        queue_delay_ms: f64,
+        decode_ms: f64,
+        in_flight_frames: u32,
+        in_flight_bytes: u32,
+        dropped_frames: u64,
+        keyframes_last_minute: u32,
+        idr_reasons: IdrReasonCounts,
+        timing: FrameTimingMetrics,
+        hardware: bool,
+        local_cursor: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +327,11 @@ impl std::error::Error for ControlDecodeError {}
 
 /// Serializes any `rd/control` message with a 4-byte Big-Endian UTF-8 byte length prefix.
 pub fn encode_control_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, ControlDecodeError> {
+    Ok(encode_control_message_bytes(msg)?.to_vec())
+}
+
+/// Serializes any `rd/control` message directly into a zero-copy `Bytes` buffer with a 4-byte BE length prefix.
+pub fn encode_control_message_bytes<T: Serialize>(msg: &T) -> Result<Bytes, ControlDecodeError> {
     let body = serde_json::to_vec(msg)
         .map_err(|e| ControlDecodeError::InvalidJson(e.to_string()))?;
     if body.is_empty() {
@@ -270,10 +340,10 @@ pub fn encode_control_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, ControlD
     if body.len() > MAX_CONTROL_MESSAGE_BYTES {
         return Err(ControlDecodeError::MessageTooLarge(body.len()));
     }
-    let mut out = Vec::with_capacity(CONTROL_HEADER_BYTES + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    out.extend_from_slice(&body);
-    Ok(out)
+    let mut out = BytesMut::with_capacity(CONTROL_HEADER_BYTES + body.len());
+    out.put_u32(body.len() as u32);
+    out.put_slice(&body);
+    Ok(out.freeze())
 }
 
 /// Incremental streaming decoder for 4-byte BE length-prefixed UTF-8 JSON messages on `rd/control`.
@@ -340,14 +410,42 @@ mod tests {
                 codec: VideoCodec::H264,
                 display_index: 0,
                 map_primary_modifier: true,
+                local_cursor: true,
+                transport_hint: Some(TransportHint::Direct),
+            },
+            HostControlMessage::SessionStart {
+                viewer_id: "viewer-2".into(),
+                mode: SessionMode::View,
+                quality: QualityPreset::Auto,
+                codec: VideoCodec::H264,
+                display_index: 0,
+                map_primary_modifier: false,
+                local_cursor: true,
+                transport_hint: Some(TransportHint::P2p),
+            },
+            HostControlMessage::SessionStart {
+                viewer_id: "viewer-3".into(),
+                mode: SessionMode::View,
+                quality: QualityPreset::Smooth,
+                codec: VideoCodec::Jpeg,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: false,
+                transport_hint: Some(TransportHint::Relay),
             },
             HostControlMessage::SessionSetMode { mode: SessionMode::View },
             HostControlMessage::SessionSetQuality { quality: QualityPreset::Crisp },
             HostControlMessage::SessionSelectDisplay { display_index: 1 },
             HostControlMessage::SessionSetModifierMap { map_primary_modifier: false },
+            HostControlMessage::SessionSetLocalCursor { local_cursor: false },
             HostControlMessage::VideoPause { paused: true },
             HostControlMessage::VideoRequestKeyframe,
-            HostControlMessage::VideoAck { seq: 42, decode_ms: Some(5.1) },
+            HostControlMessage::VideoAck {
+                seq: 42,
+                decode_ms: Some(5.1),
+                recv_at_us: Some(1_234_567),
+                bytes: Some(18_432),
+            },
             HostControlMessage::Input {
                 event: RemoteDesktopInputEvent::MouseMove { x: 0.5, y: 0.25 },
             },
@@ -427,6 +525,35 @@ mod tests {
                 code: NoticeCode::UipiBlocked,
                 message: "Elevated window blocked input".into(),
             },
+            PluginControlMessage::SessionStats {
+                fps: 59.8,
+                bitrate_bps: 4_200_000,
+                estimated_bandwidth_bps: 5_000_000,
+                width: 1920,
+                height: 1080,
+                rtt_ms: 24.5,
+                min_rtt_ms: 18.0,
+                queue_delay_ms: 6.5,
+                decode_ms: 3.1,
+                in_flight_frames: 2,
+                in_flight_bytes: 32_768,
+                dropped_frames: 1,
+                keyframes_last_minute: 2,
+                idr_reasons: IdrReasonCounts {
+                    initial: 1,
+                    reconfigure: 1,
+                    viewer_request: 0,
+                    post_encode_drop: 0,
+                },
+                timing: FrameTimingMetrics {
+                    capture_to_encode_ms: 1.2,
+                    encode_ms: 3.4,
+                    encode_to_send_ms: 0.4,
+                    send_ms: 0.8,
+                },
+                hardware: true,
+                local_cursor: true,
+            },
         ];
 
         for msg in &plugin_msgs {
@@ -435,5 +562,71 @@ mod tests {
             let out = d.push::<PluginControlMessage>(&encoded).unwrap();
             assert_eq!(out, vec![msg.clone()]);
         }
+    }
+
+    #[test]
+    fn backwards_compatible_with_legacy_video_ack_and_session_start() {
+        let legacy_ack: HostControlMessage =
+            serde_json::from_str(r#"{"type":"video.ack","seq":7,"decodeMs":4.2}"#).unwrap();
+        assert_eq!(
+            legacy_ack,
+            HostControlMessage::VideoAck {
+                seq: 7,
+                decode_ms: Some(4.2),
+                recv_at_us: None,
+                bytes: None,
+            }
+        );
+
+        let minimal_ack: HostControlMessage =
+            serde_json::from_str(r#"{"type":"video.ack","seq":8}"#).unwrap();
+        assert_eq!(
+            minimal_ack,
+            HostControlMessage::VideoAck {
+                seq: 8,
+                decode_ms: None,
+                recv_at_us: None,
+                bytes: None,
+            }
+        );
+
+        let legacy_start: HostControlMessage = serde_json::from_str(
+            r#"{"type":"session.start","viewerId":"v-old","mode":"control","quality":"auto","codec":"h264","displayIndex":0,"mapPrimaryModifier":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy_start,
+            HostControlMessage::SessionStart {
+                local_cursor: true,
+                transport_hint: None,
+                ..
+            }
+        ));
+
+        // Verify camelCase field name (`transportHint`) and lowercase enum variants.
+        for (hint, wire_val) in [
+            (TransportHint::Direct, "direct"),
+            (TransportHint::P2p, "p2p"),
+            (TransportHint::Relay, "relay"),
+        ] {
+            let msg = HostControlMessage::SessionStart {
+                viewer_id: "v-hint".into(),
+                mode: SessionMode::Control,
+                quality: QualityPreset::Auto,
+                codec: VideoCodec::H264,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: true,
+                transport_hint: Some(hint),
+            };
+            let json = serde_json::to_value(&msg).unwrap();
+            assert_eq!(json["transportHint"], wire_val);
+            let parsed: HostControlMessage = serde_json::from_value(json).unwrap();
+            assert_eq!(parsed, msg);
+        }
+
+        // Omitting `transportHint` omits the JSON key when serialized with `None`.
+        let no_hint_json = serde_json::to_value(&legacy_start).unwrap();
+        assert!(no_hint_json.get("transportHint").is_none());
     }
 }
