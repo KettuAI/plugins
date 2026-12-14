@@ -9,6 +9,78 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 import VideoToolbox
 
+// MARK: - macOS Main Thread RunLoop & AppKit Lifecycle
+
+private final class MainRunLoopState {
+    static let shared = MainRunLoopState()
+    let lock = NSLock()
+    var active = false
+    var stopped = false
+    var runLoop: CFRunLoop?
+}
+
+/// Runs `body` synchronously on the main thread when the main `CFRunLoop` is actively being pumped,
+/// or executes inline when already on the main thread or inside unit-test harnesses without a main loop.
+private func runOnMainIfActive<T>(_ body: () -> T) -> T {
+    if Thread.isMainThread {
+        return body()
+    }
+    let state = MainRunLoopState.shared
+    state.lock.lock()
+    let canDispatch = state.active && !state.stopped
+    state.lock.unlock()
+    if canDispatch {
+        return DispatchQueue.main.sync(execute: body)
+    }
+    return body()
+}
+
+/// Initializes the headless AppKit accessory session on the macOS OS main thread so WindowServer,
+/// `ScreenCaptureKit` XPC completions, and `NSScreen` queries operate reliably.
+@_cdecl("kettu_rd_macos_init_main_thread")
+public func kettu_rd_macos_init_main_thread() {
+    _ = NSApplication.shared.setActivationPolicy(.accessory)
+    let state = MainRunLoopState.shared
+    state.lock.lock()
+    state.active = true
+    state.stopped = false
+    state.runLoop = CFRunLoopGetMain()
+    state.lock.unlock()
+}
+
+/// Pumps the macOS main `CFRunLoop` until `kettu_rd_macos_stop_main_loop` is invoked.
+@_cdecl("kettu_rd_macos_run_main_loop")
+public func kettu_rd_macos_run_main_loop() {
+    let state = MainRunLoopState.shared
+    while true {
+        state.lock.lock()
+        let shouldStop = state.stopped
+        state.lock.unlock()
+        if shouldStop {
+            break
+        }
+        _ = CFRunLoopRunInMode(.defaultMode, 0.25, false)
+    }
+    state.lock.lock()
+    state.active = false
+    state.lock.unlock()
+}
+
+/// Signals the macOS main `CFRunLoop` to exit immediately.
+@_cdecl("kettu_rd_macos_stop_main_loop")
+public func kettu_rd_macos_stop_main_loop() {
+    let state = MainRunLoopState.shared
+    state.lock.lock()
+    state.stopped = true
+    let rl = state.runLoop
+    state.lock.unlock()
+    if let rl {
+        CFRunLoopStop(rl)
+        CFRunLoopWakeUp(rl)
+    }
+    DispatchQueue.main.async {}
+}
+
 // MARK: - Memory helpers
 
 @_cdecl("kettu_rd_macos_free_string")
@@ -42,7 +114,9 @@ public func kettu_rd_macos_request_screen_recording() -> Bool {
     let granted = CGRequestScreenCaptureAccess()
     if !granted {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+            runOnMainIfActive {
+                _ = NSWorkspace.shared.open(url)
+            }
         }
     }
     return CGPreflightScreenCaptureAccess()
@@ -55,7 +129,9 @@ public func kettu_rd_macos_request_accessibility() -> Bool {
     let trusted = AXIsProcessTrustedWithOptions(opts)
     if !trusted {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+            runOnMainIfActive {
+                _ = NSWorkspace.shared.open(url)
+            }
         }
     }
     return AXIsProcessTrusted()
@@ -85,14 +161,17 @@ public func kettu_rd_macos_list_displays() -> UnsafeMutablePointer<CChar>? {
         return strdup("[]")
     }
 
-    // Build lookup map of localized screen names and scale factors from NSScreen without failing
-    // if AppKit has not initialized a full window server session.
-    var screenNames: [CGDirectDisplayID: (String, Double)] = [:]
-    for screen in NSScreen.screens {
-        if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-            let did = CGDirectDisplayID(num.uint32Value)
-            screenNames[did] = (screen.localizedName, Double(screen.backingScaleFactor))
+    // Build lookup map of localized screen names and scale factors from NSScreen on the main thread
+    // without failing if AppKit has not initialized a full window server session.
+    let screenNames: [CGDirectDisplayID: (String, Double)] = runOnMainIfActive {
+        var map: [CGDirectDisplayID: (String, Double)] = [:]
+        for screen in NSScreen.screens {
+            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                let did = CGDirectDisplayID(num.uint32Value)
+                map[did] = (screen.localizedName, Double(screen.backingScaleFactor))
+            }
         }
+        return map
     }
 
     // Order primary display first, followed by secondary displays deterministically.
@@ -113,7 +192,9 @@ public func kettu_rd_macos_list_displays() -> UnsafeMutablePointer<CChar>? {
         let fallbackScale = max(Double(pixelW) / logicalW, 1.0)
 
         let info = screenNames[did]
-        let name = info?.0 ?? (CGDisplayIsMain(did) != 0 ? "Primary Display" : "Display \(idx + 1)")
+        let fallbackName = CGDisplayIsMain(did) != 0 ? "Primary Display" : "Display \(idx + 1)"
+        let trimmedName = info?.0.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmedName.isEmpty ? fallbackName : trimmedName
         let scale = info?.1 ?? fallbackScale
 
         result.append(
@@ -193,11 +274,14 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
                 sem.signal()
                 return
             }
-            defer { sem.signal() }
-            if error != nil {
+            if let error {
+                fputs("[kettu-remote-desktop] SCShareableContent error: \(error.localizedDescription)\n", stderr)
+                sem.signal()
                 return
             }
             guard let content, !content.displays.isEmpty else {
+                fputs("[kettu-remote-desktop] SCShareableContent returned 0 displays\n", stderr)
+                sem.signal()
                 return
             }
             let display = content.displays.first(where: { $0.displayID == self.targetDisplayId })
@@ -209,12 +293,15 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
             do {
                 try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
             } catch {
+                fputs("[kettu-remote-desktop] SCStream.addStreamOutput error: \(error.localizedDescription)\n", stderr)
+                sem.signal()
                 return
             }
 
-            let startSem = DispatchSemaphore(value: 0)
-            scStream.startCapture { startErr in
-                if startErr == nil {
+            scStream.startCapture { [weak self] startErr in
+                if let startErr {
+                    fputs("[kettu-remote-desktop] SCStream.startCapture error: \(startErr.localizedDescription)\n", stderr)
+                } else if let self {
                     self.lock.lock()
                     if !self.stopped {
                         self.stream = scStream
@@ -224,9 +311,8 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
                     }
                     self.lock.unlock()
                 }
-                startSem.signal()
+                sem.signal()
             }
-            _ = startSem.wait(timeout: .now() + .seconds(5))
         }
 
         _ = sem.wait(timeout: .now() + .seconds(5))
@@ -428,6 +514,7 @@ private final class VTH264Encoder {
     private var pixelBufferPool: CVPixelBufferPool?
     private var activeCallback: VTEncodedCallback?
     private var activeUserData: UnsafeMutableRawPointer?
+    private var lastPtsUs: UInt64 = 0
 
     init?(width: UInt32, height: UInt32, fps: UInt32, bitrateBps: UInt32) {
         self.width = Int32(max(width & ~1, 16))
@@ -579,7 +666,9 @@ private final class VTH264Encoder {
             frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
         }
 
-        let pts = CMTime(value: CMTimeValue(timestampUs), timescale: 1_000_000)
+        let safeTsUs = timestampUs > lastPtsUs ? timestampUs : (lastPtsUs + 1_000)
+        lastPtsUs = safeTsUs
+        let pts = CMTime(value: CMTimeValue(safeTsUs), timescale: 1_000_000)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         activeCallback = callback
         activeUserData = userData
@@ -843,10 +932,13 @@ public func kettu_rd_macos_cursor_state(
 ) -> Bool {
     let pt = currentCursorPoint()
     let (nx, ny) = normalizePoint(displayId: displayId, point: pt)
+    let (visible, shape) = runOnMainIfActive {
+        (NSCursor.currentSystem != nil, detectCursorShape())
+    }
     outX?.pointee = nx
     outY?.pointee = ny
-    outVisible?.pointee = NSCursor.currentSystem != nil
-    outShape?.pointee = detectCursorShape()
+    outVisible?.pointee = visible
+    outShape?.pointee = shape
     return true
 }
 

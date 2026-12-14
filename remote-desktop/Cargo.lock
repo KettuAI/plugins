@@ -83,7 +83,7 @@ checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "kettu-remote-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "jpeg-encoder",
  "openh264",
@@ -187,14 +187,14 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rd-abr"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rd-protocol",
 ]
 
 [[package]]
 name = "rd-ipc"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rd-protocol",
  "serde",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "rd-protocol"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",

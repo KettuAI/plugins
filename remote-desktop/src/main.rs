@@ -26,8 +26,47 @@ fn should_use_synthetic_source() -> bool {
     arg_flag || env_flag
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        struct MainLoopStopGuard;
+        impl Drop for MainLoopStopGuard {
+            fn drop(&mut self) {
+                platform::macos::stop_main_loop();
+            }
+        }
+
+        // macOS ScreenCaptureKit XPC callbacks and WindowServer session require the OS main thread
+        // to pump CFRunLoopGetMain(). Run Tokio on a dedicated worker runtime thread while the main
+        // thread services the Cocoa/CoreFoundation runloop until async_main exits.
+        platform::macos::init_main_thread();
+        let worker = std::thread::Builder::new()
+            .name("kettu-rd-runtime".into())
+            .spawn(|| {
+                let _stop_guard = MainLoopStopGuard;
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .expect("failed to build Tokio runtime");
+                rt.block_on(async_main());
+            })
+            .expect("failed to spawn Tokio runtime thread");
+
+        platform::macos::run_main_loop();
+        let _ = worker.join();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build Tokio runtime");
+        rt.block_on(async_main());
+    }
+}
+
+async fn async_main() {
     let synthetic = should_use_synthetic_source();
     let backend = create_backend(synthetic);
     let writer = StdioWriter::new();
