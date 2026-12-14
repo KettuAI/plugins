@@ -64,9 +64,11 @@ pub struct FrameEncodeMeta {
 }
 
 /// Completed encoded frame emitted by either a synchronous encoder worker or an async OS callback.
+/// `frame == None` represents a benign encoder rate-control drop or failed async frame so the
+/// pipeline can always release its in-flight encoder slot without deadlocking.
 #[derive(Debug, Clone)]
 pub struct AsyncEncodedOutput {
-    pub frame: EncodedFrame,
+    pub frame: Option<EncodedFrame>,
     pub meta: FrameEncodeMeta,
     pub encoded_at: Instant,
 }

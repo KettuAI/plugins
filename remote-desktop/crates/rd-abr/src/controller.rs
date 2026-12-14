@@ -10,8 +10,8 @@
 //!   absolute RTT ceiling, preserving full throughput on high-RTT high-bandwidth links.
 //! - Slow viewer decoding (`decodeMs`) only adjusts target resolution cap and NEVER collapses bitrate.
 
-use crate::preset::{preset_profile, QualityProfile};
-use rd_protocol::{IdrReasonCounts, QualityPreset};
+use crate::preset::{preset_profile_for, QualityProfile};
+use rd_protocol::{IdrReasonCounts, QualityPreset, TransportHint};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,7 @@ struct DeliverySample {
 #[derive(Debug)]
 pub struct AbrController {
     profile: QualityProfile,
+    transport_hint: Option<TransportHint>,
     paused: bool,
     estimated_bwe_bps: f64,
     target_bitrate_bps: u32,
@@ -163,11 +164,16 @@ pub struct AbrController {
 
 impl AbrController {
     pub fn new(preset: QualityPreset) -> Self {
-        let profile = preset_profile(preset);
+        Self::new_with_transport(preset, None)
+    }
+
+    pub fn new_with_transport(preset: QualityPreset, transport: Option<TransportHint>) -> Self {
+        let profile = preset_profile_for(preset, transport);
         let now = Instant::now();
         let initial_bwe = (profile.initial_bitrate_bps as f64) / TARGET_BWE_UTILIZATION;
         Self {
             profile,
+            transport_hint: transport,
             paused: false,
             estimated_bwe_bps: initial_bwe,
             target_bitrate_bps: profile.initial_bitrate_bps,
@@ -201,6 +207,14 @@ impl AbrController {
 
     pub fn preset(&self) -> QualityPreset {
         self.profile.preset
+    }
+
+    pub fn profile(&self) -> QualityProfile {
+        self.profile
+    }
+
+    pub fn transport_hint(&self) -> Option<TransportHint> {
+        self.transport_hint
     }
 
     pub fn target_bitrate_bps(&self) -> u32 {
@@ -267,9 +281,10 @@ impl AbrController {
         seq
     }
 
-    /// Updates quality preset, resetting target bitrate/FPS/decode-cap and requesting fresh config + IDR.
-    pub fn set_quality(&mut self, preset: QualityPreset) {
-        self.profile = preset_profile(preset);
+    /// Updates quality preset while preserving `transport_hint`, resetting target
+    /// bitrate/FPS/decode-cap and requesting fresh config + IDR.
+    pub fn set_preset(&mut self, preset: QualityPreset) {
+        self.profile = preset_profile_for(preset, self.transport_hint);
         self.estimated_bwe_bps = (self.profile.initial_bitrate_bps as f64) / TARGET_BWE_UTILIZATION;
         self.target_bitrate_bps = self.profile.initial_bitrate_bps;
         self.target_fps = self.profile.target_fps;
@@ -280,6 +295,11 @@ impl AbrController {
         self.healthy_acks_streak = 0;
         self.slow_decode_streak = 0;
         self.fast_decode_streak = 0;
+    }
+
+    /// Alias for [`Self::set_preset`].
+    pub fn set_quality(&mut self, preset: QualityPreset) {
+        self.set_preset(preset);
     }
 
     /// Pauses or resumes video streaming. Resuming clears stale in-flight accounting and forces
@@ -1044,5 +1064,66 @@ mod tests {
             abr.on_ack(s, Some(4.0), t + Duration::from_millis(12));
         }
         assert!(abr.target_bitrate_bps() > lowered);
+    }
+
+    #[test]
+    fn transport_aware_auto_profiles_and_set_preset_preserves_lan_hint() {
+        let mut lan = AbrController::new_with_transport(
+            QualityPreset::Auto,
+            Some(TransportHint::Direct),
+        );
+        assert_eq!(lan.transport_hint(), Some(TransportHint::Direct));
+        assert_eq!(lan.profile().max_height, 0);
+        assert_eq!(lan.target_fps(), 60);
+        assert_eq!(lan.target_bitrate_bps(), 10_000_000);
+        assert_eq!(lan.profile().max_bitrate_bps, 20_000_000);
+
+        // Toggle Auto -> Smooth -> Auto MUST preserve TransportHint::Direct!
+        lan.set_preset(QualityPreset::Smooth);
+        assert_eq!(lan.transport_hint(), Some(TransportHint::Direct));
+        assert_eq!(lan.profile().max_height, 720);
+        assert_eq!(lan.target_fps(), 30);
+        assert_eq!(lan.target_bitrate_bps(), 1_500_000);
+
+        lan.set_preset(QualityPreset::Auto);
+        assert_eq!(lan.transport_hint(), Some(TransportHint::Direct));
+        assert_eq!(lan.profile().max_height, 0);
+        assert_eq!(lan.target_fps(), 60);
+        assert_eq!(lan.target_bitrate_bps(), 10_000_000);
+        assert_eq!(lan.profile().max_bitrate_bps, 20_000_000);
+
+        // Slow-decode ladder from LAN Auto (2160p) steps down 2160 -> 1440 -> 1080 -> 720 -> 540.
+        let t0 = Instant::now();
+        let mut caps_seen = Vec::new();
+        for i in 0..24u64 {
+            let send_t = t0 + Duration::from_millis(i * 400);
+            let seq = lan.alloc_seq();
+            lan.on_media_frame_sent(seq, 25_000, i == 0, i == 0, send_t);
+            if lan.on_ack_sample(
+                AckSample {
+                    seq,
+                    decode_ms: Some(45.0),
+                    recv_at_us: Some(i * 400_000 + 1_000_000),
+                    bytes: Some(25_000),
+                },
+                send_t + Duration::from_millis(5),
+            ) {
+                caps_seen.push(lan.recommended_max_height());
+            }
+        }
+        assert_eq!(
+            caps_seen,
+            vec![Some(1440), Some(1080), Some(720), Some(540)]
+        );
+
+        // WAN / omitted Auto uses the 1440p / 5-12 Mbps profile.
+        for transport in [Some(TransportHint::P2p), Some(TransportHint::Relay), None] {
+            let wan = AbrController::new_with_transport(QualityPreset::Auto, transport);
+            assert_eq!(wan.transport_hint(), transport);
+            assert_eq!(wan.profile().max_height, 1440);
+            assert_eq!(wan.target_fps(), 60);
+            assert_eq!(wan.target_bitrate_bps(), 5_000_000);
+            assert_eq!(wan.profile().max_bitrate_bps, 12_000_000);
+        }
     }
 }

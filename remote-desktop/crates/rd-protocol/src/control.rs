@@ -49,6 +49,16 @@ pub enum QualityPreset {
     Native,
 }
 
+/// Transport path hint passed by the host on `session.start` so `QualityPreset::Auto`
+/// can select LAN-sharp vs WAN-adaptive profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportHint {
+    Direct,
+    P2p,
+    Relay,
+}
+
 /// Negotiated video codec for a viewer session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +223,8 @@ pub enum HostControlMessage {
         map_primary_modifier: bool,
         #[serde(default = "default_local_cursor")]
         local_cursor: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transport_hint: Option<TransportHint>,
     },
     #[serde(rename = "session.setMode", rename_all = "camelCase")]
     SessionSetMode { mode: SessionMode },
@@ -399,6 +411,27 @@ mod tests {
                 display_index: 0,
                 map_primary_modifier: true,
                 local_cursor: true,
+                transport_hint: Some(TransportHint::Direct),
+            },
+            HostControlMessage::SessionStart {
+                viewer_id: "viewer-2".into(),
+                mode: SessionMode::View,
+                quality: QualityPreset::Auto,
+                codec: VideoCodec::H264,
+                display_index: 0,
+                map_primary_modifier: false,
+                local_cursor: true,
+                transport_hint: Some(TransportHint::P2p),
+            },
+            HostControlMessage::SessionStart {
+                viewer_id: "viewer-3".into(),
+                mode: SessionMode::View,
+                quality: QualityPreset::Smooth,
+                codec: VideoCodec::Jpeg,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: false,
+                transport_hint: Some(TransportHint::Relay),
             },
             HostControlMessage::SessionSetMode { mode: SessionMode::View },
             HostControlMessage::SessionSetQuality { quality: QualityPreset::Crisp },
@@ -565,8 +598,35 @@ mod tests {
             legacy_start,
             HostControlMessage::SessionStart {
                 local_cursor: true,
+                transport_hint: None,
                 ..
             }
         ));
+
+        // Verify camelCase field name (`transportHint`) and lowercase enum variants.
+        for (hint, wire_val) in [
+            (TransportHint::Direct, "direct"),
+            (TransportHint::P2p, "p2p"),
+            (TransportHint::Relay, "relay"),
+        ] {
+            let msg = HostControlMessage::SessionStart {
+                viewer_id: "v-hint".into(),
+                mode: SessionMode::Control,
+                quality: QualityPreset::Auto,
+                codec: VideoCodec::H264,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: true,
+                transport_hint: Some(hint),
+            };
+            let json = serde_json::to_value(&msg).unwrap();
+            assert_eq!(json["transportHint"], wire_val);
+            let parsed: HostControlMessage = serde_json::from_value(json).unwrap();
+            assert_eq!(parsed, msg);
+        }
+
+        // Omitting `transportHint` omits the JSON key when serialized with `None`.
+        let no_hint_json = serde_json::to_value(&legacy_start).unwrap();
+        assert!(no_hint_json.get("transportHint").is_none());
     }
 }
