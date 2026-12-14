@@ -418,8 +418,9 @@ test('remote-desktop binary E2E: stdio handshake, 0600 Stream Bus, H.264 avcC+ID
 
     await waitFor(() => authenticated, 5000, '32-byte Stream Bus authentication')
     await waitFor(() => stdioMsgs.some((m) => m.type === 'rd.ready'), 5000, 'rd.ready')
+    const expectedMeta = JSON.parse(readFileSync(path.join(RD_DIR, 'native-plugin.json'), 'utf8'))
     const ready = stdioMsgs.find((m) => m.type === 'rd.ready')
-    assert.equal(ready.version, '1.0.0')
+    assert.equal(ready.version, expectedMeta.version)
     assert.equal(ready.permissions.screenRecording, true)
     assert.equal(ready.permissions.accessibility, true)
     assert.ok(Array.isArray(ready.displays) && ready.displays.length >= 1)

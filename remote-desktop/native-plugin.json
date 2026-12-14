@@ -1,7 +1,7 @@
 {
   "id": "sh.kettu.remote-desktop",
   "name": "Remote Desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "@kettu-labs",
   "official": true,
   "runtimeTier": 3,
@@ -42,7 +42,7 @@
     }
   },
   "releaseNotes": {
-    "en": "Initial release with macOS ScreenCaptureKit + VideoToolbox and Windows DXGI Desktop Duplication backends, OpenH264 and JPEG fallbacks, adaptive 4-tier quality control, and isolated macOS helper app packaging.",
-    "zh-CN": "首个正式版本：支持 macOS ScreenCaptureKit + VideoToolbox 与 Windows DXGI 桌面复制后端，内置 OpenH264 与 JPEG 兜底、四档自适应码率控制，以及独立的 macOS 权限隔离辅助应用打包。"
+    "en": "Fixed macOS main-thread CFRunLoop execution for live ScreenCaptureKit display capture, hardened display name fallback when NSScreen returns an empty localized name, and ensured strictly monotonic VideoToolbox presentation timestamps on keyframe replay.",
+    "zh-CN": "修复 macOS 主线程 CFRunLoop 调度以保障 ScreenCaptureKit 实时屏幕采集正常推流，加固 NSScreen 空显示器名称兜底回退，并确保关键帧重放时 VideoToolbox 时间戳严格单调递增。"
   }
 }

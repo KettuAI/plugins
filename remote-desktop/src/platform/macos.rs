@@ -38,6 +38,10 @@ type VTEncodedCallback = extern "C" fn(
 );
 
 extern "C" {
+    fn kettu_rd_macos_init_main_thread();
+    fn kettu_rd_macos_run_main_loop();
+    fn kettu_rd_macos_stop_main_loop();
+
     fn kettu_rd_macos_free_string(ptr: *mut c_char);
     fn kettu_rd_macos_free_bytes(ptr: *mut u8);
 
@@ -134,6 +138,22 @@ extern "C" {
     ) -> bool;
     fn kettu_rd_macos_key(keycode: u16, action: u8, modifier_flags: u64) -> bool;
     fn kettu_rd_macos_text(utf16_ptr: *const u16, utf16_len: usize) -> bool;
+}
+
+/// Initializes AppKit accessory activation policy and captures `CFRunLoopGetMain()` on the OS main thread.
+pub fn init_main_thread() {
+    unsafe { kettu_rd_macos_init_main_thread() };
+}
+
+/// Blocks the macOS OS main thread pumping `CFRunLoopRunInMode` so `ScreenCaptureKit` XPC callbacks
+/// and main-queue AppKit queries are serviced continuously until `stop_main_loop()` is called.
+pub fn run_main_loop() {
+    unsafe { kettu_rd_macos_run_main_loop() };
+}
+
+/// Signals `run_main_loop()` on the macOS OS main thread to exit cleanly.
+pub fn stop_main_loop() {
+    unsafe { kettu_rd_macos_stop_main_loop() };
 }
 
 /// VideoToolbox hardware H.264 encoder wrapper implementing `VideoEncoder`.
@@ -631,10 +651,14 @@ mod tests {
         let h = 180u32;
         let stride = (w as usize) * 4;
 
-        // Probing TCC and enumerating displays must NEVER crash even when TCC is denied.
+        // Probing TCC and enumerating displays must NEVER crash even when TCC is denied,
+        // and every enumerated display must carry a non-empty trimmed name.
         let backend = MacOsBackend::new();
         let _perms = backend.probe_permissions();
-        let _displays = backend.list_displays();
+        let displays = backend.list_displays();
+        for d in &displays {
+            assert!(!d.name.trim().is_empty(), "display name must never be empty");
+        }
 
         // Test VideoToolbox H.264 encoder (emits valid avcC + 4-byte BE AVCC keyframe & delta).
         if let Some(mut vt) = VideoToolboxH264Encoder::new(w, h, 30, 1_000_000) {
