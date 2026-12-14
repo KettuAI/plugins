@@ -14,15 +14,15 @@ use crate::encoder::{
 };
 use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
 use rd_abr::{
-    compute_target_dimensions_capped, AbrController, AckSample, FrameDecision, FrameDelta,
+    compute_target_dimensions_for_profile, AbrController, AckSample, FrameDecision, FrameDelta,
     FrameDirtyDetector, IdrReason,
 };
 use rd_ipc::{BusEvent, OpenPayload, StreamBusHandle, StreamSendError};
 use rd_protocol::{
     encode_control_message_bytes, encode_video_packet_bytes, ControlMessageDecoder, CursorShape,
     DisplayInfo, FrameKind, FrameTimingMetrics, HostControlMessage, NoticeCode,
-    PluginControlMessage, QualityPreset, RemoteDesktopInputEvent, SessionMode, VideoCodec,
-    VideoFrameHeader,
+    PluginControlMessage, QualityPreset, RemoteDesktopInputEvent, SessionMode, TransportHint,
+    VideoCodec, VideoFrameHeader,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -48,6 +48,7 @@ struct StartParams {
     display_index: u8,
     map_primary_modifier: bool,
     local_cursor: bool,
+    transport_hint: Option<TransportHint>,
 }
 
 #[derive(Debug)]
@@ -315,6 +316,7 @@ impl SessionManager {
             display_index,
             map_primary_modifier,
             local_cursor,
+            transport_hint,
         } = msg
         {
             if let Some(prev) = self.running.remove(viewer_key) {
@@ -329,6 +331,7 @@ impl SessionManager {
                 display_index,
                 map_primary_modifier,
                 local_cursor,
+                transport_hint,
             };
             let entry = self
                 .pending
@@ -804,7 +807,7 @@ impl EncoderWorkerHandle {
                                         }
                                         Ok(EncodeSubmitResult::Immediate(Some(encoded))) => {
                                             let _ = output_tx.send(AsyncEncodedOutput {
-                                                frame: encoded,
+                                                frame: Some(encoded),
                                                 meta,
                                                 encoded_at: Instant::now(),
                                             });
@@ -847,7 +850,7 @@ impl EncoderWorkerHandle {
                                                     )) = res
                                                     {
                                                         let _ = output_tx.send(AsyncEncodedOutput {
-                                                            frame: encoded,
+                                                            frame: Some(encoded),
                                                             meta: fb_meta,
                                                             encoded_at: Instant::now(),
                                                         });
@@ -902,12 +905,12 @@ impl EncoderWorkerHandle {
                                     });
                                     if let Some(Some(payload)) = encoded_jpeg {
                                         let _ = output_tx.send(AsyncEncodedOutput {
-                                            frame: EncodedFrame {
+                                            frame: Some(EncodedFrame {
                                                 avcc_config: None,
                                                 payload,
                                                 is_keyframe: true,
                                                 hardware_encoded: false,
-                                            },
+                                            }),
                                             meta,
                                             encoded_at: Instant::now(),
                                         });
@@ -1231,11 +1234,18 @@ impl ViewerPipeline {
             return true;
         }
 
+        let Some(encoded_frame) = out.frame else {
+            if self.pending_frame.is_some() {
+                self.flush_pending_frame();
+            }
+            return true;
+        };
+
         let send_start = Instant::now();
         let mut sent_config = false;
 
         if self.codec == VideoCodec::H264 {
-            if let Some(ref avcc) = out.frame.avcc_config {
+            if let Some(ref avcc) = encoded_frame.avcc_config {
                 let config_changed = self.last_sent_avcc.as_deref() != Some(avcc.as_slice());
                 if out.meta.emit_config || config_changed || self.last_sent_avcc.is_none() {
                     let cfg_seq = self.abr.alloc_seq();
@@ -1243,7 +1253,7 @@ impl ViewerPipeline {
                         FrameKind::H264Config,
                         out.meta.display_index,
                         out.meta.cursor_included,
-                        out.frame.hardware_encoded,
+                        encoded_frame.hardware_encoded,
                         cfg_seq,
                         out.meta.timestamp_us,
                         out.meta.width as u16,
@@ -1281,7 +1291,7 @@ impl ViewerPipeline {
         let frame_seq = self.abr.alloc_seq();
         let kind = match self.codec {
             VideoCodec::H264 => {
-                if out.frame.is_keyframe {
+                if encoded_frame.is_keyframe {
                     FrameKind::H264Key
                 } else {
                     FrameKind::H264Delta
@@ -1293,14 +1303,14 @@ impl ViewerPipeline {
             kind,
             out.meta.display_index,
             out.meta.cursor_included,
-            out.frame.hardware_encoded,
+            encoded_frame.hardware_encoded,
             frame_seq,
             out.meta.timestamp_us,
             out.meta.width as u16,
             out.meta.height as u16,
-            out.frame.payload.len() as u32,
+            encoded_frame.payload.len() as u32,
         );
-        let Ok(pkt_bytes) = encode_video_packet_bytes(&hdr, &out.frame.payload) else {
+        let Ok(pkt_bytes) = encode_video_packet_bytes(&hdr, &encoded_frame.payload) else {
             return true;
         };
         let wire_bytes = pkt_bytes.len() as u32;
@@ -1376,10 +1386,10 @@ impl ViewerPipeline {
 
     async fn reconfigure_target(&mut self, reason: IdrReason) {
         let disp = self.active_display();
-        let (new_w, new_h) = compute_target_dimensions_capped(
+        let (new_w, new_h) = compute_target_dimensions_for_profile(
             disp.width,
             disp.height,
-            self.abr.preset(),
+            self.abr.profile(),
             self.abr.recommended_max_height(),
         );
         let dims_changed = new_w != self.target_w || new_h != self.target_h;
@@ -1458,7 +1468,7 @@ async fn run_viewer_loop(
     ctrl_out_tx: mpsc::Sender<PluginControlMessage>,
     input_tx: mpsc::Sender<InputTaskCommand>,
 ) {
-    let abr = AbrController::new(start.quality);
+    let abr = AbrController::new_with_transport(start.quality, start.transport_hint);
     let initial_display = displays
         .iter()
         .find(|d| d.index == active_display_index)
@@ -1466,7 +1476,8 @@ async fn run_viewer_loop(
     let (src_w, src_h, disp_id) = initial_display
         .map(|d| (d.width, d.height, d.id))
         .unwrap_or((1280, 720, 1));
-    let (target_w, target_h) = compute_target_dimensions_capped(src_w, src_h, start.quality, None);
+    let (target_w, target_h) =
+        compute_target_dimensions_for_profile(src_w, src_h, abr.profile(), None);
 
     let (encoded_tx, mut encoded_rx) = mpsc::unbounded_channel::<AsyncEncodedOutput>();
     let encoder_worker =
@@ -1580,7 +1591,7 @@ async fn run_viewer_loop(
                     }
                     SessionCommand::Control(ctrl) => match ctrl {
                         HostControlMessage::SessionSetQuality { quality } => {
-                            pipeline.abr.set_quality(quality);
+                            pipeline.abr.set_preset(quality);
                             pipeline.reconfigure_target(IdrReason::Reconfigure).await;
                         }
                         HostControlMessage::SessionSelectDisplay { display_index } => {
@@ -1831,6 +1842,7 @@ mod tests {
             display_index: 0,
             map_primary_modifier: true,
             local_cursor: true,
+            transport_hint: None,
         })
         .unwrap();
         server_io
@@ -2095,6 +2107,7 @@ mod tests {
             display_index: 0,
             map_primary_modifier: true,
             local_cursor: true,
+            transport_hint: None,
         })
         .unwrap();
         server_io
@@ -2246,5 +2259,301 @@ mod tests {
 
         drop(server_io);
         let _ = tokio::time::timeout(Duration::from_secs(2), mgr_task).await;
+    }
+
+    struct StubRecordingEncoder {
+        width: u32,
+        height: u32,
+    }
+
+    impl VideoEncoder for StubRecordingEncoder {
+        fn is_hardware(&self) -> bool {
+            true
+        }
+        fn dimensions(&self) -> (u32, u32) {
+            (self.width, self.height)
+        }
+        fn update_bitrate(&mut self, _bitrate_bps: u32) {}
+        fn encode_bgra_with_options(
+            &mut self,
+            _bgra: &[u8],
+            _width: u32,
+            _height: u32,
+            _stride: usize,
+            _timestamp_us: u64,
+            options: EncodeOptions,
+        ) -> Result<Option<EncodedFrame>, String> {
+            Ok(Some(EncodedFrame {
+                avcc_config: None,
+                payload: vec![0, 0, 0, 2, 0x65, 0x88],
+                is_keyframe: options.force_keyframe,
+                hardware_encoded: true,
+            }))
+        }
+    }
+
+    struct RecordingCaptureStream {
+        configs: Arc<Mutex<Vec<(u32, u32, u32)>>>,
+    }
+
+    impl CaptureStream for RecordingCaptureStream {
+        fn reconfigure(
+            &mut self,
+            _display_id: u32,
+            width: u32,
+            height: u32,
+            fps: u32,
+            _local_cursor: bool,
+        ) -> Result<(), String> {
+            self.configs.lock().unwrap().push((width, height, fps));
+            Ok(())
+        }
+    }
+
+    type RecordedEncoderConfigs = Arc<Mutex<Vec<(u32, u32, u32, u32)>>>;
+    type RecordedCaptureConfigs = Arc<Mutex<Vec<(u32, u32, u32)>>>;
+
+    struct FourKRecordingBackend {
+        encoder_configs: RecordedEncoderConfigs,
+        capture_configs: RecordedCaptureConfigs,
+    }
+
+    impl FourKRecordingBackend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                encoder_configs: Arc::new(Mutex::new(Vec::new())),
+                capture_configs: Arc::new(Mutex::new(Vec::new())),
+            })
+        }
+    }
+
+    impl PlatformBackend for FourKRecordingBackend {
+        fn platform_name(&self) -> &'static str {
+            "test-4k"
+        }
+        fn hardware_encoder_available(&self) -> bool {
+            true
+        }
+        fn probe_permissions(&self) -> rd_protocol::PermissionsState {
+            rd_protocol::PermissionsState {
+                screen_recording: true,
+                accessibility: true,
+            }
+        }
+        fn request_permission(
+            &self,
+            _p: rd_protocol::PermissionKind,
+        ) -> (bool, rd_protocol::PermissionsState) {
+            (true, self.probe_permissions())
+        }
+        fn list_displays(&self) -> Vec<DisplayInfo> {
+            vec![DisplayInfo {
+                id: 1,
+                index: 0,
+                name: "4K Retina Display".into(),
+                width: 3840,
+                height: 2160,
+                scale_factor: 2.0,
+                primary: true,
+            }]
+        }
+        fn start_capture(
+            &self,
+            _display_id: u32,
+            width: u32,
+            height: u32,
+            fps: u32,
+            _local_cursor: bool,
+        ) -> Result<(Box<dyn CaptureStream>, mpsc::Receiver<CaptureEvent>), String> {
+            self.capture_configs.lock().unwrap().push((width, height, fps));
+            let (_tx, rx) = mpsc::channel(4);
+            Ok((
+                Box::new(RecordingCaptureStream {
+                    configs: Arc::clone(&self.capture_configs),
+                }),
+                rx,
+            ))
+        }
+        fn create_h264_encoder(
+            &self,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate_bps: u32,
+            _async_output_tx: Option<mpsc::UnboundedSender<AsyncEncodedOutput>>,
+        ) -> Option<Box<dyn VideoEncoder>> {
+            self.encoder_configs
+                .lock()
+                .unwrap()
+                .push((width, height, fps, bitrate_bps));
+            Some(Box::new(StubRecordingEncoder { width, height }))
+        }
+        fn cursor_state(&self, _display_id: u32) -> Option<(f64, f64, bool, CursorShape)> {
+            None
+        }
+        fn inject_input(
+            &self,
+            _display_id: u32,
+            _event: &RemoteDesktopInputEvent,
+            _map_primary_modifier: bool,
+        ) -> InputResult {
+            InputResult::Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn transport_hint_controls_auto_dimensions_and_persists_across_quality_toggles() {
+        async fn run_case(
+            transport_hint: Option<TransportHint>,
+            toggle_smooth_and_back: bool,
+        ) -> ((u32, u32), Vec<(u32, u32, u32, u32)>, Vec<(u32, u32, u32)>) {
+            let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+            let mut client = StreamBusClient::from_async_stream(client_io);
+            let backend = FourKRecordingBackend::new();
+            let mut mgr = SessionManager::new(backend.clone(), client.handle.clone());
+
+            let mgr_task = tokio::spawn(async move {
+                while let Some(ev) = client.events.recv().await {
+                    let done = matches!(ev, BusEvent::Disconnected { .. });
+                    mgr.handle_bus_event(ev).await;
+                    if done {
+                        break;
+                    }
+                }
+            });
+
+            for (sid, chan) in [(2u32, "rd/control"), (4u32, "rd/video")] {
+                let open = BusFrame {
+                    frame_type: BusFrameType::Open,
+                    stream_id: sid,
+                    payload: Bytes::from(
+                        encode_open_payload(&OpenPayload {
+                            host_id: None,
+                            plugin_id: None,
+                            channel: chan.into(),
+                            init_window: Some(1_048_576),
+                            meta: Some(BTreeMap::from([(
+                                "viewerId".into(),
+                                serde_json::Value::String("v-4k".into()),
+                            )])),
+                            peer_device_id: None,
+                            peer_device_name: None,
+                            via: None,
+                        })
+                        .unwrap(),
+                    ),
+                };
+                server_io
+                    .write_all(&encode_bus_frame(&open).unwrap())
+                    .await
+                    .unwrap();
+            }
+
+            let start_ctrl = encode_control_message(&HostControlMessage::SessionStart {
+                viewer_id: "v-4k".into(),
+                mode: SessionMode::View,
+                quality: QualityPreset::Auto,
+                codec: VideoCodec::H264,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: true,
+                transport_hint,
+            })
+            .unwrap();
+            server_io
+                .write_all(
+                    &encode_bus_frame(&BusFrame {
+                        frame_type: BusFrameType::Data,
+                        stream_id: 2,
+                        payload: Bytes::from(start_ctrl),
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            let mut bus_dec = BusFrameDecoder::new();
+            let mut ctrl_dec = ControlMessageDecoder::new();
+            let mut buf = vec![0u8; 32 * 1024];
+            let mut ready_dims: Option<(u32, u32)> = None;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while ready_dims.is_none() && Instant::now() < deadline {
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(50), server_io.read(&mut buf)).await
+                {
+                    for frame in bus_dec.push(&buf[..n]).unwrap() {
+                        if frame.frame_type == BusFrameType::Data && frame.stream_id == 2 {
+                            for msg in ctrl_dec
+                                .push::<PluginControlMessage>(&frame.payload)
+                                .unwrap()
+                            {
+                                if let PluginControlMessage::SessionReady { width, height, .. } = msg
+                                {
+                                    ready_dims = Some((width, height));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let ready_dims = ready_dims.expect("expected session.ready");
+
+            if toggle_smooth_and_back {
+                for quality in [QualityPreset::Smooth, QualityPreset::Auto] {
+                    let wire = encode_control_message(&HostControlMessage::SessionSetQuality {
+                        quality,
+                    })
+                    .unwrap();
+                    server_io
+                        .write_all(
+                            &encode_bus_frame(&BusFrame {
+                                frame_type: BusFrameType::Data,
+                                stream_id: 2,
+                                payload: Bytes::from(wire),
+                            })
+                            .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                }
+
+                let wait_until = Instant::now() + Duration::from_secs(3);
+                while backend.encoder_configs.lock().unwrap().len() < 3
+                    && Instant::now() < wait_until
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+
+            let enc_cfgs = backend.encoder_configs.lock().unwrap().clone();
+            let cap_cfgs = backend.capture_configs.lock().unwrap().clone();
+            drop(server_io);
+            let _ = tokio::time::timeout(Duration::from_secs(2), mgr_task).await;
+            (ready_dims, enc_cfgs, cap_cfgs)
+        }
+
+        // 1. Direct (LAN) Auto starts at native 3840x2160 @ 60 fps, 10 Mbps, and restores it after Smooth -> Auto.
+        let (lan_dims, lan_enc, lan_cap) = run_case(Some(TransportHint::Direct), true).await;
+        assert_eq!(lan_dims, (3840, 2160));
+        assert_eq!(
+            lan_enc,
+            vec![
+                (3840, 2160, 60, 10_000_000),
+                (1280, 720, 30, 1_500_000),
+                (3840, 2160, 60, 10_000_000),
+            ]
+        );
+        assert_eq!(
+            lan_cap,
+            vec![(3840, 2160, 60), (1280, 720, 30), (3840, 2160, 60)]
+        );
+
+        // 2. P2P / Relay / omitted Auto cap at 2560x1440 @ 60 fps, 5 Mbps.
+        for hint in [Some(TransportHint::P2p), Some(TransportHint::Relay), None] {
+            let (wan_dims, wan_enc, wan_cap) = run_case(hint, false).await;
+            assert_eq!(wan_dims, (2560, 1440));
+            assert_eq!(wan_enc, vec![(2560, 1440, 60, 5_000_000)]);
+            assert_eq!(wan_cap, vec![(2560, 1440, 60)]);
+        }
     }
 }

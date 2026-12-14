@@ -16,7 +16,7 @@ pub use control::{
     ControlMessageDecoder, CursorShape, DisplayInfo, FrameTimingMetrics, HostControlMessage,
     IdrReasonCounts, KeyAction, ModifierKey, MouseButton, MouseButtonAction, NoticeCode,
     PermissionsState, PluginControlMessage, QualityPreset, RemoteDesktopInputEvent, SessionMode,
-    VideoCodec, CONTROL_HEADER_BYTES, MAX_CONTROL_MESSAGE_BYTES,
+    TransportHint, VideoCodec, CONTROL_HEADER_BYTES, MAX_CONTROL_MESSAGE_BYTES,
 };
 pub use stdio::{
     HostStdioMessage, PermissionKind, PluginStdioMessage, StreamBusHandshake, PLUGIN_ID,

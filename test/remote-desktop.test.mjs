@@ -661,6 +661,7 @@ test('remote-desktop binary E2E: stdio handshake, 0600 Stream Bus, H.264 avcC+ID
           codec: 'jpeg',
           displayIndex: 0,
           mapPrimaryModifier: true,
+          transportHint: 'relay',
         }),
       ),
     )

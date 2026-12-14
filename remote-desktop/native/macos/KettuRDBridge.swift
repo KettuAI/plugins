@@ -621,6 +621,42 @@ private final class VTH264Encoder {
     private var nominalBitrateBps: UInt32
     private var refineBoostActive: Bool = false
 
+    private static func copyCFProperty(_ session: VTCompressionSession, key: CFString) -> CFTypeRef? {
+        var unmanaged: Unmanaged<CFTypeRef>?
+        let status = withUnsafeMutablePointer(to: &unmanaged) { ptr in
+            VTSessionCopyProperty(
+                session,
+                key: key,
+                allocator: kCFAllocatorDefault,
+                valueOut: ptr
+            )
+        }
+        guard status == noErr else {
+            return nil
+        }
+        return unmanaged?.takeRetainedValue()
+    }
+
+    private static func copyBoolProperty(_ session: VTCompressionSession, key: CFString) -> Bool? {
+        guard let val = copyCFProperty(session, key: key) else {
+            return nil
+        }
+        if CFGetTypeID(val) == CFBooleanGetTypeID() {
+            return CFBooleanGetValue((val as! CFBoolean))
+        }
+        if let num = val as? NSNumber {
+            return num.boolValue
+        }
+        return nil
+    }
+
+    private static func copyStringProperty(_ session: VTCompressionSession, key: CFString) -> String? {
+        guard let val = copyCFProperty(session, key: key) else {
+            return nil
+        }
+        return val as? String
+    }
+
     init?(
         width: UInt32,
         height: UInt32,
@@ -633,7 +669,7 @@ private final class VTH264Encoder {
         self.height = Int32(max(height & ~1, 16))
         self.callback = callback
         self.userData = userData
-        self.nominalBitrateBps = max(bitrateBps, 200_000)
+        self.nominalBitrateBps = min(max(bitrateBps, 200_000), 40_000_000)
 
         let srcAttrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
@@ -642,33 +678,65 @@ private final class VTH264Encoder {
             kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
         ]
 
-        var primarySpec: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
-        ]
+        var created: VTCompressionSession?
+        var status: OSStatus = kVTCouldNotFindVideoEncoderErr
+        var requiredHardware = false
+
+        // 1. Prefer hardware-accelerated low-latency rate control (Apple Silicon RTVC / macOS 11.3+).
         if #available(macOS 11.3, *) {
-            primarySpec[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true
+            let hwLowLatencySpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue!,
+            ]
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: self.width,
+                height: self.height,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: hwLowLatencySpec as CFDictionary,
+                imageBufferAttributes: srcAttrs as CFDictionary,
+                compressedDataAllocator: nil,
+                outputCallback: vtOutputCallback,
+                refcon: nil,
+                compressionSessionOut: &created
+            )
+            if status == noErr && created != nil {
+                requiredHardware = true
+            }
         }
 
-        var created: VTCompressionSession?
-        var status = VTCompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            width: self.width,
-            height: self.height,
-            codecType: kCMVideoCodecType_H264,
-            encoderSpecification: primarySpec as CFDictionary,
-            imageBufferAttributes: srcAttrs as CFDictionary,
-            compressedDataAllocator: nil,
-            outputCallback: vtOutputCallback,
-            refcon: nil,
-            compressionSessionOut: &created
-        )
-
-        // Fallback without EnableLowLatencyRateControl on virtualized software-only macOS hosts.
+        // 2. Hardware-accelerated H.264 without low-latency rate control (older hardware encoders).
         if status != noErr || created == nil {
-            let fallbackSpec: [CFString: Any] = [
-                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+            let hwSpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
             ]
             created = nil
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: self.width,
+                height: self.height,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: hwSpec as CFDictionary,
+                imageBufferAttributes: srcAttrs as CFDictionary,
+                compressedDataAllocator: nil,
+                outputCallback: vtOutputCallback,
+                refcon: nil,
+                compressionSessionOut: &created
+            )
+            if status == noErr && created != nil {
+                requiredHardware = true
+            }
+        }
+
+        // 3. Fallback without RequireHardwareAcceleratedVideoEncoder on virtualized software-only macOS hosts.
+        if status != noErr || created == nil {
+            let fallbackSpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+            ]
+            created = nil
+            requiredHardware = false
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
                 width: self.width,
@@ -686,19 +754,6 @@ private final class VTH264Encoder {
         guard status == noErr, let vt = created else {
             return nil
         }
-
-        var hwFlag: CFTypeRef?
-        var hwUsed = false
-        if VTSessionCopyProperty(
-            vt,
-            key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-            allocator: kCFAllocatorDefault,
-            valueOut: &hwFlag
-        ) == noErr, let flag = hwFlag as? Bool {
-            hwUsed = flag
-        }
-        self.isHardware = hwUsed
-        self.session = vt
 
         // Configure ultra-low-latency, zero-B-frame, zero-reordering, zero-delay-count real-time H.264.
         VTSessionSetProperty(vt, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
@@ -734,8 +789,28 @@ private final class VTH264Encoder {
             value: NSNumber(value: 0.0)
         )
 
-        applyBitrateProperties(vt: vt, bitrateBps: self.nominalBitrateBps)
+        Self.applyBitrateProperties(vt: vt, bitrateBps: self.nominalBitrateBps)
         VTCompressionSessionPrepareToEncodeFrames(vt)
+
+        // Query hardware acceleration status AFTER configuring properties and preparing the session.
+        // Note: Apple Silicon's hardware low-latency RTVC encoder (`...h264.rtvc`) returns
+        // `kVTPropertyNotSupportedErr` for `UsingHardwareAcceleratedVideoEncoder`, even when created
+        // with `RequireHardwareAcceleratedVideoEncoder = true`; verify via `requiredHardware` + `EncoderID`.
+        let hwUsed: Bool
+        if let reportedHw = Self.copyBoolProperty(
+            vt,
+            key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder
+        ) {
+            hwUsed = reportedHw
+        } else if requiredHardware {
+            let encoderId = Self.copyStringProperty(vt, key: kVTVideoEncoderSpecification_EncoderID) ?? ""
+            hwUsed = !encoderId.lowercased().hasSuffix(".sw")
+        } else {
+            hwUsed = false
+        }
+
+        self.isHardware = hwUsed
+        self.session = vt
         self.pixelBufferPool = VTCompressionSessionGetPixelBufferPool(vt)
     }
 
@@ -748,16 +823,21 @@ private final class VTH264Encoder {
         }
     }
 
-    private func applyBitrateProperties(vt: VTCompressionSession, bitrateBps: UInt32) {
-        let clamped = max(Int(bitrateBps), 200_000)
+    private static func applyBitrateProperties(
+        vt: VTCompressionSession,
+        bitrateBps: UInt32,
+        burstMultiplier: Double = 1.5,
+        windowSec: Double = 1.0
+    ) {
+        let clamped = min(max(Int(bitrateBps), 200_000), 40_000_000)
         VTSessionSetProperty(
             vt,
             key: kVTCompressionPropertyKey_AverageBitRate,
             value: NSNumber(value: clamped)
         )
-        // Tighten DataRateLimits to 0.5 s window with 1.2x burst cap to prevent micro-bursts.
-        let windowSec = 0.5
-        let bytesPerWindow = (Double(clamped) / 8.0) * 1.2 * windowSec
+        // Use a 1.0 s window with burst headroom so high-bitrate 1440p/2160p Retina keyframes
+        // and static-screen sharpen frames are not clipped by an overly tight rate cap.
+        let bytesPerWindow = (Double(clamped) / 8.0) * burstMultiplier * windowSec
         let limits: [NSNumber] = [NSNumber(value: bytesPerWindow), NSNumber(value: windowSec)]
         VTSessionSetProperty(
             vt,
@@ -768,10 +848,13 @@ private final class VTH264Encoder {
 
     func updateBitrate(_ bitrateBps: UInt32) {
         guard let vt = session else { return }
-        let clamped = max(bitrateBps, 200_000)
+        let clamped = min(max(bitrateBps, 200_000), 40_000_000)
+        if clamped == nominalBitrateBps && !refineBoostActive {
+            return
+        }
         nominalBitrateBps = clamped
         refineBoostActive = false
-        applyBitrateProperties(vt: vt, bitrateBps: clamped)
+        Self.applyBitrateProperties(vt: vt, bitrateBps: clamped)
     }
 
     /// Submits a `CVPixelBuffer` directly into VideoToolbox asynchronously (zero CPU copy,
@@ -789,11 +872,17 @@ private final class VTH264Encoder {
         guard pbW == self.width && pbH == self.height else { return false }
 
         if qualityRefine && !forceKeyframe {
-            let boosted = min(max(nominalBitrateBps &* 2, 2_500_000), 30_000_000)
-            applyBitrateProperties(vt: vt, bitrateBps: boosted)
+            let doubled = UInt64(nominalBitrateBps) * 2
+            let boosted = UInt32(min(max(doubled, 4_000_000), 40_000_000))
+            Self.applyBitrateProperties(
+                vt: vt,
+                bitrateBps: boosted,
+                burstMultiplier: 2.0,
+                windowSec: 1.0
+            )
             refineBoostActive = true
         } else if refineBoostActive {
-            applyBitrateProperties(vt: vt, bitrateBps: nominalBitrateBps)
+            Self.applyBitrateProperties(vt: vt, bitrateBps: nominalBitrateBps)
             refineBoostActive = false
         }
 
@@ -883,8 +972,14 @@ private final class VTH264Encoder {
     fileprivate func handleEncodedSample(
         frameTag: UInt64,
         status: OSStatus,
+        infoFlags: VTEncodeInfoFlags,
         sampleBuffer: CMSampleBuffer?
     ) {
+        if status == noErr && (infoFlags.contains(.frameDropped) || sampleBuffer == nil) {
+            // Benign rate-control drop (encoder reference chain remains intact): status = 1.
+            callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, 1)
+            return
+        }
         guard status == noErr, let sampleBuffer, CMSampleBufferDataIsReady(sampleBuffer) else {
             callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, status == noErr ? -1 : status)
             return
@@ -965,13 +1060,14 @@ private final class VTH264Encoder {
 }
 
 private let vtOutputCallback: VTCompressionOutputCallback = {
-    _, sourceFrameRefCon, status, _, sampleBuffer in
+    _, sourceFrameRefCon, status, infoFlags, sampleBuffer in
     guard let refcon = sourceFrameRefCon else { return }
     // Balances Unmanaged.passRetained(frameRef) and releases the retained CVPixelBuffer upon scope exit.
     let frameRef = Unmanaged<VTFrameRef>.fromOpaque(refcon).takeRetainedValue()
     frameRef.encoder.handleEncodedSample(
         frameTag: frameRef.frameTag,
         status: status,
+        infoFlags: infoFlags,
         sampleBuffer: sampleBuffer
     )
 }

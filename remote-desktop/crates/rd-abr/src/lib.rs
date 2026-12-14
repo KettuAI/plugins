@@ -11,5 +11,6 @@ pub use controller::{
 };
 pub use dirty::{FrameDelta, FrameDirtyDetector};
 pub use preset::{
-    compute_target_dimensions, compute_target_dimensions_capped, preset_profile, QualityProfile,
+    compute_target_dimensions, compute_target_dimensions_capped, compute_target_dimensions_for,
+    compute_target_dimensions_for_profile, preset_profile, preset_profile_for, QualityProfile,
 };

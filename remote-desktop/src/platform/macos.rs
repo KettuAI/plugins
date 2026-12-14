@@ -247,6 +247,8 @@ impl Drop for RetainedPixelBuffer {
     }
 }
 
+type VtSyncReply = (u64, Result<Option<EncodedFrame>, String>);
+
 enum VtOutputSink {
     /// Truly asynchronous session mode: VideoToolbox completion thread pushes straight to Tokio channel.
     Async {
@@ -254,9 +256,7 @@ enum VtOutputSink {
         pending_meta: Mutex<HashMap<u64, FrameEncodeMeta>>,
     },
     /// Synchronous caller / unit-test mode: awaits async VT callback via a std channel (no `CompleteFrames`).
-    Sync {
-        tx: Mutex<std_mpsc::Sender<(u64, Result<EncodedFrame, String>)>>,
-    },
+    Sync { tx: Mutex<std_mpsc::Sender<VtSyncReply>> },
 }
 
 struct VtCallbackCtx {
@@ -283,8 +283,10 @@ extern "C" fn vt_async_trampoline(
     let ctx = unsafe { &*(user_data as *const VtCallbackCtx) };
     let encoded_at = Instant::now();
 
-    let result: Result<EncodedFrame, String> = if status != 0 || avcc_ptr.is_null() || avcc_len == 0
-    {
+    let result: Result<Option<EncodedFrame>, String> = if status == 1 {
+        // Benign rate-control drop from VideoToolbox (encoder DPB intact).
+        Ok(None)
+    } else if status != 0 || avcc_ptr.is_null() || avcc_len == 0 {
         Err(format!("VideoToolbox async encode failed (status={status})"))
     } else {
         let sample = unsafe { std::slice::from_raw_parts(avcc_ptr, avcc_len) }.to_vec();
@@ -304,12 +306,12 @@ extern "C" fn vt_async_trampoline(
                 avcc_config = last.clone();
             }
         }
-        Ok(EncodedFrame {
+        Ok(Some(EncodedFrame {
             avcc_config,
             payload: sample,
             is_keyframe,
             hardware_encoded: is_hardware,
-        })
+        }))
     };
 
     match &ctx.sink {
@@ -318,7 +320,11 @@ extern "C" fn vt_async_trampoline(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&frame_tag);
-            if let (Ok(frame), Some(meta)) = (result, meta) {
+            if let Some(meta) = meta {
+                let frame = match result {
+                    Ok(frame) => frame,
+                    Err(_) => None,
+                };
                 let _ = tx.send(AsyncEncodedOutput {
                     frame,
                     meta,
@@ -338,7 +344,7 @@ extern "C" fn vt_async_trampoline(
 pub struct VideoToolboxH264Encoder {
     handle: *mut c_void,
     ctx_ptr: *mut VtCallbackCtx,
-    sync_rx: Option<std_mpsc::Receiver<(u64, Result<EncodedFrame, String>)>>,
+    sync_rx: Option<std_mpsc::Receiver<VtSyncReply>>,
     width: u32,
     height: u32,
     is_hardware: bool,
@@ -485,7 +491,7 @@ impl VideoEncoder for VideoToolboxH264Encoder {
                 return Err("VideoToolbox async output timed out".into());
             }
             match rx.recv_timeout(rem) {
-                Ok((got_tag, res)) if got_tag == tag => return res.map(Some),
+                Ok((got_tag, res)) if got_tag == tag => return res,
                 Ok(_) => continue,
                 Err(_) => return Err("VideoToolbox async output timed out".into()),
             }
@@ -526,7 +532,7 @@ impl VideoEncoder for VideoToolboxH264Encoder {
                         }
                         match rx.recv_timeout(rem) {
                             Ok((got_tag, res)) if got_tag == tag => {
-                                return res.map(|f| EncodeSubmitResult::Immediate(Some(f)));
+                                return res.map(EncodeSubmitResult::Immediate);
                             }
                             Ok(_) => continue,
                             Err(_) => return Err("VideoToolbox pixel-buffer async timeout".into()),
@@ -787,7 +793,7 @@ pub struct MacOsBackend {
 
 impl MacOsBackend {
     pub fn new() -> Self {
-        let hw_probe = VideoToolboxH264Encoder::new(320, 180, 30, 500_000, None)
+        let hw_probe = VideoToolboxH264Encoder::new(640, 360, 30, 1_000_000, None)
             .map(|enc| enc.is_hardware())
             .unwrap_or(false);
         Self {
@@ -1232,10 +1238,14 @@ mod tests {
                 }
             }
             assert_eq!(outputs.len(), 10, "all 10 async VT frames must arrive");
-            assert!(outputs[0].frame.is_keyframe, "frame 0 must be IDR");
+            assert!(
+                outputs[0].frame.as_ref().expect("frame 0 encoded").is_keyframe,
+                "frame 0 must be IDR"
+            );
             for (idx, out) in outputs.iter().enumerate().skip(1) {
+                let frame = out.frame.as_ref().expect("delta frame encoded");
                 assert!(
-                    !out.frame.is_keyframe,
+                    !frame.is_keyframe,
                     "frame {idx} at {:.1}s MUST NOT trigger a 5s periodic IDR",
                     out.meta.timestamp_us as f64 / 1_000_000.0
                 );
