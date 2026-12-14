@@ -12,18 +12,19 @@ pub use avcc::{
     NAL_SPS,
 };
 pub use control::{
-    encode_control_message, ControlDecodeError, ControlMessageDecoder, CursorShape, DisplayInfo,
-    HostControlMessage, KeyAction, ModifierKey, MouseButton, MouseButtonAction, NoticeCode,
+    encode_control_message, encode_control_message_bytes, ControlDecodeError,
+    ControlMessageDecoder, CursorShape, DisplayInfo, FrameTimingMetrics, HostControlMessage,
+    IdrReasonCounts, KeyAction, ModifierKey, MouseButton, MouseButtonAction, NoticeCode,
     PermissionsState, PluginControlMessage, QualityPreset, RemoteDesktopInputEvent, SessionMode,
-    VideoCodec, CONTROL_HEADER_BYTES, MAX_CONTROL_MESSAGE_BYTES,
+    TransportHint, VideoCodec, CONTROL_HEADER_BYTES, MAX_CONTROL_MESSAGE_BYTES,
 };
 pub use stdio::{
     HostStdioMessage, PermissionKind, PluginStdioMessage, StreamBusHandshake, PLUGIN_ID,
     PLUGIN_PROTOCOL_VERSION, PLUGIN_VERSION,
 };
 pub use video::{
-    decode_video_header, encode_video_header, encode_video_packet, FrameKind, VideoFrameHeader,
-    VideoPacket, VideoPacketDecoder, VideoProtocolError, FLAG_CURSOR_INCLUDED,
-    FLAG_HARDWARE_ENCODED, MAX_DISPLAY_INDEX, MAX_VIDEO_PAYLOAD_BYTES, VIDEO_HEADER_BYTES,
-    VIDEO_PROTOCOL_VERSION,
+    decode_video_header, encode_video_header, encode_video_packet, encode_video_packet_bytes,
+    FrameKind, VideoFrameHeader, VideoPacket, VideoPacketDecoder, VideoProtocolError,
+    FLAG_CURSOR_INCLUDED, FLAG_HARDWARE_ENCODED, MAX_DISPLAY_INDEX, MAX_VIDEO_PAYLOAD_BYTES,
+    VIDEO_HEADER_BYTES, VIDEO_PROTOCOL_VERSION,
 };

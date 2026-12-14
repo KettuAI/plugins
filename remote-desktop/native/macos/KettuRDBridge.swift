@@ -81,7 +81,7 @@ public func kettu_rd_macos_stop_main_loop() {
     DispatchQueue.main.async {}
 }
 
-// MARK: - Memory helpers
+// MARK: - Memory & CVPixelBuffer Helpers
 
 @_cdecl("kettu_rd_macos_free_string")
 public func kettu_rd_macos_free_string(_ ptr: UnsafeMutablePointer<CChar>?) {
@@ -95,6 +95,42 @@ public func kettu_rd_macos_free_bytes(_ ptr: UnsafeMutablePointer<UInt8>?) {
     if let ptr {
         free(ptr)
     }
+}
+
+/// Releases a `CVPixelBuffer` previously retained via `Unmanaged.passRetained`.
+@_cdecl("kettu_rd_macos_pixel_buffer_release")
+public func kettu_rd_macos_pixel_buffer_release(_ ptr: UnsafeMutableRawPointer?) {
+    guard let ptr else { return }
+    Unmanaged<CVPixelBuffer>.fromOpaque(ptr).release()
+}
+
+/// Locks a retained `CVPixelBuffer` for read-only CPU access (used only for fallback encoders/hashing).
+@_cdecl("kettu_rd_macos_pixel_buffer_lock_bgra")
+public func kettu_rd_macos_pixel_buffer_lock_bgra(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ outData: UnsafeMutablePointer<UnsafePointer<UInt8>?>?,
+    _ outStride: UnsafeMutablePointer<Int>?
+) -> Bool {
+    guard let ptr else { return false }
+    let pb = Unmanaged<CVPixelBuffer>.fromOpaque(ptr).takeUnretainedValue()
+    guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else {
+        return false
+    }
+    guard let base = CVPixelBufferGetBaseAddress(pb) else {
+        CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+        return false
+    }
+    outData?.pointee = UnsafePointer(base.assumingMemoryBound(to: UInt8.self))
+    outStride?.pointee = CVPixelBufferGetBytesPerRow(pb)
+    return true
+}
+
+/// Unlocks a `CVPixelBuffer` previously locked by `kettu_rd_macos_pixel_buffer_lock_bgra`.
+@_cdecl("kettu_rd_macos_pixel_buffer_unlock")
+public func kettu_rd_macos_pixel_buffer_unlock(_ ptr: UnsafeMutableRawPointer?) {
+    guard let ptr else { return }
+    let pb = Unmanaged<CVPixelBuffer>.fromOpaque(ptr).takeUnretainedValue()
+    CVPixelBufferUnlockBaseAddress(pb, .readOnly)
 }
 
 // MARK: - TCC Permissions
@@ -161,8 +197,6 @@ public func kettu_rd_macos_list_displays() -> UnsafeMutablePointer<CChar>? {
         return strdup("[]")
     }
 
-    // Build lookup map of localized screen names and scale factors from NSScreen on the main thread
-    // without failing if AppKit has not initialized a full window server session.
     let screenNames: [CGDirectDisplayID: (String, Double)] = runOnMainIfActive {
         var map: [CGDirectDisplayID: (String, Double)] = [:]
         for screen in NSScreen.screens {
@@ -174,7 +208,6 @@ public func kettu_rd_macos_list_displays() -> UnsafeMutablePointer<CChar>? {
         return map
     }
 
-    // Order primary display first, followed by secondary displays deterministically.
     let sortedIds = ids.prefix(Int(displayCount)).sorted { lhs, rhs in
         let lMain = CGDisplayIsMain(lhs) != 0
         let rMain = CGDisplayIsMain(rhs) != 0
@@ -219,17 +252,20 @@ public func kettu_rd_macos_list_displays() -> UnsafeMutablePointer<CChar>? {
     return strdup(str)
 }
 
-// MARK: - ScreenCaptureKit Capture Stream
+// MARK: - ScreenCaptureKit Zero-Copy Capture Stream
 
 /// C callback delivered on every completed video frame or stream error.
-/// `status == 0`: valid BGRA frame; `status == 1`: permission lost / stream stopped.
+/// `retained_pixel_buffer`: owned `CVPixelBufferRef` (`CFRelease` via `kettu_rd_macos_pixel_buffer_release`).
+/// `dirty_state`: `-1` = unknown (fallback hash), `0` = unchanged, `1` = dirty rects present.
+/// `status`: `0` = ok, `1` = permission lost / stream stopped.
 public typealias CaptureFrameCallback = @convention(c) (
     UnsafeMutableRawPointer?, // user_data
-    UnsafePointer<UInt8>?,    // bgra_data
+    UnsafeMutableRawPointer?, // retained_pixel_buffer
     UInt32,                   // width
     UInt32,                   // height
-    Int,                      // stride
     UInt64,                   // timestamp_us
+    Int32,                    // dirty_state (-1 = unknown, 0 = unchanged, 1 = dirty)
+    Bool,                     // cursor_included
     Int32                     // status (0 = ok, 1 = permission_lost/stopped)
 ) -> Void
 
@@ -244,12 +280,15 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
     private var targetWidth: Int
     private var targetHeight: Int
     private var targetFps: Int
+    private var showsCursor: Bool
+    private var emittedFirstFrame = false
 
     init(
         displayId: CGDirectDisplayID,
         width: Int,
         height: Int,
         fps: Int,
+        showsCursor: Bool,
         callback: CaptureFrameCallback,
         userData: UnsafeMutableRawPointer?
     ) {
@@ -257,6 +296,7 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         self.targetWidth = max(width & ~1, 16)
         self.targetHeight = max(height & ~1, 16)
         self.targetFps = max(fps, 1)
+        self.showsCursor = showsCursor
         self.callback = callback
         self.userData = userData
         super.init()
@@ -266,6 +306,10 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         guard CGPreflightScreenCaptureAccess() else {
             return false
         }
+        lock.lock()
+        emittedFirstFrame = false
+        lock.unlock()
+
         let sem = DispatchSemaphore(value: 0)
         var startedOk = false
 
@@ -319,7 +363,7 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         return startedOk
     }
 
-    func reconfigure(displayId: CGDirectDisplayID, width: Int, height: Int, fps: Int) -> Bool {
+    func reconfigure(displayId: CGDirectDisplayID, width: Int, height: Int, fps: Int, showsCursor: Bool) -> Bool {
         lock.lock()
         let isStopped = stopped
         let currentStream = stream
@@ -328,6 +372,8 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         targetWidth = max(width & ~1, 16)
         targetHeight = max(height & ~1, 16)
         targetFps = max(fps, 1)
+        self.showsCursor = showsCursor
+        emittedFirstFrame = false
         lock.unlock()
 
         if isStopped { return false }
@@ -377,12 +423,19 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
     }
 
     private func makeConfig() -> SCStreamConfiguration {
+        lock.lock()
+        let w = targetWidth
+        let h = targetHeight
+        let fps = targetFps
+        let showCur = showsCursor
+        lock.unlock()
+
         let cfg = SCStreamConfiguration()
-        cfg.width = targetWidth
-        cfg.height = targetHeight
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(targetFps, 1)))
+        cfg.width = w
+        cfg.height = h
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(fps, 1)))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.showsCursor = true
+        cfg.showsCursor = showCur
         cfg.queueDepth = 3
         cfg.capturesAudio = false
         return cfg
@@ -397,26 +450,53 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
 
         lock.lock()
         let isStopped = stopped
+        let cursorIncluded = showsCursor
+        let wasFirstEmitted = emittedFirstFrame
         lock.unlock()
         if isStopped { return }
 
+        var dirtyState: Int32 = -1
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-           let first = attachments.first,
-           let statusRaw = first[.status] as? Int,
-           let frameStatus = SCFrameStatus(rawValue: statusRaw),
-           frameStatus != .complete
+           let first = attachments.first
         {
-            return
+            if let statusRaw = first[.status] as? Int,
+               let frameStatus = SCFrameStatus(rawValue: statusRaw),
+               frameStatus != .complete
+            {
+                return
+            }
+
+            // Leverage `SCStreamFrameInfo.dirtyRects` so static/unchanged frames bypass CPU pixel
+            // hashing and full-frame copies completely.
+            if wasFirstEmitted, let rawDirty = first[.dirtyRects] as? [Any] {
+                var anyNonEmpty = false
+                for item in rawDirty {
+                    if let dict = item as? NSDictionary,
+                       let rect = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                       !rect.isEmpty && rect.size.width > 0 && rect.size.height > 0
+                    {
+                        anyNonEmpty = true
+                        break
+                    }
+                }
+                dirtyState = anyNonEmpty ? 1 : 0
+                if dirtyState == 0 {
+                    return
+                }
+            }
         }
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
-        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
+        if !wasFirstEmitted {
+            lock.lock()
+            emittedFirstFrame = true
+            lock.unlock()
+            dirtyState = 1
+        }
+
         let width = UInt32(CVPixelBufferGetWidth(pixelBuffer))
         let height = UInt32(CVPixelBufferGetHeight(pixelBuffer))
-        let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let tsUs: UInt64
         if CMTIME_IS_VALID(pts) && pts.timescale > 0 {
@@ -426,8 +506,9 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
             tsUs = monotonicMicros()
         }
 
-        let ptr = base.assumingMemoryBound(to: UInt8.self)
-        callback(userData, ptr, width, height, stride, tsUs, 0)
+        // Zero-copy handoff: CFRetain the CVPixelBuffer and deliver the handle directly to Rust.
+        let retainedPtr = Unmanaged.passRetained(pixelBuffer).toOpaque()
+        callback(userData, retainedPtr, width, height, tsUs, dirtyState, cursorIncluded, 0)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -435,7 +516,7 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         let isStopped = stopped
         lock.unlock()
         if isStopped { return }
-        callback(userData, nil, 0, 0, 0, monotonicMicros(), 1)
+        callback(userData, nil, 0, 0, monotonicMicros(), -1, true, 1)
     }
 }
 
@@ -449,6 +530,7 @@ public func kettu_rd_macos_capture_create(
     _ width: UInt32,
     _ height: UInt32,
     _ fps: UInt32,
+    _ showsCursor: Bool,
     _ callback: CaptureFrameCallback,
     _ userData: UnsafeMutableRawPointer?
 ) -> UnsafeMutableRawPointer? {
@@ -457,6 +539,7 @@ public func kettu_rd_macos_capture_create(
         width: Int(width),
         height: Int(height),
         fps: Int(fps),
+        showsCursor: showsCursor,
         callback: callback,
         userData: userData
     )
@@ -472,7 +555,8 @@ public func kettu_rd_macos_capture_reconfigure(
     _ displayId: UInt32,
     _ width: UInt32,
     _ height: UInt32,
-    _ fps: UInt32
+    _ fps: UInt32,
+    _ showsCursor: Bool
 ) -> Bool {
     guard let handle else { return false }
     let session = Unmanaged<SCCaptureSession>.fromOpaque(handle).takeUnretainedValue()
@@ -480,7 +564,8 @@ public func kettu_rd_macos_capture_reconfigure(
         displayId: displayId,
         width: Int(width),
         height: Int(height),
-        fps: Int(fps)
+        fps: Int(fps),
+        showsCursor: showsCursor
     )
 }
 
@@ -491,11 +576,13 @@ public func kettu_rd_macos_capture_destroy(_ handle: UnsafeMutableRawPointer?) {
     session.stop()
 }
 
-// MARK: - VideoToolbox Hardware H.264 Encoder (Zero B-Frames, Native AVCC Output)
+// MARK: - VideoToolbox Truly Asynchronous Hardware H.264 Encoder
 
-/// C callback invoked synchronously during `kettu_rd_macos_vt_encode_bgra` before it returns.
+/// Persistent asynchronous C callback invoked by VideoToolbox when an encoded access unit is ready.
+/// `status == 0` indicates valid encoded output; non-zero indicates encoder error or dropped frame.
 public typealias VTEncodedCallback = @convention(c) (
     UnsafeMutableRawPointer?, // user_data
+    UInt64,                   // frame_tag
     UnsafePointer<UInt8>?,    // avcc_sample_ptr (4-byte BE length-prefixed AVCC access unit)
     Int,                      // avcc_sample_len
     UnsafePointer<UInt8>?,    // sps_ptr (nullable when not keyframe)
@@ -503,26 +590,87 @@ public typealias VTEncodedCallback = @convention(c) (
     UnsafePointer<UInt8>?,    // pps_ptr (nullable when not keyframe)
     Int,                      // pps_len
     Bool,                     // is_keyframe
-    Bool                      // is_hardware
+    Bool,                     // is_hardware
+    Int32                     // status (0 = ok)
 ) -> Void
+
+/// Per-frame context retained across asynchronous `VTCompressionSessionEncodeFrame` -> `vtOutputCallback`.
+/// Holding `pixelBuffer` here keeps it `CFRetain`'d until VideoToolbox finishes encoding, then
+/// releases it (`CFRelease`) automatically when the callback finishes.
+private final class VTFrameRef {
+    unowned let encoder: VTH264Encoder
+    let frameTag: UInt64
+    let pixelBuffer: CVPixelBuffer
+
+    init(encoder: VTH264Encoder, frameTag: UInt64, pixelBuffer: CVPixelBuffer) {
+        self.encoder = encoder
+        self.frameTag = frameTag
+        self.pixelBuffer = pixelBuffer
+    }
+}
 
 private final class VTH264Encoder {
     let width: Int32
     let height: Int32
     let isHardware: Bool
+    private let callback: VTEncodedCallback
+    private let userData: UnsafeMutableRawPointer?
     private var session: VTCompressionSession?
     private var pixelBufferPool: CVPixelBufferPool?
-    private var activeCallback: VTEncodedCallback?
-    private var activeUserData: UnsafeMutableRawPointer?
     private var lastPtsUs: UInt64 = 0
+    private var nominalBitrateBps: UInt32
+    private var refineBoostActive: Bool = false
 
-    init?(width: UInt32, height: UInt32, fps: UInt32, bitrateBps: UInt32) {
+    private static func copyCFProperty(_ session: VTCompressionSession, key: CFString) -> CFTypeRef? {
+        var unmanaged: Unmanaged<CFTypeRef>?
+        let status = withUnsafeMutablePointer(to: &unmanaged) { ptr in
+            VTSessionCopyProperty(
+                session,
+                key: key,
+                allocator: kCFAllocatorDefault,
+                valueOut: ptr
+            )
+        }
+        guard status == noErr else {
+            return nil
+        }
+        return unmanaged?.takeRetainedValue()
+    }
+
+    private static func copyBoolProperty(_ session: VTCompressionSession, key: CFString) -> Bool? {
+        guard let val = copyCFProperty(session, key: key) else {
+            return nil
+        }
+        if CFGetTypeID(val) == CFBooleanGetTypeID() {
+            return CFBooleanGetValue((val as! CFBoolean))
+        }
+        if let num = val as? NSNumber {
+            return num.boolValue
+        }
+        return nil
+    }
+
+    private static func copyStringProperty(_ session: VTCompressionSession, key: CFString) -> String? {
+        guard let val = copyCFProperty(session, key: key) else {
+            return nil
+        }
+        return val as? String
+    }
+
+    init?(
+        width: UInt32,
+        height: UInt32,
+        fps: UInt32,
+        bitrateBps: UInt32,
+        callback: VTEncodedCallback,
+        userData: UnsafeMutableRawPointer?
+    ) {
         self.width = Int32(max(width & ~1, 16))
         self.height = Int32(max(height & ~1, 16))
+        self.callback = callback
+        self.userData = userData
+        self.nominalBitrateBps = min(max(bitrateBps, 200_000), 40_000_000)
 
-        let encoderSpec: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
-        ]
         let srcAttrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey: Int(self.width),
@@ -531,39 +679,93 @@ private final class VTH264Encoder {
         ]
 
         var created: VTCompressionSession?
-        let status = VTCompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            width: self.width,
-            height: self.height,
-            codecType: kCMVideoCodecType_H264,
-            encoderSpecification: encoderSpec as CFDictionary,
-            imageBufferAttributes: srcAttrs as CFDictionary,
-            compressedDataAllocator: nil,
-            outputCallback: vtOutputCallback,
-            refcon: nil,
-            compressionSessionOut: &created
-        )
+        var status: OSStatus = kVTCouldNotFindVideoEncoderErr
+        var requiredHardware = false
+
+        // 1. Prefer hardware-accelerated low-latency rate control (Apple Silicon RTVC / macOS 11.3+).
+        if #available(macOS 11.3, *) {
+            let hwLowLatencySpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue!,
+            ]
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: self.width,
+                height: self.height,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: hwLowLatencySpec as CFDictionary,
+                imageBufferAttributes: srcAttrs as CFDictionary,
+                compressedDataAllocator: nil,
+                outputCallback: vtOutputCallback,
+                refcon: nil,
+                compressionSessionOut: &created
+            )
+            if status == noErr && created != nil {
+                requiredHardware = true
+            }
+        }
+
+        // 2. Hardware-accelerated H.264 without low-latency rate control (older hardware encoders).
+        if status != noErr || created == nil {
+            let hwSpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+            ]
+            created = nil
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: self.width,
+                height: self.height,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: hwSpec as CFDictionary,
+                imageBufferAttributes: srcAttrs as CFDictionary,
+                compressedDataAllocator: nil,
+                outputCallback: vtOutputCallback,
+                refcon: nil,
+                compressionSessionOut: &created
+            )
+            if status == noErr && created != nil {
+                requiredHardware = true
+            }
+        }
+
+        // 3. Fallback without RequireHardwareAcceleratedVideoEncoder on virtualized software-only macOS hosts.
+        if status != noErr || created == nil {
+            let fallbackSpec: [CFString: Any] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
+            ]
+            created = nil
+            requiredHardware = false
+            status = VTCompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                width: self.width,
+                height: self.height,
+                codecType: kCMVideoCodecType_H264,
+                encoderSpecification: fallbackSpec as CFDictionary,
+                imageBufferAttributes: srcAttrs as CFDictionary,
+                compressedDataAllocator: nil,
+                outputCallback: vtOutputCallback,
+                refcon: nil,
+                compressionSessionOut: &created
+            )
+        }
+
         guard status == noErr, let vt = created else {
             return nil
         }
 
-        // Verify whether Apple's hardware encoder was instantiated.
-        var hwFlag: CFTypeRef?
-        var hwUsed = false
-        if VTSessionCopyProperty(
-            vt,
-            key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-            allocator: kCFAllocatorDefault,
-            valueOut: &hwFlag
-        ) == noErr, let flag = hwFlag as? Bool {
-            hwUsed = flag
-        }
-        self.isHardware = hwUsed
-        self.session = vt
-
-        // Configure strictly real-time, zero-B-frame low-latency H.264 stream.
+        // Configure ultra-low-latency, zero-B-frame, zero-reordering, zero-delay-count real-time H.264.
         VTSessionSetProperty(vt, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(vt, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(vt, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
+        if #available(macOS 11.0, *) {
+            VTSessionSetProperty(
+                vt,
+                key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                value: kCFBooleanTrue
+            )
+        }
         VTSessionSetProperty(
             vt,
             key: kVTCompressionPropertyKey_ProfileLevel,
@@ -575,39 +777,68 @@ private final class VTH264Encoder {
             key: kVTCompressionPropertyKey_ExpectedFrameRate,
             value: NSNumber(value: clampedFps)
         )
+        // Disable fixed 5-second periodic IDR storms; keyframes are driven explicitly by session events.
         VTSessionSetProperty(
             vt,
             key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
-            value: NSNumber(value: clampedFps * 5)
+            value: NSNumber(value: 1_000_000)
         )
         VTSessionSetProperty(
             vt,
             key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
-            value: NSNumber(value: 5.0)
+            value: NSNumber(value: 0.0)
         )
 
-        updateBitrate(bitrateBps)
+        Self.applyBitrateProperties(vt: vt, bitrateBps: self.nominalBitrateBps)
         VTCompressionSessionPrepareToEncodeFrames(vt)
+
+        // Query hardware acceleration status AFTER configuring properties and preparing the session.
+        // Note: Apple Silicon's hardware low-latency RTVC encoder (`...h264.rtvc`) returns
+        // `kVTPropertyNotSupportedErr` for `UsingHardwareAcceleratedVideoEncoder`, even when created
+        // with `RequireHardwareAcceleratedVideoEncoder = true`; verify via `requiredHardware` + `EncoderID`.
+        let hwUsed: Bool
+        if let reportedHw = Self.copyBoolProperty(
+            vt,
+            key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder
+        ) {
+            hwUsed = reportedHw
+        } else if requiredHardware {
+            let encoderId = Self.copyStringProperty(vt, key: kVTVideoEncoderSpecification_EncoderID) ?? ""
+            hwUsed = !encoderId.lowercased().hasSuffix(".sw")
+        } else {
+            hwUsed = false
+        }
+
+        self.isHardware = hwUsed
+        self.session = vt
         self.pixelBufferPool = VTCompressionSessionGetPixelBufferPool(vt)
     }
 
     deinit {
         if let vt = session {
+            // VTCompressionSessionInvalidate blocks until all in-flight async callbacks complete,
+            // guaranteeing Rust can safely free `userData` immediately after destroy returns.
             VTCompressionSessionInvalidate(vt)
             session = nil
         }
     }
 
-    func updateBitrate(_ bitrateBps: UInt32) {
-        guard let vt = session else { return }
-        let clamped = max(Int(bitrateBps), 200_000)
+    private static func applyBitrateProperties(
+        vt: VTCompressionSession,
+        bitrateBps: UInt32,
+        burstMultiplier: Double = 1.5,
+        windowSec: Double = 1.0
+    ) {
+        let clamped = min(max(Int(bitrateBps), 200_000), 40_000_000)
         VTSessionSetProperty(
             vt,
             key: kVTCompressionPropertyKey_AverageBitRate,
             value: NSNumber(value: clamped)
         )
-        let bytesPerSec = Double(clamped) / 8.0 * 1.5
-        let limits: [NSNumber] = [NSNumber(value: bytesPerSec), NSNumber(value: 1.0)]
+        // Use a 1.0 s window with burst headroom so high-bitrate 1440p/2160p Retina keyframes
+        // and static-screen sharpen frames are not clipped by an overly tight rate cap.
+        let bytesPerWindow = (Double(clamped) / 8.0) * burstMultiplier * windowSec
+        let limits: [NSNumber] = [NSNumber(value: bytesPerWindow), NSNumber(value: windowSec)]
         VTSessionSetProperty(
             vt,
             key: kVTCompressionPropertyKey_DataRateLimits,
@@ -615,17 +846,85 @@ private final class VTH264Encoder {
         )
     }
 
-    func encodeBGRA(
+    func updateBitrate(_ bitrateBps: UInt32) {
+        guard let vt = session else { return }
+        let clamped = min(max(bitrateBps, 200_000), 40_000_000)
+        if clamped == nominalBitrateBps && !refineBoostActive {
+            return
+        }
+        nominalBitrateBps = clamped
+        refineBoostActive = false
+        Self.applyBitrateProperties(vt: vt, bitrateBps: clamped)
+    }
+
+    /// Submits a `CVPixelBuffer` directly into VideoToolbox asynchronously (zero CPU copy,
+    /// zero `VTCompressionSessionCompleteFrames` stall).
+    func encodePixelBufferAsync(
+        pixelBuffer: CVPixelBuffer,
+        timestampUs: UInt64,
+        forceKeyframe: Bool,
+        qualityRefine: Bool,
+        frameTag: UInt64
+    ) -> Bool {
+        guard let vt = session else { return false }
+        let pbW = Int32(CVPixelBufferGetWidth(pixelBuffer))
+        let pbH = Int32(CVPixelBufferGetHeight(pixelBuffer))
+        guard pbW == self.width && pbH == self.height else { return false }
+
+        if qualityRefine && !forceKeyframe {
+            let doubled = UInt64(nominalBitrateBps) * 2
+            let boosted = UInt32(min(max(doubled, 4_000_000), 40_000_000))
+            Self.applyBitrateProperties(
+                vt: vt,
+                bitrateBps: boosted,
+                burstMultiplier: 2.0,
+                windowSec: 1.0
+            )
+            refineBoostActive = true
+        } else if refineBoostActive {
+            Self.applyBitrateProperties(vt: vt, bitrateBps: nominalBitrateBps)
+            refineBoostActive = false
+        }
+
+        var frameProps: CFDictionary?
+        if forceKeyframe {
+            frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
+        }
+
+        let safeTsUs = timestampUs > lastPtsUs ? timestampUs : (lastPtsUs + 1_000)
+        lastPtsUs = safeTsUs
+        let pts = CMTime(value: CMTimeValue(safeTsUs), timescale: 1_000_000)
+
+        let frameRef = VTFrameRef(encoder: self, frameTag: frameTag, pixelBuffer: pixelBuffer)
+        let refcon = Unmanaged.passRetained(frameRef).toOpaque()
+
+        let encodeStatus = VTCompressionSessionEncodeFrame(
+            vt,
+            imageBuffer: pixelBuffer,
+            presentationTimeStamp: pts,
+            duration: .invalid,
+            frameProperties: frameProps,
+            sourceFrameRefcon: refcon,
+            infoFlagsOut: nil
+        )
+        if encodeStatus != noErr {
+            // VideoToolbox did not accept the frame; release our retained context immediately.
+            Unmanaged<VTFrameRef>.fromOpaque(refcon).release()
+            return false
+        }
+        return true
+    }
+
+    func encodeBGRAAsync(
         data: UnsafePointer<UInt8>,
         width: UInt32,
         height: UInt32,
         stride: Int,
         timestampUs: UInt64,
         forceKeyframe: Bool,
-        callback: VTEncodedCallback,
-        userData: UnsafeMutableRawPointer?
+        qualityRefine: Bool,
+        frameTag: UInt64
     ) -> Bool {
-        guard let vt = session else { return false }
         guard Int32(width) == self.width, Int32(height) == self.height else { return false }
 
         var pixelBuffer: CVPixelBuffer?
@@ -661,39 +960,30 @@ private final class VTH264Encoder {
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
 
-        var frameProps: CFDictionary?
-        if forceKeyframe {
-            frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
-        }
-
-        let safeTsUs = timestampUs > lastPtsUs ? timestampUs : (lastPtsUs + 1_000)
-        lastPtsUs = safeTsUs
-        let pts = CMTime(value: CMTimeValue(safeTsUs), timescale: 1_000_000)
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-        activeCallback = callback
-        activeUserData = userData
-        defer {
-            activeCallback = nil
-            activeUserData = nil
-        }
-
-        let encodeStatus = VTCompressionSessionEncodeFrame(
-            vt,
-            imageBuffer: pb,
-            presentationTimeStamp: pts,
-            duration: .invalid,
-            frameProperties: frameProps,
-            sourceFrameRefcon: refcon,
-            infoFlagsOut: nil
+        return encodePixelBufferAsync(
+            pixelBuffer: pb,
+            timestampUs: timestampUs,
+            forceKeyframe: forceKeyframe,
+            qualityRefine: qualityRefine,
+            frameTag: frameTag
         )
-        guard encodeStatus == noErr else { return false }
-        let completeStatus = VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: pts)
-        return completeStatus == noErr
     }
 
-    fileprivate func handleEncodedSample(_ sampleBuffer: CMSampleBuffer) {
-        guard let cb = activeCallback else { return }
-        guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+    fileprivate func handleEncodedSample(
+        frameTag: UInt64,
+        status: OSStatus,
+        infoFlags: VTEncodeInfoFlags,
+        sampleBuffer: CMSampleBuffer?
+    ) {
+        if status == noErr && (infoFlags.contains(.frameDropped) || sampleBuffer == nil) {
+            // Benign rate-control drop (encoder reference chain remains intact): status = 1.
+            callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, 1)
+            return
+        }
+        guard status == noErr, let sampleBuffer, CMSampleBufferDataIsReady(sampleBuffer) else {
+            callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, status == noErr ? -1 : status)
+            return
+        }
 
         var isKeyframe = true
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
@@ -734,7 +1024,10 @@ private final class VTH264Encoder {
             }
         }
 
-        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+            callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, -2)
+            return
+        }
         var totalLen: Int = 0
         var dataPtr: UnsafeMutablePointer<CChar>?
         let blockStatus = CMBlockBufferGetDataPointer(
@@ -744,28 +1037,39 @@ private final class VTH264Encoder {
             totalLengthOut: &totalLen,
             dataPointerOut: &dataPtr
         )
-        guard blockStatus == kCMBlockBufferNoErr, totalLen > 0 else { return }
+        guard blockStatus == kCMBlockBufferNoErr, totalLen > 0 else {
+            callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, -3)
+            return
+        }
 
         if let dataPtr, CMBlockBufferIsRangeContiguous(blockBuffer, atOffset: 0, length: totalLen) {
             dataPtr.withMemoryRebound(to: UInt8.self, capacity: totalLen) { u8Ptr in
-                cb(activeUserData, u8Ptr, totalLen, spsPtr, spsLen, ppsPtr, ppsLen, isKeyframe, isHardware)
+                callback(userData, frameTag, u8Ptr, totalLen, spsPtr, spsLen, ppsPtr, ppsLen, isKeyframe, isHardware, 0)
             }
         } else {
             var contiguous = [UInt8](repeating: 0, count: totalLen)
             if CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: totalLen, destination: &contiguous) == kCMBlockBufferNoErr {
                 contiguous.withUnsafeBufferPointer { buf in
-                    cb(activeUserData, buf.baseAddress, totalLen, spsPtr, spsLen, ppsPtr, ppsLen, isKeyframe, isHardware)
+                    callback(userData, frameTag, buf.baseAddress, totalLen, spsPtr, spsLen, ppsPtr, ppsLen, isKeyframe, isHardware, 0)
                 }
+            } else {
+                callback(userData, frameTag, nil, 0, nil, 0, nil, 0, false, isHardware, -4)
             }
         }
     }
 }
 
 private let vtOutputCallback: VTCompressionOutputCallback = {
-    _, sourceFrameRefCon, status, _, sampleBuffer in
-    guard status == noErr, let refcon = sourceFrameRefCon, let sampleBuffer else { return }
-    let encoder = Unmanaged<VTH264Encoder>.fromOpaque(refcon).takeUnretainedValue()
-    encoder.handleEncodedSample(sampleBuffer)
+    _, sourceFrameRefCon, status, infoFlags, sampleBuffer in
+    guard let refcon = sourceFrameRefCon else { return }
+    // Balances Unmanaged.passRetained(frameRef) and releases the retained CVPixelBuffer upon scope exit.
+    let frameRef = Unmanaged<VTFrameRef>.fromOpaque(refcon).takeRetainedValue()
+    frameRef.encoder.handleEncodedSample(
+        frameTag: frameRef.frameTag,
+        status: status,
+        infoFlags: infoFlags,
+        sampleBuffer: sampleBuffer
+    )
 }
 
 @_cdecl("kettu_rd_macos_vt_create")
@@ -774,9 +1078,18 @@ public func kettu_rd_macos_vt_create(
     _ height: UInt32,
     _ fps: UInt32,
     _ bitrateBps: UInt32,
+    _ callback: VTEncodedCallback,
+    _ userData: UnsafeMutableRawPointer?,
     _ outIsHardware: UnsafeMutablePointer<Bool>?
 ) -> UnsafeMutableRawPointer? {
-    guard let encoder = VTH264Encoder(width: width, height: height, fps: fps, bitrateBps: bitrateBps) else {
+    guard let encoder = VTH264Encoder(
+        width: width,
+        height: height,
+        fps: fps,
+        bitrateBps: bitrateBps,
+        callback: callback,
+        userData: userData
+    ) else {
         return nil
     }
     outIsHardware?.pointee = encoder.isHardware
@@ -793,6 +1106,27 @@ public func kettu_rd_macos_vt_update_bitrate(
     encoder.updateBitrate(bitrateBps)
 }
 
+@_cdecl("kettu_rd_macos_vt_encode_pixel_buffer")
+public func kettu_rd_macos_vt_encode_pixel_buffer(
+    _ handle: UnsafeMutableRawPointer?,
+    _ pixelBufferPtr: UnsafeMutableRawPointer?,
+    _ timestampUs: UInt64,
+    _ forceKeyframe: Bool,
+    _ qualityRefine: Bool,
+    _ frameTag: UInt64
+) -> Bool {
+    guard let handle, let pixelBufferPtr else { return false }
+    let encoder = Unmanaged<VTH264Encoder>.fromOpaque(handle).takeUnretainedValue()
+    let pb = Unmanaged<CVPixelBuffer>.fromOpaque(pixelBufferPtr).takeUnretainedValue()
+    return encoder.encodePixelBufferAsync(
+        pixelBuffer: pb,
+        timestampUs: timestampUs,
+        forceKeyframe: forceKeyframe,
+        qualityRefine: qualityRefine,
+        frameTag: frameTag
+    )
+}
+
 @_cdecl("kettu_rd_macos_vt_encode_bgra")
 public func kettu_rd_macos_vt_encode_bgra(
     _ handle: UnsafeMutableRawPointer?,
@@ -802,20 +1136,20 @@ public func kettu_rd_macos_vt_encode_bgra(
     _ stride: Int,
     _ timestampUs: UInt64,
     _ forceKeyframe: Bool,
-    _ callback: VTEncodedCallback,
-    _ userData: UnsafeMutableRawPointer?
+    _ qualityRefine: Bool,
+    _ frameTag: UInt64
 ) -> Bool {
     guard let handle, let data else { return false }
     let encoder = Unmanaged<VTH264Encoder>.fromOpaque(handle).takeUnretainedValue()
-    return encoder.encodeBGRA(
+    return encoder.encodeBGRAAsync(
         data: data,
         width: width,
         height: height,
         stride: stride,
         timestampUs: timestampUs,
         forceKeyframe: forceKeyframe,
-        callback: callback,
-        userData: userData
+        qualityRefine: qualityRefine,
+        frameTag: frameTag
     )
 }
 
@@ -1131,7 +1465,6 @@ public func kettu_rd_macos_text(
     var offset = 0
     while offset < utf16Len {
         var len = min(maxChunk, utf16Len - offset)
-        // Avoid splitting a UTF-16 high surrogate at the end of a chunk.
         if offset + len < utf16Len {
             let lastUnit = utf16Ptr[offset + len - 1]
             if lastUnit >= 0xD800 && lastUnit <= 0xDBFF && len > 1 {

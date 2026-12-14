@@ -1,5 +1,6 @@
 //! 24-byte Big-Endian binary video packet framing for the `rd/video` channel.
 
+use bytes::{BufMut, Bytes, BytesMut};
 use std::fmt;
 
 /// Current binary video header protocol version.
@@ -220,6 +221,14 @@ pub fn encode_video_packet(
     header: &VideoFrameHeader,
     payload: &[u8],
 ) -> Result<Vec<u8>, VideoProtocolError> {
+    Ok(encode_video_packet_bytes(header, payload)?.to_vec())
+}
+
+/// Encodes a header and payload directly into a zero-copy `Bytes` buffer.
+pub fn encode_video_packet_bytes(
+    header: &VideoFrameHeader,
+    payload: &[u8],
+) -> Result<Bytes, VideoProtocolError> {
     if payload.len() > MAX_VIDEO_PAYLOAD_BYTES {
         return Err(VideoProtocolError::PayloadTooLarge(payload.len()));
     }
@@ -230,10 +239,10 @@ pub fn encode_video_packet(
         });
     }
     let hdr = encode_video_header(header)?;
-    let mut buf = Vec::with_capacity(VIDEO_HEADER_BYTES + payload.len());
-    buf.extend_from_slice(&hdr);
-    buf.extend_from_slice(payload);
-    Ok(buf)
+    let mut buf = BytesMut::with_capacity(VIDEO_HEADER_BYTES + payload.len());
+    buf.put_slice(&hdr);
+    buf.put_slice(payload);
+    Ok(buf.freeze())
 }
 
 /// Incremental streaming decoder for `rd/video` binary packets split across Stream Bus `DATA` chunks.

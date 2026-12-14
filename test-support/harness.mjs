@@ -69,6 +69,7 @@ export function loadPlugin(name, options = {}) {
   const channelStatuses = []
   const wsSockets = new Map()
   const wsSent = []
+  const remoteSent = []
   let nextSocketId = 1
   const logs = []
   const statuses = []
@@ -281,6 +282,21 @@ export function loadPlugin(name, options = {}) {
       await options.answer?.(input)
       return { request: input.request, decision: input.decision }
     },
+    'remote.hosts.list': async () => {
+      need('remote.hosts')
+      return json(
+        (await options.remoteHosts?.()) ?? [
+          { id: 'host-mac-mini', name: 'Mac Mini', platform: 'darwin', online: true },
+        ],
+      )
+    },
+    'remote.stream.send': async (params = {}) => {
+      need('remote.stream')
+      const entryMsg = json(params)
+      remoteSent.push(entryMsg)
+      await options.remoteStreamSend?.(entryMsg)
+      return null
+    },
   }
 
   const sandbox = vm.createContext({})
@@ -330,6 +346,7 @@ export function loadPlugin(name, options = {}) {
     channelStatuses,
     wsSockets,
     wsSent,
+    remoteSent,
     logs,
     statuses,
     storage,
