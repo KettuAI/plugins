@@ -521,7 +521,7 @@ test('remote-desktop binary E2E: stdio handshake, 0600 Stream Bus, H.264 avcC+ID
     const firstNalLen = keyPkt.payload.readUInt32BE(0)
     assert.ok(firstNalLen > 0 && 4 + firstNalLen <= keyPkt.payload.length, 'valid 4-byte BE AVCC NAL')
 
-    // Acknowledge frames so ABR allows delta streaming without hitting inFlight=2 cap
+    // Acknowledge frames (testing both legacy `{ seq, decodeMs }` and extended `{ recvAtUs, bytes }` acks)
     busSocket.write(
       encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'video.ack', seq: keyPkt.seq, decodeMs: 3.2 })),
     )
@@ -533,8 +533,31 @@ test('remote-desktop binary E2E: stdio handshake, 0600 Stream Bus, H.264 avcC+ID
     const deltaPkt = videoPackets.find((p) => p.streamId === 4 && p.kind === VIDEO_KIND_H264_DELTA)
     assert.ok(deltaPkt.seq > keyPkt.seq)
     busSocket.write(
-      encodeBusFrame(FRAME_DATA, 2, encodeControlMsg({ type: 'video.ack', seq: deltaPkt.seq, decodeMs: 2.8 })),
+      encodeBusFrame(
+        FRAME_DATA,
+        2,
+        encodeControlMsg({
+          type: 'video.ack',
+          seq: deltaPkt.seq,
+          decodeMs: 2.8,
+          recvAtUs: Number(deltaPkt.timestampUs) + 4_000,
+          bytes: 24 + deltaPkt.payload.length,
+        }),
+      ),
     )
+
+    // Verify periodic session.stats diagnostics telemetry is emitted cleanly
+    await waitFor(
+      () => controlMsgs.some((c) => c.streamId === 2 && c.msg.type === 'session.stats'),
+      5000,
+      'session.stats telemetry',
+    )
+    const statsMsg = controlMsgs.find((c) => c.streamId === 2 && c.msg.type === 'session.stats').msg
+    assert.equal(typeof statsMsg.bitrateBps, 'number')
+    assert.equal(typeof statsMsg.estimatedBandwidthBps, 'number')
+    assert.equal(typeof statsMsg.keyframesLastMinute, 'number')
+    assert.ok(statsMsg.idrReasons && typeof statsMsg.idrReasons.initial === 'number')
+    assert.ok(statsMsg.timing && typeof statsMsg.timing.encodeMs === 'number')
 
     // 6. Verify strict read-only guard: input in `view` mode MUST be ignored (no cursor.state)
     const cursorCountBefore = controlMsgs.filter((c) => c.msg.type === 'cursor.state').length

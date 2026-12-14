@@ -71,15 +71,31 @@ pub fn preset_profile(preset: QualityPreset) -> QualityProfile {
 /// Computes aspect-preserving, even-aligned H.264 dimensions for `src_w x src_h` under `preset`.
 /// Never upscales above source resolution and guarantees even dimensions `>= 16`.
 pub fn compute_target_dimensions(src_w: u32, src_h: u32, preset: QualityPreset) -> (u32, u32) {
+    compute_target_dimensions_capped(src_w, src_h, preset, None)
+}
+
+/// Computes aspect-preserving, even-aligned H.264 dimensions for `src_w x src_h` under `preset`,
+/// optionally applying an additional vertical height cap (e.g., when slow viewer decoding steps
+/// down resolution without collapsing encoder bitrate).
+pub fn compute_target_dimensions_capped(
+    src_w: u32,
+    src_h: u32,
+    preset: QualityPreset,
+    max_height_override: Option<u32>,
+) -> (u32, u32) {
     let w = src_w.max(16);
     let h = src_h.max(16);
     let profile = preset_profile(preset);
 
     // Cap Native at 3840x2160 to stay safely within ubiquitous H.264 Level 5.1 hardware decoders.
-    let max_h = if profile.max_height == 0 {
+    let preset_max_h = if profile.max_height == 0 {
         2160
     } else {
         profile.max_height
+    };
+    let max_h = match max_height_override {
+        Some(cap) if cap >= 16 => preset_max_h.min(cap),
+        _ => preset_max_h,
     };
     let max_w = if profile.max_height == 0 { 3840 } else { u32::MAX };
 

@@ -3,7 +3,7 @@
 //! OS Screen Recording TCC grants can verify real H.264 `avcC` + IDR + delta + JPEG streaming
 //! and input/cursor handling end-to-end.
 
-use crate::platform::{CaptureEvent, CaptureStream, InputResult, PlatformBackend, RawBgraFrame};
+use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
 use rd_protocol::{
     CursorShape, DisplayInfo, PermissionKind, PermissionsState, RemoteDesktopInputEvent,
 };
@@ -17,6 +17,7 @@ struct SyntheticConfig {
     width: u32,
     height: u32,
     fps: u32,
+    local_cursor: bool,
 }
 
 struct SyntheticCaptureStream {
@@ -31,12 +32,14 @@ impl CaptureStream for SyntheticCaptureStream {
         width: u32,
         height: u32,
         fps: u32,
+        local_cursor: bool,
     ) -> Result<(), String> {
         let mut guard = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
         guard.display_id = display_id;
         guard.width = (width & !1).max(16);
         guard.height = (height & !1).max(16);
         guard.fps = fps.clamp(1, 60);
+        guard.local_cursor = local_cursor;
         Ok(())
     }
 }
@@ -122,6 +125,7 @@ impl PlatformBackend for SyntheticTestBackend {
         width: u32,
         height: u32,
         fps: u32,
+        local_cursor: bool,
     ) -> Result<(Box<dyn CaptureStream>, mpsc::Receiver<CaptureEvent>), String> {
         let stop = Arc::new(AtomicBool::new(false));
         let cfg = Arc::new(Mutex::new(SyntheticConfig {
@@ -129,6 +133,7 @@ impl PlatformBackend for SyntheticTestBackend {
             width: (width & !1).max(16),
             height: (height & !1).max(16),
             fps: fps.clamp(1, 60),
+            local_cursor,
         }));
         let (tx, rx) = mpsc::channel(2);
 
@@ -140,9 +145,9 @@ impl PlatformBackend for SyntheticTestBackend {
                 let start = Instant::now();
                 let mut tick: u32 = 0;
                 while !stop_bg.load(Ordering::Relaxed) {
-                    let (did, w, h, fps_now) = {
+                    let (did, w, h, fps_now, local_cur) = {
                         let c = cfg_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        (c.display_id, c.width, c.height, c.fps)
+                        (c.display_id, c.width, c.height, c.fps, c.local_cursor)
                     };
                     let stride = (w as usize) * 4;
                     let mut data = vec![0u8; stride * (h as usize)];
@@ -150,14 +155,16 @@ impl PlatformBackend for SyntheticTestBackend {
                     tick = tick.wrapping_add(1);
 
                     let ts_us = start.elapsed().as_micros() as u64;
-                    let _ = tx.try_send(CaptureEvent::Frame(RawBgraFrame {
+                    let frame = CapturedFrame::from_bgra(
                         data,
-                        width: w,
-                        height: h,
+                        w,
+                        h,
                         stride,
-                        timestamp_us: ts_us,
-                        cursor_included: true,
-                    }));
+                        ts_us,
+                        !local_cur,
+                        None,
+                    );
+                    let _ = tx.try_send(CaptureEvent::Frame(frame));
 
                     let sleep_ms = (1000 / fps_now.max(1) as u64).max(16);
                     std::thread::sleep(Duration::from_millis(sleep_ms));
