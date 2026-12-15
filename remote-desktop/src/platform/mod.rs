@@ -168,6 +168,11 @@ pub trait PlatformBackend: Send + Sync {
         event: &RemoteDesktopInputEvent,
         map_primary_modifier: bool,
     ) -> InputResult;
+
+    /// Releases any synthetic keys, modifiers, or mouse buttons currently held by remote input.
+    /// Invoked on disconnect, mode change to read-only, viewer pause/blur, modifier-map change,
+    /// explicit `input.releaseAll`, and process shutdown.
+    fn release_all_inputs(&self) {}
 }
 
 /// Instantiates the active backend: synthetic test source only when explicitly opted in via the

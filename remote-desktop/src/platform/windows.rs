@@ -15,8 +15,13 @@ use crate::encoder::{
     bgra_to_nv12, resize_bgra_if_needed, AsyncEncodedOutput, EncodeOptions, EncodedFrame,
     VideoEncoder,
 };
-use crate::keymap::{w3c_code_to_windows_vk, windows_modifier_vks};
+use crate::frame_transform::{
+    rgb10a2_pq_to_sdr_bgra, rgb10a2_sdr_to_bgra, rgba8_to_bgra8, rotate_bgra_into,
+    scrgb_f16_to_sdr_bgra, sdr_white_scale_from_display_config, DisplayRotation,
+    DEFAULT_HDR_SDR_WHITE_SCALE, SCRGB_REFERENCE_WHITE_NITS,
+};
 use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
+use crate::win_input::{WinKeyEvent, WindowsInputTracker};
 use rd_protocol::{
     annex_b_to_avcc_sample, build_avcc_config_multi, CursorShape, DisplayInfo, KeyAction,
     MouseButton, MouseButtonAction, PermissionKind, PermissionsState, RemoteDesktopInputEvent,
@@ -30,18 +35,35 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use windows::core::{Interface, VARIANT};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, POINT, RECT};
+use windows::Win32::Devices::Display::{
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, POINT, RECT,
+};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020, DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R10G10B10A2_UNORM,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+    DXGI_FORMAT_UNKNOWN, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
+    DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_MODE_ROTATION_ROTATE90,
+    DXGI_MODE_ROTATION_UNSPECIFIED,
+};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1,
-    IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_FOUND,
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5,
+    IDXGIOutput6, IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST,
+    DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
 };
 use windows::Win32::Media::MediaFoundation::{
     eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_LowDelayVBR,
@@ -70,7 +92,8 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -853,6 +876,97 @@ impl Drop for WindowsCaptureStream {
     }
 }
 
+fn dxgi_rotation_to_display_rotation(
+    dup_rot: DXGI_MODE_ROTATION,
+    out_rot: DXGI_MODE_ROTATION,
+) -> DisplayRotation {
+    let effective = if dup_rot != DXGI_MODE_ROTATION_UNSPECIFIED {
+        dup_rot
+    } else {
+        out_rot
+    };
+    match effective {
+        DXGI_MODE_ROTATION_ROTATE90 => DisplayRotation::Rotate90,
+        DXGI_MODE_ROTATION_ROTATE180 => DisplayRotation::Rotate180,
+        DXGI_MODE_ROTATION_ROTATE270 => DisplayRotation::Rotate270,
+        DXGI_MODE_ROTATION_IDENTITY | DXGI_MODE_ROTATION_UNSPECIFIED => DisplayRotation::Identity,
+        _ => DisplayRotation::Identity,
+    }
+}
+
+fn utf16_prefix(slice: &[u16]) -> &[u16] {
+    let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    &slice[..len]
+}
+
+fn query_display_sdr_white_scale(device_name: &[u16; 32]) -> f32 {
+    let target_name = utf16_prefix(device_name);
+    if target_name.is_empty() {
+        return DEFAULT_HDR_SDR_WHITE_SCALE;
+    }
+
+    let mut path_count: u32 = 0;
+    let mut mode_count: u32 = 0;
+    if unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+    } != ERROR_SUCCESS
+        || path_count == 0
+    {
+        return DEFAULT_HDR_SDR_WHITE_SCALE;
+    }
+
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+    if unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+    } != ERROR_SUCCESS
+    {
+        return DEFAULT_HDR_SDR_WHITE_SCALE;
+    }
+
+    for path in &paths[..(path_count as usize).min(paths.len())] {
+        let mut src_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: path.sourceInfo.adapterId,
+                id: path.sourceInfo.id,
+            },
+            viewGdiDeviceName: [0u16; 32],
+        };
+        if unsafe { DisplayConfigGetDeviceInfo(&mut src_name.header) } != ERROR_SUCCESS.0 as i32 {
+            continue;
+        }
+        if utf16_prefix(&src_name.viewGdiDeviceName) != target_name {
+            continue;
+        }
+
+        let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            },
+            SDRWhiteLevel: 0,
+        };
+        if unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == ERROR_SUCCESS.0 as i32
+            && white.SDRWhiteLevel > 0
+        {
+            return sdr_white_scale_from_display_config(white.SDRWhiteLevel);
+        }
+    }
+
+    DEFAULT_HDR_SDR_WHITE_SCALE
+}
+
 struct DxgiCaptureOutcome {
     frame: Option<Arc<CapturedFrame>>,
     cursor: Option<(f64, f64, bool, CursorShape)>,
@@ -862,18 +976,32 @@ struct DxgiDupSession {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
+    output6: Option<IDXGIOutput6>,
     display_rect: RECT,
+    device_name: [u16; 32],
+    rotation: DisplayRotation,
+    color_space: DXGI_COLOR_SPACE_TYPE,
+    sdr_white_scale: f32,
+    sdr_white_checked_at: Instant,
     staging: Option<ID3D11Texture2D>,
     staging_w: u32,
     staging_h: u32,
+    staging_format: DXGI_FORMAT,
+    convert_buf: Vec<u8>,
+    rotate_buf: Vec<u8>,
     dirty_rects_buf: Vec<RECT>,
     pointer_shape_buf: Vec<u8>,
     last_pointer_shape: CursorShape,
     captured_first_frame: bool,
+    initial_empty_skips: u8,
 }
 
 impl DxgiDupSession {
     fn open(display_id: u32) -> Result<Self, String> {
+        // IDXGIOutput5::DuplicateOutput1 requires Per-Monitor DPI awareness on the calling thread.
+        let _ =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
         let displays = enumerate_dxgi_displays();
         let target = displays
             .iter()
@@ -887,9 +1015,37 @@ impl DxgiDupSession {
             .map_err(|e| format!("EnumAdapters1: {e}"))?;
         let output = unsafe { adapter.EnumOutputs(target.output_idx) }
             .map_err(|e| format!("EnumOutputs: {e}"))?;
-        let output1: IDXGIOutput1 = output
-            .cast()
-            .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
+
+        let output6: Option<IDXGIOutput6> = output.cast::<IDXGIOutput6>().ok();
+        let (device_name, display_rect, output_rotation, color_space) =
+            if let Some(ref o6) = output6 {
+                if let Ok(desc1) = unsafe { o6.GetDesc1() } {
+                    (
+                        desc1.DeviceName,
+                        desc1.DesktopCoordinates,
+                        desc1.Rotation,
+                        desc1.ColorSpace,
+                    )
+                } else {
+                    let desc = unsafe { output.GetDesc() }
+                        .map_err(|e| format!("IDXGIOutput::GetDesc: {e}"))?;
+                    (
+                        desc.DeviceName,
+                        desc.DesktopCoordinates,
+                        desc.Rotation,
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    )
+                }
+            } else {
+                let desc = unsafe { output.GetDesc() }
+                    .map_err(|e| format!("IDXGIOutput::GetDesc: {e}"))?;
+                (
+                    desc.DeviceName,
+                    desc.DesktopCoordinates,
+                    desc.Rotation,
+                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                )
+            };
 
         let dxgi_adapter: IDXGIAdapter = adapter
             .cast()
@@ -914,29 +1070,84 @@ impl DxgiDupSession {
         let device = device.ok_or_else(|| "D3D11CreateDevice returned null device".to_string())?;
         let context =
             context.ok_or_else(|| "D3D11CreateDevice returned null context".to_string())?;
-        let duplication = unsafe { output1.DuplicateOutput(&device) }
-            .map_err(|e| format!("IDXGIOutput1::DuplicateOutput: {e}"))?;
+
+        // Prefer IDXGIOutput5::DuplicateOutput1 supporting HDR (FP16 scRGB / 10-bit PQ) and SDR
+        // BGRA8 so Windows 11 HDR monitors capture cleanly without black frames or clipped white
+        // highlights, falling back cleanly to SDR DuplicateOutput1 / IDXGIOutput1::DuplicateOutput.
+        let duplication = if let Ok(output5) = output.cast::<IDXGIOutput5>() {
+            let hdr_formats = [
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+            ];
+            let fp16_and_sdr = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
+            let sdr_only = [DXGI_FORMAT_B8G8R8A8_UNORM];
+            unsafe { output5.DuplicateOutput1(&device, 0, &hdr_formats) }
+                .or_else(|_| unsafe { output5.DuplicateOutput1(&device, 0, &fp16_and_sdr) })
+                .or_else(|_| unsafe { output5.DuplicateOutput1(&device, 0, &sdr_only) })
+                .or_else(|_| {
+                    let output1: IDXGIOutput1 = output.cast()?;
+                    unsafe { output1.DuplicateOutput(&device) }
+                })
+                .map_err(|e| format!("IDXGIOutput5::DuplicateOutput1: {e}"))?
+        } else {
+            let output1: IDXGIOutput1 = output
+                .cast()
+                .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
+            unsafe { output1.DuplicateOutput(&device) }
+                .map_err(|e| format!("IDXGIOutput1::DuplicateOutput: {e}"))?
+        };
+
+        let dup_desc = unsafe { duplication.GetDesc() };
+        let rotation = dxgi_rotation_to_display_rotation(dup_desc.Rotation, output_rotation);
+        let sdr_white_scale = query_display_sdr_white_scale(&device_name);
 
         Ok(Self {
             device,
             context,
             duplication,
-            display_rect: target.rect,
+            output6,
+            display_rect,
+            device_name,
+            rotation,
+            color_space,
+            sdr_white_scale,
+            sdr_white_checked_at: Instant::now(),
             staging: None,
             staging_w: 0,
             staging_h: 0,
+            staging_format: DXGI_FORMAT_UNKNOWN,
+            convert_buf: Vec::new(),
+            rotate_buf: Vec::new(),
             dirty_rects_buf: Vec::new(),
             pointer_shape_buf: Vec::new(),
             last_pointer_shape: CursorShape::Arrow,
             captured_first_frame: false,
+            initial_empty_skips: 0,
         })
+    }
+
+    fn refresh_hdr_metadata_if_needed(&mut self, force: bool) {
+        if !force && self.sdr_white_checked_at.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        if let Some(ref o6) = self.output6 {
+            if let Ok(desc1) = unsafe { o6.GetDesc1() } {
+                self.color_space = desc1.ColorSpace;
+            }
+        }
+        self.sdr_white_scale = query_display_sdr_white_scale(&self.device_name);
+        self.sdr_white_checked_at = Instant::now();
     }
 
     fn ensure_staging(&mut self, src: &ID3D11Texture2D) -> Result<ID3D11Texture2D, String> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { src.GetDesc(&mut desc) };
         if let Some(ref existing) = self.staging {
-            if self.staging_w == desc.Width && self.staging_h == desc.Height {
+            if self.staging_w == desc.Width
+                && self.staging_h == desc.Height
+                && self.staging_format == desc.Format
+            {
                 return Ok(existing.clone());
             }
         }
@@ -956,6 +1167,7 @@ impl DxgiDupSession {
         let tex = tex.ok_or_else(|| "CreateTexture2D returned null".to_string())?;
         self.staging_w = desc.Width;
         self.staging_h = desc.Height;
+        self.staging_format = desc.Format;
         self.staging = Some(tex.clone());
         Ok(tex)
     }
@@ -1076,6 +1288,22 @@ impl DxgiDupSession {
             });
         }
 
+        // Immediately after DuplicateOutput1 opens, pointer-only acquisitions can arrive with
+        // `LastPresentTime == 0 && AccumulatedFrames == 0` before DWM populates the desktop
+        // texture (which would otherwise capture an all-black initial frame). Skip up to 8 empty
+        // acquisitions while waiting for the first real desktop present.
+        if !self.captured_first_frame
+            && frame_info.LastPresentTime == 0
+            && frame_info.AccumulatedFrames == 0
+            && self.initial_empty_skips < 8
+        {
+            self.initial_empty_skips += 1;
+            return Ok(DxgiCaptureOutcome {
+                frame: None,
+                cursor,
+            });
+        }
+
         // Skip pointer-only or non-dirty updates without touching GPU textures.
         let has_pixel_update = !self.captured_first_frame
             || frame_info.AccumulatedFrames > 0
@@ -1094,6 +1322,7 @@ impl DxgiDupSession {
             });
         };
         let src_tex: ID3D11Texture2D = res.cast()?;
+        let prev_format = self.staging_format;
         let staging = match self.ensure_staging(&src_tex) {
             Ok(t) => t,
             Err(_) => {
@@ -1105,6 +1334,13 @@ impl DxgiDupSession {
         };
         let src_w = self.staging_w;
         let src_h = self.staging_h;
+        let src_format = self.staging_format;
+        let format_changed = prev_format != DXGI_FORMAT_UNKNOWN && prev_format != src_format;
+        let disp_w = (self.display_rect.right - self.display_rect.left).max(1) as u32;
+        let disp_h = (self.display_rect.bottom - self.display_rect.top).max(1) as u32;
+        let eff_rotation = self
+            .rotation
+            .effective_for_surface(src_w, src_h, disp_w, disp_h);
 
         unsafe { self.context.CopyResource(&staging, &src_tex) };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -1114,11 +1350,142 @@ impl DxgiDupSession {
         }
         let row_pitch = mapped.RowPitch as usize;
         let byte_len = row_pitch.saturating_mul(src_h as usize);
-        let raw_slice =
-            unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, byte_len) };
-        let (resized, stride) =
-            resize_bgra_if_needed(raw_slice, src_w, src_h, row_pitch, target_w, target_h);
-        unsafe { self.context.Unmap(&staging, 0) };
+        if mapped.pData.is_null() || byte_len == 0 {
+            unsafe { self.context.Unmap(&staging, 0) };
+            return Ok(DxgiCaptureOutcome {
+                frame: None,
+                cursor,
+            });
+        }
+
+        // Process the mapped staging surface and ALWAYS unmap before returning.
+        let resized_opt: Option<(Vec<u8>, usize)> = if matches!(
+            src_format,
+            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+        ) {
+            // Zero-overhead SDR BGRA8 fast path.
+            let raw_slice =
+                unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, byte_len) };
+            if eff_rotation == DisplayRotation::Identity {
+                let res =
+                    resize_bgra_if_needed(raw_slice, src_w, src_h, row_pitch, target_w, target_h);
+                unsafe { self.context.Unmap(&staging, 0) };
+                Some(res)
+            } else {
+                let (rot_w, rot_h, rot_stride) = rotate_bgra_into(
+                    raw_slice,
+                    src_w,
+                    src_h,
+                    row_pitch,
+                    eff_rotation,
+                    &mut self.rotate_buf,
+                );
+                unsafe { self.context.Unmap(&staging, 0) };
+                Some(resize_bgra_if_needed(
+                    &self.rotate_buf,
+                    rot_w,
+                    rot_h,
+                    rot_stride,
+                    target_w,
+                    target_h,
+                ))
+            }
+        } else {
+            let converted_stride: Option<usize> = {
+                let raw_slice =
+                    unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, byte_len) };
+                match src_format {
+                    DXGI_FORMAT_R16G16B16A16_FLOAT => {
+                        self.refresh_hdr_metadata_if_needed(format_changed);
+                        Some(scrgb_f16_to_sdr_bgra(
+                            raw_slice,
+                            src_w,
+                            src_h,
+                            row_pitch,
+                            self.sdr_white_scale,
+                            &mut self.convert_buf,
+                        ))
+                    }
+                    DXGI_FORMAT_R10G10B10A2_UNORM => {
+                        self.refresh_hdr_metadata_if_needed(format_changed);
+                        let is_pq = self.color_space
+                            == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                            || self.color_space == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
+                        if is_pq {
+                            let sdr_white_nits =
+                                self.sdr_white_scale * SCRGB_REFERENCE_WHITE_NITS;
+                            let studio = self.color_space
+                                == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
+                            Some(rgb10a2_pq_to_sdr_bgra(
+                                raw_slice,
+                                src_w,
+                                src_h,
+                                row_pitch,
+                                sdr_white_nits,
+                                studio,
+                                &mut self.convert_buf,
+                            ))
+                        } else {
+                            Some(rgb10a2_sdr_to_bgra(
+                                raw_slice,
+                                src_w,
+                                src_h,
+                                row_pitch,
+                                &mut self.convert_buf,
+                            ))
+                        }
+                    }
+                    DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
+                        Some(rgba8_to_bgra8(
+                            raw_slice,
+                            src_w,
+                            src_h,
+                            row_pitch,
+                            &mut self.convert_buf,
+                        ))
+                    }
+                    _ => None,
+                }
+            };
+            unsafe { self.context.Unmap(&staging, 0) };
+
+            converted_stride.map(|conv_stride| {
+                if eff_rotation == DisplayRotation::Identity {
+                    resize_bgra_if_needed(
+                        &self.convert_buf,
+                        src_w,
+                        src_h,
+                        conv_stride,
+                        target_w,
+                        target_h,
+                    )
+                } else {
+                    let (rot_w, rot_h, rot_stride) = rotate_bgra_into(
+                        &self.convert_buf,
+                        src_w,
+                        src_h,
+                        conv_stride,
+                        eff_rotation,
+                        &mut self.rotate_buf,
+                    );
+                    resize_bgra_if_needed(
+                        &self.rotate_buf,
+                        rot_w,
+                        rot_h,
+                        rot_stride,
+                        target_w,
+                        target_h,
+                    )
+                }
+            })
+        };
+
+        let Some((resized, stride)) = resized_opt else {
+            return Ok(DxgiCaptureOutcome {
+                frame: None,
+                cursor,
+            });
+        };
 
         self.captured_first_frame = true;
 
@@ -1246,6 +1613,18 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
+fn win_key_event_to_input(ev: WinKeyEvent) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(ev.spec.vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if ev.spec.extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if ev.is_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    key_input(ev.spec.vk, scan, flags)
+}
+
 fn send_inputs(inputs: &[INPUT]) {
     if inputs.is_empty() {
         return;
@@ -1259,6 +1638,7 @@ fn send_inputs(inputs: &[INPUT]) {
 pub struct WindowsBackend {
     self_elevated: bool,
     hardware_encoder_available: bool,
+    input_tracker: Mutex<WindowsInputTracker>,
 }
 
 impl WindowsBackend {
@@ -1271,7 +1651,38 @@ impl WindowsBackend {
         Self {
             self_elevated,
             hardware_encoder_available,
+            input_tracker: Mutex::new(WindowsInputTracker::new()),
         }
+    }
+
+    fn release_tracked_inputs(&self) {
+        let plan = self
+            .input_tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release_all();
+        if plan.is_empty() {
+            return;
+        }
+        let mut batch = Vec::with_capacity(plan.key_ups.len() + plan.mouse_ups.len());
+        for ev in plan.key_ups {
+            batch.push(win_key_event_to_input(ev));
+        }
+        for button in plan.mouse_ups {
+            let up_flag = match button {
+                MouseButton::Left => MOUSEEVENTF_LEFTUP,
+                MouseButton::Right => MOUSEEVENTF_RIGHTUP,
+                MouseButton::Middle => MOUSEEVENTF_MIDDLEUP,
+            };
+            batch.push(mouse_input(0, 0, 0, up_flag));
+        }
+        send_inputs(&batch);
+    }
+}
+
+impl Drop for WindowsBackend {
+    fn drop(&mut self) {
+        self.release_tracked_inputs();
     }
 }
 
@@ -1337,9 +1748,20 @@ impl PlatformBackend for WindowsBackend {
         std::thread::Builder::new()
             .name("kettu-rd-dxgi".into())
             .spawn(move || {
+                let _ = unsafe {
+                    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+                };
                 let start = Instant::now();
                 let mut current_display = display_id;
-                let mut dup: Option<DxgiDupSession> = DxgiDupSession::open(current_display).ok();
+                let mut last_open_err_log: Option<Instant> = None;
+                let mut dup: Option<DxgiDupSession> = match DxgiDupSession::open(current_display) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        eprintln!("[kettu-remote-desktop] DXGI open failed: {err}");
+                        last_open_err_log = Some(Instant::now());
+                        None
+                    }
+                };
                 let mut next_due = Instant::now();
                 let mut last_sent_cursor: Option<(i32, i32, bool, CursorShape)> = None;
 
@@ -1372,7 +1794,19 @@ impl PlatformBackend for WindowsBackend {
                     };
                     if needs_reopen || dup.is_none() {
                         current_display = did;
-                        dup = DxgiDupSession::open(current_display).ok();
+                        dup = match DxgiDupSession::open(current_display) {
+                            Ok(s) => Some(s),
+                            Err(err) => {
+                                if last_open_err_log
+                                    .map(|t| t.elapsed() >= Duration::from_secs(5))
+                                    .unwrap_or(true)
+                                {
+                                    eprintln!("[kettu-remote-desktop] DXGI reopen failed: {err}");
+                                    last_open_err_log = Some(Instant::now());
+                                }
+                                None
+                            }
+                        };
                         next_due = Instant::now();
                         if dup.is_none() {
                             std::thread::sleep(Duration::from_millis(250));
@@ -1468,13 +1902,30 @@ impl PlatformBackend for WindowsBackend {
         Some((nx, ny, visible, shape))
     }
 
+    fn release_all_inputs(&self) {
+        self.release_tracked_inputs();
+    }
+
     fn inject_input(
         &self,
         display_id: u32,
         event: &RemoteDesktopInputEvent,
         map_primary_modifier: bool,
     ) -> InputResult {
-        if is_foreground_uipi_blocked(self.self_elevated) {
+        // Never block pure key-up or mouse-button-up releases on UIPI: if an elevated window
+        // took focus while a modifier or button was held, we must still clear tracker state
+        // and send the release events so keys never stick pressed.
+        let is_release_event = matches!(
+            event,
+            RemoteDesktopInputEvent::Key {
+                action: KeyAction::Up,
+                ..
+            } | RemoteDesktopInputEvent::MouseButton {
+                action: MouseButtonAction::Up,
+                ..
+            }
+        );
+        if !is_release_event && is_foreground_uipi_blocked(self.self_elevated) {
             return InputResult::UipiBlocked(
                 "An elevated administrator window is in the foreground and blocks user-level input injection (UIPI).".into(),
             );
@@ -1521,11 +1972,16 @@ impl PlatformBackend for WindowsBackend {
                 y,
                 modifiers,
             } => {
-                let mut batch = Vec::new();
-                let mod_vks = windows_modifier_vks(modifiers, map_primary_modifier);
-                for &vk in &mod_vks {
-                    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-                    batch.push(key_input(vk, scan, KEYBD_EVENT_FLAGS(0)));
+                let key_plan = self
+                    .input_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .plan_mouse_button(*button, *action, modifiers, map_primary_modifier);
+                let mut batch = Vec::with_capacity(
+                    key_plan.pre_keys.len() + key_plan.post_keys.len() + 5,
+                );
+                for ev in key_plan.pre_keys {
+                    batch.push(win_key_event_to_input(ev));
                 }
                 if let (Some(nx), Some(ny)) = (x, y) {
                     let px = rect.left + (nx.clamp(0.0, 1.0) * (w - 1.0)).round() as i32;
@@ -1557,9 +2013,8 @@ impl PlatformBackend for WindowsBackend {
                         batch.push(mouse_input(0, 0, 0, up_flag));
                     }
                 }
-                for &vk in mod_vks.iter().rev() {
-                    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-                    batch.push(key_input(vk, scan, KEYEVENTF_KEYUP));
+                for ev in key_plan.post_keys {
+                    batch.push(win_key_event_to_input(ev));
                 }
                 send_inputs(&batch);
                 InputResult::Ok(None)
@@ -1602,53 +2057,27 @@ impl PlatformBackend for WindowsBackend {
                 action,
                 modifiers,
             } => {
-                if let Some(spec) = w3c_code_to_windows_vk(code) {
-                    let mut batch = Vec::new();
-                    let mod_vks = windows_modifier_vks(modifiers, map_primary_modifier);
-                    let scan = unsafe { MapVirtualKeyW(spec.vk as u32, MAPVK_VK_TO_VSC) } as u16;
-                    let ext = if spec.extended {
-                        KEYEVENTF_EXTENDEDKEY
-                    } else {
-                        KEYBD_EVENT_FLAGS(0)
-                    };
-                    match action {
-                        KeyAction::Down => {
-                            for &mvk in &mod_vks {
-                                let ms =
-                                    unsafe { MapVirtualKeyW(mvk as u32, MAPVK_VK_TO_VSC) } as u16;
-                                batch.push(key_input(mvk, ms, KEYBD_EVENT_FLAGS(0)));
-                            }
-                            batch.push(key_input(spec.vk, scan, ext));
-                        }
-                        KeyAction::Up => {
-                            batch.push(key_input(spec.vk, scan, ext | KEYEVENTF_KEYUP));
-                            for &mvk in mod_vks.iter().rev() {
-                                let ms =
-                                    unsafe { MapVirtualKeyW(mvk as u32, MAPVK_VK_TO_VSC) } as u16;
-                                batch.push(key_input(mvk, ms, KEYEVENTF_KEYUP));
-                            }
-                        }
-                        KeyAction::Press => {
-                            for &mvk in &mod_vks {
-                                let ms =
-                                    unsafe { MapVirtualKeyW(mvk as u32, MAPVK_VK_TO_VSC) } as u16;
-                                batch.push(key_input(mvk, ms, KEYBD_EVENT_FLAGS(0)));
-                            }
-                            batch.push(key_input(spec.vk, scan, ext));
-                            batch.push(key_input(spec.vk, scan, ext | KEYEVENTF_KEYUP));
-                            for &mvk in mod_vks.iter().rev() {
-                                let ms =
-                                    unsafe { MapVirtualKeyW(mvk as u32, MAPVK_VK_TO_VSC) } as u16;
-                                batch.push(key_input(mvk, ms, KEYEVENTF_KEYUP));
-                            }
-                        }
-                    }
+                let ops = self
+                    .input_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .plan_key(code, *action, modifiers, map_primary_modifier);
+                if !ops.is_empty() {
+                    let batch: Vec<INPUT> = ops.into_iter().map(win_key_event_to_input).collect();
                     send_inputs(&batch);
                 }
                 InputResult::Ok(None)
             }
             RemoteDesktopInputEvent::Text { text } => {
-                let mut batch = Vec::new();
+                let pre_ops = self
+                    .input_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .plan_before_text();
+                let mut batch = Vec::with_capacity(pre_ops.len() + text.len() * 2);
+                for ev in pre_ops {
+                    batch.push(win_key_event_to_input(ev));
+                }
                 for unit in text.encode_utf16() {
                     batch.push(key_input(0, unit, KEYEVENTF_UNICODE));
                     batch.push(key_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));

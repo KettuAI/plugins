@@ -252,6 +252,10 @@ pub enum HostControlMessage {
     },
     #[serde(rename = "input", rename_all = "camelCase")]
     Input { event: RemoteDesktopInputEvent },
+    /// Explicitly releases all currently held remote keys, modifiers, and mouse buttons
+    /// (e.g., on viewer window blur or capture toggle).
+    #[serde(rename = "input.releaseAll")]
+    InputReleaseAll,
 }
 
 /// Messages sent from the plugin to the Kettu Host over `rd/control`.
@@ -479,6 +483,7 @@ mod tests {
             HostControlMessage::Input {
                 event: RemoteDesktopInputEvent::Text { text: "你好世界🚀".into() },
             },
+            HostControlMessage::InputReleaseAll,
         ];
 
         let mut wire = Vec::new();
