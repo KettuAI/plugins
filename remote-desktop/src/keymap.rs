@@ -161,37 +161,145 @@ pub fn w3c_code_to_macos_keycode(code: &str) -> Option<u16> {
 }
 
 /// Windows Virtual-Key and extended-key flag for `SendInput`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowsKeySpec {
     pub vk: u16,
     pub extended: bool,
 }
 
-/// Maps modifier keys to Windows virtual-key codes.
-/// When `map_primary_modifier` is true on a Windows target, `Primary` and macOS `Meta` shortcuts
-/// map to `VK_CONTROL` (`0x11`) so a macOS client's `⌘C` / `⌘V` executes `Ctrl+C` / `Ctrl+V` seamlessly.
-pub fn windows_modifier_vks(modifiers: &[ModifierKey], map_primary_modifier: bool) -> Vec<u16> {
-    let mut out = Vec::with_capacity(modifiers.len());
-    let has_explicit_ctrl = modifiers.contains(&ModifierKey::Ctrl);
-    for m in modifiers {
-        let vk = match m {
-            ModifierKey::Ctrl => 0x11, // VK_CONTROL
-            ModifierKey::Primary => 0x11,
-            ModifierKey::Meta => {
-                if map_primary_modifier && !has_explicit_ctrl {
-                    0x11 // Map Command -> Ctrl on Windows when smart mapping is enabled
-                } else {
-                    0x5B // VK_LWIN
+/// Canonical Windows left/right modifier virtual-key constants.
+pub const VK_LSHIFT: u16 = 0xA0;
+pub const VK_RSHIFT: u16 = 0xA1;
+pub const VK_LCONTROL: u16 = 0xA2;
+pub const VK_RCONTROL: u16 = 0xA3;
+pub const VK_LMENU: u16 = 0xA4;
+pub const VK_RMENU: u16 = 0xA5;
+pub const VK_LWIN: u16 = 0x5B;
+pub const VK_RWIN: u16 = 0x5C;
+
+/// Logical Windows modifier family grouping left and right physical keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WindowsModifierFamily {
+    Shift,
+    Ctrl,
+    Alt,
+    Win,
+}
+
+/// Classifies a Windows Virtual-Key code into its modifier family (if it is a modifier).
+pub fn windows_vk_modifier_family(vk: u16) -> Option<WindowsModifierFamily> {
+    match vk {
+        0x10 | VK_LSHIFT | VK_RSHIFT => Some(WindowsModifierFamily::Shift),
+        0x11 | VK_LCONTROL | VK_RCONTROL => Some(WindowsModifierFamily::Ctrl),
+        0x12 | VK_LMENU | VK_RMENU => Some(WindowsModifierFamily::Alt),
+        VK_LWIN | VK_RWIN => Some(WindowsModifierFamily::Win),
+        _ => None,
+    }
+}
+
+/// Returns the protocol `ModifierKey` represented by a W3C `KeyboardEvent.code`, if it is a modifier key.
+pub fn w3c_code_modifier_key(code: &str) -> Option<ModifierKey> {
+    match code {
+        "ShiftLeft" | "ShiftRight" => Some(ModifierKey::Shift),
+        "ControlLeft" | "ControlRight" => Some(ModifierKey::Ctrl),
+        "AltLeft" | "AltRight" => Some(ModifierKey::Alt),
+        "MetaLeft" | "MetaRight" => Some(ModifierKey::Meta),
+        _ => None,
+    }
+}
+
+/// Maps a single protocol `ModifierKey` to its canonical left-side `WindowsKeySpec`
+/// (preserving accurate `KEYEVENTF_EXTENDEDKEY` flags, e.g. `VK_LWIN` is extended).
+pub fn modifier_to_windows_spec(
+    modifier: ModifierKey,
+    map_primary_modifier: bool,
+    has_explicit_ctrl: bool,
+) -> WindowsKeySpec {
+    match modifier {
+        ModifierKey::Ctrl | ModifierKey::Primary => WindowsKeySpec {
+            vk: VK_LCONTROL,
+            extended: false,
+        },
+        ModifierKey::Meta => {
+            if map_primary_modifier && !has_explicit_ctrl {
+                WindowsKeySpec {
+                    vk: VK_LCONTROL,
+                    extended: false,
+                }
+            } else {
+                WindowsKeySpec {
+                    vk: VK_LWIN,
+                    extended: true,
                 }
             }
-            ModifierKey::Alt => 0x12,   // VK_MENU
-            ModifierKey::Shift => 0x10, // VK_SHIFT
-        };
-        if !out.contains(&vk) {
-            out.push(vk);
+        }
+        ModifierKey::Alt => WindowsKeySpec {
+            vk: VK_LMENU,
+            extended: false,
+        },
+        ModifierKey::Shift => WindowsKeySpec {
+            vk: VK_LSHIFT,
+            extended: false,
+        },
+    }
+}
+
+/// Maps modifier keys to canonical left-side `WindowsKeySpec` values with accurate extended-key flags.
+/// When `map_primary_modifier` is true on a Windows target, `Primary` and macOS `Meta` shortcuts
+/// map to `VK_LCONTROL` (`0xA2`) unless `Ctrl` is also explicitly specified.
+pub fn windows_modifier_specs(
+    modifiers: &[ModifierKey],
+    map_primary_modifier: bool,
+) -> Vec<WindowsKeySpec> {
+    let mut out = Vec::with_capacity(modifiers.len());
+    let has_explicit_ctrl = modifiers.contains(&ModifierKey::Ctrl);
+    for &m in modifiers {
+        let spec = modifier_to_windows_spec(m, map_primary_modifier, has_explicit_ctrl);
+        if !out.contains(&spec) {
+            out.push(spec);
         }
     }
     out
+}
+
+/// Maps modifier keys to Windows virtual-key codes.
+/// When `map_primary_modifier` is true on a Windows target, `Primary` and macOS `Meta` shortcuts
+/// map to `VK_LCONTROL` (`0xA2`) so a macOS client's `⌘C` / `⌘V` executes `Ctrl+C` / `Ctrl+V` seamlessly.
+pub fn windows_modifier_vks(modifiers: &[ModifierKey], map_primary_modifier: bool) -> Vec<u16> {
+    windows_modifier_specs(modifiers, map_primary_modifier)
+        .into_iter()
+        .map(|s| s.vk)
+        .collect()
+}
+
+/// Resolves a W3C `KeyboardEvent.code` into the target `WindowsKeySpec`, applying
+/// `map_primary_modifier` symmetrically to standalone `MetaLeft`/`MetaRight` keys so pressing
+/// `⌘` on macOS maps cleanly to `Ctrl` without triggering or leaking `VK_LWIN`.
+pub fn resolve_windows_key_spec(
+    code: &str,
+    modifiers: &[ModifierKey],
+    map_primary_modifier: bool,
+    explicit_ctrl_held: bool,
+) -> Option<WindowsKeySpec> {
+    let has_ctrl = explicit_ctrl_held || modifiers.contains(&ModifierKey::Ctrl);
+    if map_primary_modifier && !has_ctrl {
+        match code {
+            "MetaLeft" => {
+                return Some(WindowsKeySpec {
+                    vk: VK_LCONTROL,
+                    extended: false,
+                });
+            }
+            "MetaRight" => {
+                return Some(WindowsKeySpec {
+                    vk: VK_RCONTROL,
+                    extended: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    w3c_code_to_windows_vk(code)
 }
 
 /// Maps a W3C `KeyboardEvent.code` string to a Windows Virtual-Key code and extended-key flag.
@@ -318,7 +426,22 @@ mod tests {
             macos_modifier_flags(&[ModifierKey::Ctrl, ModifierKey::Meta], true),
             MAC_FLAG_CONTROL | MAC_FLAG_COMMAND
         );
-        assert_eq!(windows_modifier_vks(&[ModifierKey::Meta], true), vec![0x11]);
-        assert_eq!(windows_modifier_vks(&[ModifierKey::Meta], false), vec![0x5B]);
+        assert_eq!(
+            windows_modifier_specs(&[ModifierKey::Meta], true),
+            vec![WindowsKeySpec { vk: VK_LCONTROL, extended: false }]
+        );
+        assert_eq!(
+            windows_modifier_specs(&[ModifierKey::Meta], false),
+            vec![WindowsKeySpec { vk: VK_LWIN, extended: true }]
+        );
+        assert_eq!(
+            windows_modifier_specs(&[ModifierKey::Ctrl, ModifierKey::Meta], true),
+            vec![
+                WindowsKeySpec { vk: VK_LCONTROL, extended: false },
+                WindowsKeySpec { vk: VK_LWIN, extended: true },
+            ]
+        );
+        assert_eq!(windows_modifier_vks(&[ModifierKey::Meta], true), vec![VK_LCONTROL]);
+        assert_eq!(windows_modifier_vks(&[ModifierKey::Meta], false), vec![VK_LWIN]);
     }
 }

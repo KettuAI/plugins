@@ -6,9 +6,11 @@
 //! 2. Local `0600` Stream Bus binary socket (`KS` v1) carrying `rd/control` and `rd/video` channels.
 
 mod encoder;
+mod frame_transform;
 mod keymap;
 mod platform;
 mod session;
+mod win_input;
 
 use platform::create_backend;
 use rd_ipc::{read_stdio_lines, BusEvent, StdioWriter, StreamBusClient};
@@ -233,8 +235,9 @@ async fn async_main() {
         }
     }
 
-    // Graceful teardown: stop all capture streams & release encoders immediately.
+    // Graceful teardown: stop all capture streams, release held inputs & free encoders immediately.
     if let Some(ref mut mgr) = sessions {
         mgr.disconnect_all().await;
     }
+    backend.release_all_inputs();
 }
