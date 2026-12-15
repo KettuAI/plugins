@@ -84,6 +84,7 @@ impl InputRoutingState {
 
 enum InputTaskCommand {
     Inject(RemoteDesktopInputEvent),
+    ReleaseAll,
     Stop,
 }
 
@@ -175,7 +176,9 @@ impl SessionManager {
     pub async fn disconnect_all(&mut self) {
         let running: Vec<(String, RunningViewer)> = self.running.drain().collect();
         for (_, viewer) in running {
-            let _ = viewer.input_tx.try_send(InputTaskCommand::Stop);
+            if viewer.input_tx.try_send(InputTaskCommand::Stop).is_err() {
+                let _ = viewer.input_tx.send(InputTaskCommand::Stop).await;
+            }
             let _ = viewer.cmd_tx.send(SessionCommand::Stop).await;
             let _ = self.bus.end_stream(viewer.video_stream_id).await;
             let _ = self.bus.end_stream(viewer.control_stream_id).await;
@@ -190,6 +193,7 @@ impl SessionManager {
             }
         }
         self.stream_roles.clear();
+        self.backend.release_all_inputs();
     }
 
     async fn handle_open(&mut self, stream_id: u32, payload: OpenPayload) {
@@ -320,7 +324,9 @@ impl SessionManager {
         } = msg
         {
             if let Some(prev) = self.running.remove(viewer_key) {
-                let _ = prev.input_tx.try_send(InputTaskCommand::Stop);
+                if prev.input_tx.try_send(InputTaskCommand::Stop).is_err() {
+                    let _ = prev.input_tx.send(InputTaskCommand::Stop).await;
+                }
                 let _ = prev.cmd_tx.send(SessionCommand::Stop).await;
             }
             let params = StartParams {
@@ -386,6 +392,15 @@ impl SessionManager {
                     }
                 }
             }
+            HostControlMessage::InputReleaseAll => {
+                if running
+                    .input_tx
+                    .try_send(InputTaskCommand::ReleaseAll)
+                    .is_err()
+                {
+                    let _ = running.input_tx.send(InputTaskCommand::ReleaseAll).await;
+                }
+            }
             // Fast path 2: `video.ack` uses non-blocking bounded `try_send` so stale ACKs drop
             // cleanly instead of ever blocking Stream Bus event dispatch!
             HostControlMessage::VideoAck {
@@ -404,12 +419,22 @@ impl SessionManager {
             // Update shared input routing state synchronously BEFORE forwarding to the session
             // loop so mode/display/modifier transitions are strictly ordered with subsequent inputs.
             HostControlMessage::SessionSetMode { mode } => {
-                {
+                let left_control = {
                     let mut st = running
                         .input_state
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
+                    let prev = st.mode;
                     st.mode = mode;
+                    prev == SessionMode::Control && mode != SessionMode::Control
+                };
+                if left_control
+                    && running
+                        .input_tx
+                        .try_send(InputTaskCommand::ReleaseAll)
+                        .is_err()
+                {
+                    let _ = running.input_tx.send(InputTaskCommand::ReleaseAll).await;
                 }
                 let _ = running
                     .cmd_tx
@@ -434,18 +459,46 @@ impl SessionManager {
             HostControlMessage::SessionSetModifierMap {
                 map_primary_modifier,
             } => {
-                {
+                let changed = {
                     let mut st = running
                         .input_state
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
+                    let c = st.map_primary_modifier != map_primary_modifier;
                     st.map_primary_modifier = map_primary_modifier;
+                    c
+                };
+                if changed
+                    && running
+                        .input_tx
+                        .try_send(InputTaskCommand::ReleaseAll)
+                        .is_err()
+                {
+                    let _ = running.input_tx.send(InputTaskCommand::ReleaseAll).await;
                 }
                 let _ = running.cmd_tx.try_send(SessionCommand::Control(
                     HostControlMessage::SessionSetModifierMap {
                         map_primary_modifier,
                     },
                 ));
+            }
+            HostControlMessage::VideoPause { paused } => {
+                if paused
+                    && running
+                        .input_tx
+                        .try_send(InputTaskCommand::ReleaseAll)
+                        .is_err()
+                {
+                    let _ = running.input_tx.send(InputTaskCommand::ReleaseAll).await;
+                }
+                let msg = HostControlMessage::VideoPause { paused };
+                if running
+                    .cmd_tx
+                    .try_send(SessionCommand::Control(msg.clone()))
+                    .is_err()
+                {
+                    let _ = running.cmd_tx.send(SessionCommand::Control(msg)).await;
+                }
             }
             other => {
                 if running
@@ -522,10 +575,29 @@ impl SessionManager {
             .spawn(move || {
                 let mut last_uipi_notice: Option<Instant> = None;
                 let mut last_perm_notice: Option<Instant> = None;
+                let mut had_control_input = false;
 
                 while let Some(cmd) = input_rx.blocking_recv() {
                     match cmd {
-                        InputTaskCommand::Stop => break,
+                        InputTaskCommand::Stop => {
+                            if had_control_input {
+                                backend_for_input.release_all_inputs();
+                                had_control_input = false;
+                            }
+                            break;
+                        }
+                        InputTaskCommand::ReleaseAll => {
+                            let is_control = {
+                                let st = state_for_input
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                st.mode == SessionMode::Control
+                            };
+                            if had_control_input || is_control {
+                                backend_for_input.release_all_inputs();
+                                had_control_input = false;
+                            }
+                        }
                         InputTaskCommand::Inject(event) => {
                             let (allowed, display_id, map_primary) = {
                                 let st = state_for_input
@@ -541,6 +613,7 @@ impl SessionManager {
                             if !allowed {
                                 continue;
                             }
+                            had_control_input = true;
                             match backend_for_input.inject_input(display_id, &event, map_primary) {
                                 InputResult::Ok(Some((x, y, visible, shape))) => {
                                     let _ = ctrl_for_input.try_send(
@@ -586,6 +659,9 @@ impl SessionManager {
                             }
                         }
                     }
+                }
+                if had_control_input {
+                    backend_for_input.release_all_inputs();
                 }
             });
 
@@ -633,7 +709,9 @@ impl SessionManager {
             StreamRole::Control { viewer_key, .. } | StreamRole::Video { viewer_key } => viewer_key,
         };
         if let Some(running) = self.running.remove(&viewer_key) {
-            let _ = running.input_tx.try_send(InputTaskCommand::Stop);
+            if running.input_tx.try_send(InputTaskCommand::Stop).is_err() {
+                let _ = running.input_tx.send(InputTaskCommand::Stop).await;
+            }
             let _ = running.cmd_tx.send(SessionCommand::Stop).await;
             let other_sid = if running.control_stream_id == stream_id {
                 running.video_stream_id
@@ -1579,9 +1657,21 @@ async fn run_viewer_loop(
                 match cmd {
                     SessionCommand::Stop => break,
                     SessionCommand::DisplaysChanged(new_displays) => {
+                        let prev_active = pipeline.active_display();
                         pipeline.displays = new_displays.clone();
+                        let mut needs_reconfigure = false;
                         if !pipeline.displays.iter().any(|d| d.index == pipeline.active_display_index) {
                             pipeline.active_display_index = pipeline.displays.first().map(|d| d.index).unwrap_or(0);
+                            needs_reconfigure = true;
+                        } else {
+                            let next_active = pipeline.active_display();
+                            if next_active.width != prev_active.width
+                                || next_active.height != prev_active.height
+                            {
+                                needs_reconfigure = true;
+                            }
+                        }
+                        if needs_reconfigure {
                             pipeline.reconfigure_target(IdrReason::Reconfigure).await;
                         }
                         let _ = pipeline.ctrl_out_tx.try_send(PluginControlMessage::DisplaysChanged {
@@ -1645,6 +1735,7 @@ async fn run_viewer_loop(
                         | HostControlMessage::SessionSetModifierMap { .. }
                         | HostControlMessage::VideoAck { .. }
                         | HostControlMessage::Input { .. }
+                        | HostControlMessage::InputReleaseAll
                         | HostControlMessage::SessionStart { .. } => {}
                     }
                 }
@@ -2554,6 +2645,310 @@ mod tests {
             assert_eq!(wan_dims, (2560, 1440));
             assert_eq!(wan_enc, vec![(2560, 1440, 60, 5_000_000)]);
             assert_eq!(wan_cap, vec![(2560, 1440, 60)]);
+        }
+    }
+
+    struct TrackingInputBackend {
+        tracker: Mutex<crate::win_input::WindowsInputTracker>,
+        release_calls: AtomicU32,
+        injected_key_events: Mutex<Vec<crate::win_input::WinKeyEvent>>,
+    }
+
+    impl TrackingInputBackend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                tracker: Mutex::new(crate::win_input::WindowsInputTracker::new()),
+                release_calls: AtomicU32::new(0),
+                injected_key_events: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn has_held(&self) -> bool {
+            self.tracker.lock().unwrap().has_held_inputs()
+        }
+
+        fn release_count(&self) -> u32 {
+            self.release_calls.load(Ordering::Acquire)
+        }
+    }
+
+    impl PlatformBackend for TrackingInputBackend {
+        fn platform_name(&self) -> &'static str {
+            "test-win-input"
+        }
+        fn hardware_encoder_available(&self) -> bool {
+            false
+        }
+        fn probe_permissions(&self) -> rd_protocol::PermissionsState {
+            rd_protocol::PermissionsState {
+                screen_recording: true,
+                accessibility: true,
+            }
+        }
+        fn request_permission(
+            &self,
+            _p: rd_protocol::PermissionKind,
+        ) -> (bool, rd_protocol::PermissionsState) {
+            (true, self.probe_permissions())
+        }
+        fn list_displays(&self) -> Vec<DisplayInfo> {
+            vec![DisplayInfo {
+                id: 1,
+                index: 0,
+                name: "Test Display".into(),
+                width: 320,
+                height: 180,
+                scale_factor: 1.0,
+                primary: true,
+            }]
+        }
+        fn start_capture(
+            &self,
+            _display_id: u32,
+            _width: u32,
+            _height: u32,
+            _fps: u32,
+            _local_cursor: bool,
+        ) -> Result<(Box<dyn CaptureStream>, mpsc::Receiver<CaptureEvent>), String> {
+            let (_tx, rx) = mpsc::channel(4);
+            Ok((Box::new(ControlledCaptureStream), rx))
+        }
+        fn cursor_state(&self, _display_id: u32) -> Option<(f64, f64, bool, CursorShape)> {
+            None
+        }
+        fn inject_input(
+            &self,
+            _display_id: u32,
+            event: &RemoteDesktopInputEvent,
+            map_primary_modifier: bool,
+        ) -> InputResult {
+            if let RemoteDesktopInputEvent::Key {
+                code,
+                action,
+                modifiers,
+            } = event
+            {
+                let ops = self.tracker.lock().unwrap().plan_key(
+                    code,
+                    *action,
+                    modifiers,
+                    map_primary_modifier,
+                );
+                self.injected_key_events.lock().unwrap().extend(ops);
+            }
+            InputResult::Ok(None)
+        }
+        fn release_all_inputs(&self) {
+            self.release_calls.fetch_add(1, Ordering::AcqRel);
+            let plan = self.tracker.lock().unwrap().release_all();
+            self.injected_key_events
+                .lock()
+                .unwrap()
+                .extend(plan.key_ups);
+        }
+    }
+
+    #[tokio::test]
+    async fn session_releases_held_modifiers_on_release_all_view_mode_pause_modmap_and_disconnect() {
+        let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+        let mut client = StreamBusClient::from_async_stream(client_io);
+        let backend = TrackingInputBackend::new();
+        let mut mgr = SessionManager::new(backend.clone(), client.handle.clone());
+
+        let mgr_task = tokio::spawn(async move {
+            while let Some(ev) = client.events.recv().await {
+                let done = matches!(ev, BusEvent::Disconnected { .. });
+                mgr.handle_bus_event(ev).await;
+                if done {
+                    break;
+                }
+            }
+        });
+
+        for (sid, chan) in [(2u32, "rd/control"), (4u32, "rd/video")] {
+            let open = BusFrame {
+                frame_type: BusFrameType::Open,
+                stream_id: sid,
+                payload: Bytes::from(
+                    encode_open_payload(&OpenPayload {
+                        host_id: None,
+                        plugin_id: None,
+                        channel: chan.into(),
+                        init_window: Some(1_048_576),
+                        meta: Some(BTreeMap::from([(
+                            "viewerId".into(),
+                            serde_json::Value::String("v-keys".into()),
+                        )])),
+                        peer_device_id: None,
+                        peer_device_name: None,
+                        via: None,
+                    })
+                    .unwrap(),
+                ),
+            };
+            server_io
+                .write_all(&encode_bus_frame(&open).unwrap())
+                .await
+                .unwrap();
+        }
+
+        let send_ctrl = |msg: &HostControlMessage| {
+            let wire = encode_control_message(msg).unwrap();
+            encode_bus_frame(&BusFrame {
+                frame_type: BusFrameType::Data,
+                stream_id: 2,
+                payload: Bytes::from(wire),
+            })
+            .unwrap()
+        };
+
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::SessionStart {
+                viewer_id: "v-keys".into(),
+                mode: SessionMode::Control,
+                quality: QualityPreset::Smooth,
+                codec: VideoCodec::H264,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: true,
+                transport_hint: None,
+            }))
+            .await
+            .unwrap();
+
+        async fn wait_cond(cond: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !cond() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(cond(), "timed out waiting for expected input tracker state");
+        }
+
+        // Wait until session launches and first MetaLeft Down is tracked.
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "MetaLeft".into(),
+                    action: rd_protocol::KeyAction::Down,
+                    modifiers: vec![rd_protocol::ModifierKey::Meta],
+                },
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| backend.has_held()).await;
+
+        // 1. Explicit `input.releaseAll` (blur / capture-off) clears held modifiers.
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::InputReleaseAll))
+            .await
+            .unwrap();
+        wait_cond(|| !backend.has_held() && backend.release_count() >= 1).await;
+
+        // 2. Switching `SessionSetMode` from Control -> View releases held modifiers.
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "ControlLeft".into(),
+                    action: rd_protocol::KeyAction::Down,
+                    modifiers: vec![rd_protocol::ModifierKey::Ctrl],
+                },
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| backend.has_held()).await;
+        let prev_releases = backend.release_count();
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::SessionSetMode {
+                mode: SessionMode::View,
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| !backend.has_held() && backend.release_count() > prev_releases).await;
+
+        // 3. Re-enter Control, press AltLeft, then `VideoPause { paused: true }` releases it.
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::SessionSetMode {
+                mode: SessionMode::Control,
+            }))
+            .await
+            .unwrap();
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "AltLeft".into(),
+                    action: rd_protocol::KeyAction::Down,
+                    modifiers: vec![rd_protocol::ModifierKey::Alt],
+                },
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| backend.has_held()).await;
+        let prev_releases = backend.release_count();
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::VideoPause { paused: true }))
+            .await
+            .unwrap();
+        wait_cond(|| !backend.has_held() && backend.release_count() > prev_releases).await;
+
+        // 4. Changing `map_primary_modifier` releases held modifiers before flipping mapping.
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "MetaLeft".into(),
+                    action: rd_protocol::KeyAction::Down,
+                    modifiers: vec![rd_protocol::ModifierKey::Meta],
+                },
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| backend.has_held()).await;
+        let prev_releases = backend.release_count();
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::SessionSetModifierMap {
+                map_primary_modifier: false,
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| !backend.has_held() && backend.release_count() > prev_releases).await;
+
+        // 5. Hold ControlLeft + MetaLeft (now VK_LWIN) and drop connection -> both released!
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "ControlLeft".into(),
+                    action: rd_protocol::KeyAction::Down,
+                    modifiers: vec![rd_protocol::ModifierKey::Ctrl],
+                },
+            }))
+            .await
+            .unwrap();
+        server_io
+            .write_all(&send_ctrl(&HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "MetaLeft".into(),
+                    action: rd_protocol::KeyAction::Down,
+                    modifiers: vec![
+                        rd_protocol::ModifierKey::Ctrl,
+                        rd_protocol::ModifierKey::Meta,
+                    ],
+                },
+            }))
+            .await
+            .unwrap();
+        wait_cond(|| backend.tracker.lock().unwrap().held_keys().len() == 2).await;
+
+        drop(server_io);
+        let _ = tokio::time::timeout(Duration::from_secs(2), mgr_task).await;
+        wait_cond(|| !backend.has_held()).await;
+
+        // Verify every injected key down had a matching key up with identical (vk, extended).
+        let events = backend.injected_key_events.lock().unwrap();
+        let mut balance: HashMap<crate::keymap::WindowsKeySpec, i32> = HashMap::new();
+        for ev in events.iter() {
+            *balance.entry(ev.spec).or_insert(0) += if ev.is_up { -1 } else { 1 };
+        }
+        for (spec, count) in balance {
+            assert_eq!(count, 0, "unbalanced key state for {spec:?}");
         }
     }
 }
