@@ -960,6 +960,14 @@ export interface KettuEvents {
   'sync.putItem': SyncBackendPutRequest
   'sync.deleteItem': SyncBackendDeleteRequest
   'sync.resetVault': Record<string, never>
+  /** Pluggable memory backend hooks (for plugins declaring `memoryBackend`). */
+  'memory.getStatus': Record<string, never>
+  'memory.getSessionContext': MemoryBackendSessionContextRequest
+  'memory.list': MemoryBackendListRequest
+  'memory.get': MemoryBackendGetRequest
+  'memory.create': MemoryBackendCreateRequest
+  'memory.update': MemoryBackendUpdateRequest
+  'memory.delete': MemoryBackendDeleteRequest
   /** Needs `remote.stream`: inbound Tier 2 message from the same plugin on a paired host. */
   'remote.message': RemoteMessageEvent
 }
@@ -1038,6 +1046,183 @@ export interface SyncBackendResetResult {
   updatedAt: number
 }
 
+/** Memory layer targeted by a pluggable `memoryBackend` plugin. */
+export type MemoryBackendLayer = 'global' | 'project' | 'bot'
+
+/** Portable memory scope passed to `memoryBackend` plugins (never contains local filesystem paths). */
+export type MemoryBackendScope =
+  | { layer: 'global' }
+  | { layer: 'project'; projectKey: string; projectName: string }
+  | { layer: 'bot'; botId: string; botName: string }
+
+/** Who created or updated a memory entry. */
+export interface MemoryBackendSource {
+  agentId: string | null
+  sessionId: string | null
+}
+
+/** Memory entry draft passed to `memory.create` and `memory.update`. */
+export interface MemoryBackendDraft {
+  title: string
+  description: string
+  body: string
+}
+
+/** Full memory entry returned by `memoryBackend` hooks. */
+export interface MemoryBackendEntry {
+  /** 1..128 characters matching `/^[A-Za-z0-9._:/-]{1,128}$/`. */
+  id: string
+  /** 1..80 characters. */
+  title: string
+  /** 0..200 characters. */
+  description: string
+  /** 0..8,000 characters. */
+  body: string
+  /** Non-negative finite integer timestamp in milliseconds. */
+  createdAt: number
+  /** Non-negative finite integer timestamp in milliseconds. */
+  updatedAt: number
+  source?: MemoryBackendSource
+  readOnly?: boolean
+  /** Optional `https://` URL (at most 2,048 characters). */
+  externalUrl?: string
+}
+
+/** Structured error codes returned by `memory.create`, `memory.update`, and `memory.delete`. */
+export type MemoryBackendErrorCode =
+  | 'needs_setup'
+  | 'auth_failed'
+  | 'rate_limited'
+  | 'quota_exceeded'
+  | 'duplicate'
+  | 'not_found'
+  | 'read_only'
+  | 'timeout'
+  | 'invalid_response'
+  | 'invalid_params'
+  | 'failed'
+
+/** Capability flags declared by a pluggable memory backend. */
+export interface MemoryBackendCapabilities {
+  semanticSearch: boolean
+  write: boolean
+  update: boolean
+  delete: boolean
+  sessionContext: boolean
+}
+
+/** Pluggable memory backend declaration under `extensions["sh.kettu"].memoryBackend`. */
+export interface MemoryBackendDecl {
+  id: string
+  title: Record<string, string>
+  description?: Record<string, string>
+  layers: MemoryBackendLayer[]
+  capabilities: MemoryBackendCapabilities
+}
+
+/** `memory.getStatus` response (5,000 ms deadline). */
+export interface MemoryBackendStatusResult {
+  healthy: boolean
+  summary?: string
+  counts?: { global?: number; project?: number; bot?: number }
+  quota?: { used?: number; limit?: number }
+}
+
+/** `memory.getSessionContext` request payload (1,500 ms hard fail-open deadline). */
+export interface MemoryBackendSessionContextRequest {
+  scope: MemoryBackendScope
+  maxBytes: number
+  projectName?: string
+}
+
+/** Compact entry summary returned inside `{ kind: 'entries' }` session context. */
+export interface MemoryBackendContextEntry {
+  id: string
+  title: string
+  description: string
+  updatedAt: number
+}
+
+/** `memory.getSessionContext` response. */
+export type MemoryBackendSessionContextResult =
+  | { kind: 'entries'; entries: MemoryBackendContextEntry[]; total?: number }
+  | { kind: 'text'; text: string; total?: number }
+
+/** `memory.list` request payload. */
+export interface MemoryBackendListRequest {
+  scope: MemoryBackendScope
+  query?: string
+  offset: number
+  limit: number
+}
+
+/** `memory.list` response. */
+export interface MemoryBackendListResult {
+  items: MemoryBackendEntry[]
+  hasMore: boolean
+  total?: number
+  mode?: 'keyword' | 'semantic'
+}
+
+/** `memory.get` request payload. */
+export interface MemoryBackendGetRequest {
+  scope: MemoryBackendScope
+  id: string
+}
+
+/** `memory.create` request payload. */
+export interface MemoryBackendCreateRequest {
+  scope: MemoryBackendScope
+  draft: MemoryBackendDraft
+  source: MemoryBackendSource
+}
+
+/** `memory.update` request payload. */
+export interface MemoryBackendUpdateRequest {
+  scope: MemoryBackendScope
+  id: string
+  draft: MemoryBackendDraft
+  source: MemoryBackendSource
+}
+
+/** `memory.create` / `memory.update` response. */
+export type MemoryBackendWriteResult =
+  | { ok: true; entry: MemoryBackendEntry }
+  | { ok: false; code: MemoryBackendErrorCode; message: string }
+
+/** `memory.delete` request payload. */
+export interface MemoryBackendDeleteRequest {
+  scope: MemoryBackendScope
+  id: string
+}
+
+/** `memory.delete` response. */
+export type MemoryBackendDeleteResult =
+  | { ok: true; deleted: boolean }
+  | { ok: false; code: MemoryBackendErrorCode; message: string }
+
+export type PluginMemoryLayer = MemoryBackendLayer
+export type PluginMemoryScope = MemoryBackendScope
+export type PluginMemorySource = MemoryBackendSource
+export type PluginMemoryDraft = MemoryBackendDraft
+export type PluginMemoryEntry = MemoryBackendEntry
+export type PluginMemoryErrorCode = MemoryBackendErrorCode
+export type PluginMemoryBackendCapabilities = MemoryBackendCapabilities
+export type PluginMemoryBackendDecl = MemoryBackendDecl
+export type PluginMemoryBackendStatus = MemoryBackendStatusResult
+export type PluginMemoryBackendSessionContextRequest = MemoryBackendSessionContextRequest
+export type PluginMemoryBackendSessionContextEntry = MemoryBackendContextEntry
+export type PluginMemoryBackendSessionContextResult = MemoryBackendSessionContextResult
+export type PluginMemoryBackendListRequest = MemoryBackendListRequest
+export type PluginMemoryBackendListResult = MemoryBackendListResult
+export type PluginMemoryBackendGetRequest = MemoryBackendGetRequest
+export type PluginMemoryBackendCreateRequest = MemoryBackendCreateRequest
+export type PluginMemoryBackendCreateResult = MemoryBackendWriteResult
+export type PluginMemoryBackendUpdateRequest = MemoryBackendUpdateRequest
+export type PluginMemoryBackendUpdateResult = MemoryBackendWriteResult
+export type PluginMemoryBackendDeleteRequest = MemoryBackendDeleteRequest
+export type PluginMemoryBackendDeleteResult = MemoryBackendDeleteResult
+
 export interface Attachment {
   /** What the agent reads, at most 16,000 characters. */
   text: string
@@ -1065,6 +1250,13 @@ export interface KettuHookResults {
   'sync.putItem': SyncBackendPutResult
   'sync.deleteItem': SyncBackendDeleteResult
   'sync.resetVault': SyncBackendResetResult
+  'memory.getStatus': MemoryBackendStatusResult
+  'memory.getSessionContext': MemoryBackendSessionContextResult
+  'memory.list': MemoryBackendListResult
+  'memory.get': MemoryBackendEntry | null
+  'memory.create': MemoryBackendWriteResult
+  'memory.update': MemoryBackendWriteResult
+  'memory.delete': MemoryBackendDeleteResult
 }
 
 /**
