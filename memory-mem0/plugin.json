@@ -1,0 +1,154 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "memory-mem0",
+  "version": "1.0.0",
+  "description": "Pluggable semantic memory backend for Kettu powered by Mem0 Cloud or a self-hosted Mem0 server.",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/memory-mem0",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "kettu",
+    "memory",
+    "mem0",
+    "semantic-search",
+    "knowledge",
+    "context",
+    "self-hosted"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.60 || 0.0.0",
+      "title": {
+        "en": "Mem0 Memory",
+        "zh-CN": "Mem0 记忆"
+      },
+      "description": {
+        "en": "Connect Kettu's pluggable memory system to Mem0 Cloud or a self-hosted Mem0 server for semantic cross-app memory across global, project, and Bot layers.",
+        "zh-CN": "将 Kettu 的可插拔记忆系统接入 Mem0 Cloud 或自托管 Mem0 服务，在全局、项目与 Bot 层实现跨应用语义记忆。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network.custom"
+      ],
+      "settings": [
+        {
+          "key": "endpoint",
+          "type": "url",
+          "required": true,
+          "default": "https://api.mem0.ai",
+          "title": "Mem0 Endpoint URL",
+          "description": "Base URL of your Mem0 API server. Defaults to Mem0 Cloud (https://api.mem0.ai); enter your own http(s):// server URL for a self-hosted Mem0 instance."
+        },
+        {
+          "key": "apiKey",
+          "type": "secret",
+          "required": false,
+          "title": "API Key",
+          "description": "Mem0 API key (required for Mem0 Cloud at api.mem0.ai; optional for unauthenticated local or self-hosted servers). Stored encrypted in your system keychain."
+        },
+        {
+          "key": "userId",
+          "type": "string",
+          "required": true,
+          "title": "User ID",
+          "description": "Mem0 user_id used to store and retrieve your memories across apps and machines."
+        },
+        {
+          "key": "orgId",
+          "type": "string",
+          "title": "Organization ID (optional)",
+          "description": "Optional Mem0 Cloud org_id for organization-scoped workspaces."
+        },
+        {
+          "key": "projectId",
+          "type": "string",
+          "title": "Project ID (optional)",
+          "description": "Optional Mem0 Cloud project_id for workspace scoping (separate from Kettu's per-repository project layers)."
+        },
+        {
+          "key": "contextLimit",
+          "type": "select",
+          "default": "20",
+          "title": "Session context limit",
+          "description": "Maximum number of recent memories injected into a new session's starting context.",
+          "options": [
+            {
+              "value": "10",
+              "title": "10 memories"
+            },
+            {
+              "value": "20",
+              "title": "20 memories (default)"
+            },
+            {
+              "value": "30",
+              "title": "30 memories"
+            },
+            {
+              "value": "50",
+              "title": "50 memories"
+            }
+          ]
+        }
+      ],
+      "memoryBackend": {
+        "id": "mem0",
+        "title": {
+          "en": "Mem0",
+          "zh-CN": "Mem0 记忆"
+        },
+        "description": {
+          "en": "Semantic cross-app memory powered by Mem0 Cloud or a self-hosted Mem0 server.",
+          "zh-CN": "基于 Mem0 Cloud 或自托管 Mem0 服务的跨应用语义记忆。"
+        },
+        "layers": [
+          "global",
+          "project",
+          "bot"
+        ],
+        "capabilities": {
+          "semanticSearch": true,
+          "write": true,
+          "update": true,
+          "delete": true,
+          "sessionContext": true
+        }
+      },
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": {
+            "en": "Mem0 Memory",
+            "zh-CN": "Mem0 记忆状态"
+          },
+          "description": {
+            "en": "Inspect Mem0 endpoint, user and workspace scope, and test API connectivity.",
+            "zh-CN": "查看 Mem0 端点、用户与工作区配置并测试 API 连通性。"
+          },
+          "icon": "database",
+          "page": true
+        }
+      ],
+      "actions": [
+        {
+          "id": "test",
+          "title": {
+            "en": "Test Mem0 connection",
+            "zh-CN": "测试 Mem0 连接"
+          },
+          "description": {
+            "en": "Probe the configured Mem0 API endpoint and verify credentials.",
+            "zh-CN": "检测已配置的 Mem0 API 端点连通性与凭据状态。"
+          }
+        }
+      ]
+    }
+  }
+}
