@@ -19,6 +19,7 @@ const NAMES = [
   'sync-s3',
   'sync-webdav',
   'remote-workspace',
+  'memory-mem0',
 ]
 const LISTENERS = {
   mentions: 'mention.search',
@@ -49,6 +50,7 @@ const EXPECTED_CATEGORIES = {
   'sync-s3': 'productivity',
   'sync-webdav': 'productivity',
   'remote-workspace': 'development',
+  'memory-mem0': 'productivity',
 }
 const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])
 
@@ -109,6 +111,30 @@ for (const name of NAMES) {
         assert.deepEqual(Object.keys(entry.syncBackend.description).sort(), ['en', 'zh-CN'], `${name} syncBackend.description`)
       }
     }
+    if (entry.memoryBackend) {
+      assert.match(entry.memoryBackend.id, /^[a-z][a-z0-9-]{0,39}$/, `${name} memoryBackend.id`)
+      assert.deepEqual(Object.keys(entry.memoryBackend.title).sort(), ['en', 'zh-CN'], `${name} memoryBackend.title`)
+      if (entry.memoryBackend.description) {
+        assert.deepEqual(
+          Object.keys(entry.memoryBackend.description).sort(),
+          ['en', 'zh-CN'],
+          `${name} memoryBackend.description`,
+        )
+      }
+      const allowedLayers = new Set(['global', 'project', 'bot'])
+      assert.ok(
+        Array.isArray(entry.memoryBackend.layers) &&
+          entry.memoryBackend.layers.length > 0 &&
+          entry.memoryBackend.layers.every((layer) => allowedLayers.has(layer)) &&
+          new Set(entry.memoryBackend.layers).size === entry.memoryBackend.layers.length,
+        `${name} memoryBackend.layers`,
+      )
+      const caps = entry.memoryBackend.capabilities
+      assert.ok(caps && typeof caps === 'object', `${name} memoryBackend.capabilities`)
+      for (const cap of ['semanticSearch', 'write', 'update', 'delete', 'sessionContext']) {
+        assert.equal(typeof caps[cap], 'boolean', `${name} memoryBackend.capabilities.${cap}`)
+      }
+    }
     const keys = (entry.settings ?? []).map((s) => s.key)
     assert.equal(new Set(keys).size, keys.length)
     assert.ok(keys.every((key) => /^[a-z][a-zA-Z0-9_]{0,63}$/.test(key)))
@@ -166,6 +192,28 @@ for (const name of NAMES) {
         assert.match(source, new RegExp(`kettu\\.on\\('${ev.replace('.', '\\.')}'`), `syncBackend needs ${ev}`)
       }
     }
+    if (entry.memoryBackend) {
+      for (const ev of ['memory.getStatus', 'memory.list', 'memory.get']) {
+        assert.match(source, new RegExp(`kettu\\.on\\('${ev.replace('.', '\\.')}'`), `memoryBackend needs ${ev}`)
+      }
+      const caps = entry.memoryBackend.capabilities
+      if (caps.sessionContext) {
+        assert.match(
+          source,
+          /kettu\.on\('memory\.getSessionContext'/,
+          'memoryBackend.sessionContext needs memory.getSessionContext',
+        )
+      }
+      if (caps.write) {
+        assert.match(source, /kettu\.on\('memory\.create'/, 'memoryBackend.write needs memory.create')
+      }
+      if (caps.update) {
+        assert.match(source, /kettu\.on\('memory\.update'/, 'memoryBackend.update needs memory.update')
+      }
+      if (caps.delete) {
+        assert.match(source, /kettu\.on\('memory\.delete'/, 'memoryBackend.delete needs memory.delete')
+      }
+    }
     assert.deepEqual(Object.keys(plugin.exports).sort(), (entry.tools ?? []).map((tool) => tool.name).sort())
   })
 
@@ -205,9 +253,10 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('sync-s3'), ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey'])
   assert.deepEqual(requiredOf('sync-webdav'), ['url', 'username', 'password'])
   assert.deepEqual(requiredOf('remote-workspace'), [])
+  assert.deepEqual(requiredOf('memory-mem0'), ['endpoint', 'userId'])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy', 'github-bot', 'sync-s3', 'sync-webdav', 'remote-workspace']) {
+  for (const name of ['feishu', 'ntfy', 'github-bot', 'sync-s3', 'sync-webdav', 'remote-workspace', 'memory-mem0']) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)
