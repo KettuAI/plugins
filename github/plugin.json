@@ -12,6 +12,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "development",
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "GitHub Issues", "zh-CN": "GitHub Issues" },
       "description": {
         "en": "Mention GitHub Issues and PRs in chat, draw reference cards for links, browse open issues in a side panel, and give Bots and agents tools to search, read, triage, label, and comment on issues.",
@@ -30,21 +31,30 @@
           "key": "token",
           "type": "secret",
           "required": true,
-          "title": "Personal access token",
-          "description": "Create a Fine-grained PAT on GitHub with Issues (Read and write) and Metadata (Read-only) on the repositories you manage. Sent only to api.github.com."
+          "title": { "en": "Personal access token", "zh-CN": "个人访问令牌（PAT）" },
+          "description": {
+            "en": "Create a Fine-grained PAT on GitHub with Issues (Read and write) and Metadata (Read-only) on the repositories you manage. Sent only to api.github.com.",
+            "zh-CN": "在 GitHub 创建 Fine-grained PAT，授予目标仓库的 Issues（读写）与 Metadata（只读）权限。令牌仅发送至 api.github.com。"
+          }
         },
         {
           "key": "defaultRepo",
           "type": "string",
-          "title": "Default repository (optional)",
-          "description": "Repository used when a tool or the panel does not name one, as owner/repo (for example KettuAI/Kettu)."
+          "title": { "en": "Default repository (optional)", "zh-CN": "默认仓库（可选）" },
+          "description": {
+            "en": "Repository used when a tool or the panel does not name one, as owner/repo (for example KettuAI/Kettu).",
+            "zh-CN": "当工具或侧边栏未指定仓库时使用的默认仓库，格式为 owner/repo（例如 KettuAI/Kettu）。"
+          }
         },
         {
           "key": "protectedLabels",
           "type": "string",
           "default": "ready",
-          "title": "Protected labels (optional)",
-          "description": "Comma-separated labels that tools refuse to add or remove automatically (for example ready). Maintainers still change them manually on GitHub."
+          "title": { "en": "Protected labels (optional)", "zh-CN": "受保护标签（可选）" },
+          "description": {
+            "en": "Comma-separated labels that tools refuse to add or remove automatically (for example ready). Maintainers still change them manually on GitHub.",
+            "zh-CN": "禁止工具自动添加或移除的标签列表（用逗号分隔，例如 ready）。维护者仍可在 GitHub 上手动修改。"
+          }
         }
       ],
       "tools": [

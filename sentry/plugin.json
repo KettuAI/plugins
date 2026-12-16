@@ -12,6 +12,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "development",
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Sentry", "zh-CN": "Sentry" },
       "description": {
         "en": "Work with Sentry issues from Kettu. Mention them in a message, see them as references in replies, give agents tools to list, read and resolve issues, and browse unresolved issues beside the session.",
@@ -25,32 +26,44 @@
           "key": "token",
           "type": "secret",
           "required": true,
-          "title": "Auth token",
-          "description": "An organization or personal token from Sentry's settings, with the scopes event:read and project:read, and event:write to resolve issues. It is sent to sentry.io and nowhere else."
+          "title": { "en": "Auth token", "zh-CN": "认证令牌（Auth Token）" },
+          "description": {
+            "en": "An organization or personal token from Sentry's settings, with the scopes event:read and project:read, and event:write to resolve issues. It is sent to sentry.io and nowhere else.",
+            "zh-CN": "在 Sentry 设置中生成的组织或个人令牌，需具备 event:read 与 project:read 权限（如需解决 issue 还需 event:write）。仅发送至 sentry.io。"
+          }
         },
         {
           "key": "organization",
           "type": "string",
           "required": true,
-          "title": "Organization slug",
-          "description": "The slug in your Sentry address, such as acme in acme.sentry.io."
+          "title": { "en": "Organization slug", "zh-CN": "组织标识（Organization Slug）" },
+          "description": {
+            "en": "The slug in your Sentry address, such as acme in acme.sentry.io.",
+            "zh-CN": "Sentry 网址中的组织标识，例如 acme.sentry.io 中的 acme。"
+          }
         },
         {
           "key": "region",
           "type": "select",
-          "title": "Data region",
-          "description": "Where your organization's data is stored. Self-hosted Sentry is not supported.",
+          "title": { "en": "Data region", "zh-CN": "数据区域" },
+          "description": {
+            "en": "Where your organization's data is stored. Self-hosted Sentry is not supported.",
+            "zh-CN": "组织数据所在的 Sentry 区域。暂不支持自托管 Sentry 实例。"
+          },
           "default": "us",
           "options": [
-            { "value": "us", "title": "United States (sentry.io)" },
-            { "value": "de", "title": "European Union (de.sentry.io)" }
+            { "value": "us", "title": { "en": "United States (sentry.io)", "zh-CN": "美国（sentry.io）" } },
+            { "value": "de", "title": { "en": "European Union (de.sentry.io)", "zh-CN": "欧盟（de.sentry.io）" } }
           ]
         },
         {
           "key": "project",
           "type": "string",
-          "title": "Project slug (optional)",
-          "description": "Limits the list, the tool and the @ menu to one project; leave it empty for all of them."
+          "title": { "en": "Project slug (optional)", "zh-CN": "项目标识（可选）" },
+          "description": {
+            "en": "Limits the list, the tool and the @ menu to one project; leave it empty for all of them.",
+            "zh-CN": "将侧边栏、工具与 @ 引用范围限定到单个项目；留空则覆盖全部项目。"
+          }
         }
       ],
       "tools": [

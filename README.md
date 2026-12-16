@@ -10,16 +10,16 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-14%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="14 official plugins"></a>
-  <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20sandbox-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/plugins?style=flat-square&labelColor=3f3f46&color=71717a" alt="MIT License"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-16%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="16 official plugins (14 Tier 2 + 2 Tier 3)"></a>
+  <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox and Native Tier 3"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="Dual License: MIT (Tier 2) / AGPL-3.0 (Tier 3)"></a>
 </p>
 
 <h3>Install once, use across every coding agent.</h3>
 
 <p>
-  Official sandboxed plugins for the <b>Kettu Marketplace</b> (<code>@kettu-labs</code>) —<br>
-  notifications, issue mentions, agent tools, side panels, and Bot channels.
+  Official plugins for the <b>Kettu Marketplace</b> (<code>@kettu-labs</code>) —<br>
+  notifications, issue mentions, agent tools, Bot channels, encrypted sync, semantic memory, remote workspace, and Tier 3 native extensions.
 </p>
 
 <p>
@@ -42,7 +42,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 
 <a id="official-plugins"></a>
 
-## Official Plugins
+## Official Plugins (14 Tier 2 · MIT)
 
 | Plugin                                   | Category      | What it does                                                                                                                                         |
 | :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -61,14 +61,14 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | [Mem0 Memory](memory-mem0/README.md)     | Productivity  | Pluggable semantic cross-app memory backend for Kettu powered by Mem0 Cloud or a self-hosted Mem0 server across global, project, and Bot layers.    |
 | [Remote Workspace Bridge](remote-workspace/README.md) | Development | Develop a local project using Claude Code on a remote machine (such as a Mac Mini) via E2EE real-time sync and controlled local_exec MCP over Kettu Relay. |
 
-## Official Native Plugins (Tier 3)
+## Official Native Plugins (2 Tier 3 · AGPL-3.0)
 
 Tier 3 native plugins are signed, platform-specific binaries distributed via independent Ed25519-verified release channels and managed directly inside Kettu:
 
-| Plugin                                        | Platforms       | What it does                                                                                                                                      |
-| :-------------------------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Dynamic Island](dynamic-island/README.md)    | macOS           | Native Swift HUD anchored to the macOS notch, floating pill cutout, or menu bar showing live turn progress, alerts, and interactive approvals.    |
-| [Remote Desktop](remote-desktop/README.md)    | macOS, Windows  | Low-latency hardware H.264 screen streaming (`ScreenCaptureKit` + `VideoToolbox` / `DXGI`), adaptive quality control, and native input injection. |
+| Plugin                                        | Platforms       | License                                     | What it does                                                                                                                                      |
+| :-------------------------------------------- | :-------------- | :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Dynamic Island](dynamic-island/README.md)    | macOS           | [AGPL-3.0](dynamic-island/LICENSE)          | Native Swift HUD anchored to the macOS notch, floating pill cutout, or menu bar showing live turn progress, alerts, and interactive approvals.    |
+| [Remote Desktop](remote-desktop/README.md)    | macOS, Windows  | [AGPL-3.0](remote-desktop/LICENSE)          | Low-latency hardware H.264 screen streaming (`ScreenCaptureKit` + `VideoToolbox` / `DXGI`), adaptive quality control, and native input injection. |
 
 <a id="writing-a-plugin"></a>
 
@@ -76,7 +76,7 @@ Tier 3 native plugins are signed, platform-specific binaries distributed via ind
 
 1. Make a folder named for the plugin, in lowercase, with `plugin.json` at its top and a short `README.md` beside it. The listing page renders each plugin's `README.md` as plain text, so leave out Markdown syntax inside individual plugin READMEs.
 2. In `plugin.json`, use the Agent Plugins format and put Kettu's metadata under `extensions["sh.kettu"]`: `format: 1`, `category` (`bots`, `development`, `notifications`, etc.), the script (`./sh.kettu/main.js`), `api: 1`, the settings, tools, views, channels, `botChannels`, and `permissions`. Request only what the plugin uses, with the narrowest origins under `network:`, and provide every title and description in both `en` and `zh-CN`.
-3. Write the script as one JavaScript file that talks to Kettu through the global `kettu`. It runs in a QuickJS WebAssembly sandbox with no files, shell commands, or arbitrary network access — only the host APIs its permissions allow. The sandbox has no `URL`, `TextEncoder`, `btoa`, or `crypto` globals; for secrets such as one-time tokens, call `kettu.call('random.bytes', length)`. Start the file with `// @ts-check`.
+3. Write the script as one JavaScript file (up to 256 KiB) that talks to Kettu through the global `kettu`. It runs in a QuickJS WebAssembly sandbox with no files, shell commands, or arbitrary network access — only the host APIs its permissions allow. The sandbox has no `URL`, `TextEncoder`, `btoa`, or `crypto` globals; use the zero-permission host calls `kettu.call('random.bytes', length)`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, and `encoding.base64Decode`. Start the file with `// @ts-check`.
 4. Type-check against the plugin API with `npm run typecheck`. `types/index.d.ts` mirrors [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api) (MIT licensed) from the Kettu repository.
 5. Add unit tests with `node:test` against the fake `kettu` harness in `test/`, and run `npm test`.
 6. Verify inside Kettu: ask an agent to run `marketplace_check` on the folder, or test via **Marketplace › Installed › Plugins › Add plugin** (from folder).
@@ -99,6 +99,11 @@ Tier 3 native plugins are signed, platform-specific binaries distributed via ind
 - **Issues & PRs**: Open an [issue](https://github.com/KettuAI/plugins/issues/new) or pull request in any language.
 - **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 
+<a id="license"></a>
+
 ## License
 
-[MIT](./LICENSE).
+This repository uses dual licensing by plugin tier:
+
+- **Tier 2 sandboxed plugins, API type definitions, test harness, and repository tooling**: [MIT License](./LICENSE).
+- **Tier 3 native plugins** (`dynamic-island/` and `remote-desktop/`): **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [dynamic-island/LICENSE](./dynamic-island/LICENSE) and [remote-desktop/LICENSE](./remote-desktop/LICENSE).

@@ -53,3 +53,7 @@ adds new agent marks or updates dark theme colors, refresh the snapshot from the
 cd ../kettu
 node tools/build/export-island-assets.mjs ../plugins/dynamic-island/assets
 ```
+
+## License
+
+[AGPL-3.0](./LICENSE) (native macOS Swift helper `kettu-island` is licensed under `AGPL-3.0`).
