@@ -42,57 +42,105 @@
           "type": "url",
           "required": true,
           "default": "https://api.mem0.ai",
-          "title": "Mem0 Endpoint URL",
-          "description": "Base URL of your Mem0 API server. Defaults to Mem0 Cloud (https://api.mem0.ai); enter your own http(s):// server URL for a self-hosted Mem0 instance."
+          "title": {
+            "en": "Mem0 Endpoint URL",
+            "zh-CN": "Mem0 服务地址"
+          },
+          "description": {
+            "en": "Base URL of your Mem0 API server. Defaults to Mem0 Cloud (https://api.mem0.ai); enter your own http(s):// server URL for a self-hosted Mem0 instance.",
+            "zh-CN": "Mem0 API 服务的根地址。默认为 Mem0 Cloud（https://api.mem0.ai）；自托管实例请填写对应的 http(s):// 地址。"
+          }
         },
         {
           "key": "apiKey",
           "type": "secret",
           "required": false,
-          "title": "API Key",
-          "description": "Mem0 API key (required for Mem0 Cloud at api.mem0.ai; optional for unauthenticated local or self-hosted servers). Stored encrypted in your system keychain."
+          "title": {
+            "en": "API Key",
+            "zh-CN": "API Key"
+          },
+          "description": {
+            "en": "Mem0 API key (required for Mem0 Cloud at api.mem0.ai; optional for unauthenticated local or self-hosted servers). Stored encrypted in your system keychain.",
+            "zh-CN": "Mem0 API 密钥（使用 Mem0 Cloud 时必填；无鉴权的本地或自托管服务可留空），加密保存在系统钥匙串中。"
+          }
         },
         {
           "key": "userId",
           "type": "string",
           "required": true,
-          "title": "User ID",
-          "description": "Mem0 user_id used to store and retrieve your memories across apps and machines."
+          "title": {
+            "en": "User ID",
+            "zh-CN": "用户标识（User ID）"
+          },
+          "description": {
+            "en": "Mem0 user_id used to store and retrieve your memories across apps and machines.",
+            "zh-CN": "用于跨应用、跨设备存取记忆的 Mem0 user_id。"
+          }
         },
         {
           "key": "orgId",
           "type": "string",
-          "title": "Organization ID (optional)",
-          "description": "Optional Mem0 Cloud org_id for organization-scoped workspaces."
+          "title": {
+            "en": "Organization ID (optional)",
+            "zh-CN": "组织 ID（可选）"
+          },
+          "description": {
+            "en": "Optional Mem0 Cloud org_id for organization-scoped workspaces.",
+            "zh-CN": "可选的 Mem0 Cloud org_id，用于组织级工作区隔离。"
+          }
         },
         {
           "key": "projectId",
           "type": "string",
-          "title": "Project ID (optional)",
-          "description": "Optional Mem0 Cloud project_id for workspace scoping (separate from Kettu's per-repository project layers)."
+          "title": {
+            "en": "Project ID (optional)",
+            "zh-CN": "项目 ID（可选）"
+          },
+          "description": {
+            "en": "Optional Mem0 Cloud project_id for workspace scoping (separate from Kettu's per-repository project layers).",
+            "zh-CN": "可选的 Mem0 Cloud project_id，用于云端工作区隔离（与 Kettu 按仓库隔离的项目层相互独立）。"
+          }
         },
         {
           "key": "contextLimit",
           "type": "select",
           "default": "20",
-          "title": "Session context limit",
-          "description": "Maximum number of recent memories injected into a new session's starting context.",
+          "title": {
+            "en": "Session context limit",
+            "zh-CN": "会话上下文注入上限"
+          },
+          "description": {
+            "en": "Maximum number of recent memories injected into a new session's starting context.",
+            "zh-CN": "新建会话时自动注入起始上下文的最近记忆条数上限。"
+          },
           "options": [
             {
               "value": "10",
-              "title": "10 memories"
+              "title": {
+                "en": "10 memories",
+                "zh-CN": "10 条记忆"
+              }
             },
             {
               "value": "20",
-              "title": "20 memories (default)"
+              "title": {
+                "en": "20 memories (default)",
+                "zh-CN": "20 条记忆（默认）"
+              }
             },
             {
               "value": "30",
-              "title": "30 memories"
+              "title": {
+                "en": "30 memories",
+                "zh-CN": "30 条记忆"
+              }
             },
             {
               "value": "50",
-              "title": "50 memories"
+              "title": {
+                "en": "50 memories",
+                "zh-CN": "50 条记忆"
+              }
             }
           ]
         }

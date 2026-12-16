@@ -7,10 +7,11 @@ on:
       - 'test/dynamic-island.test.mjs'
       - '.github/workflows/dynamic-island-ci.yml'
   push:
-    branches: [main]
+    branches: [dev, main]
     paths:
       - 'dynamic-island/**'
       - 'test/dynamic-island.test.mjs'
+      - '.github/workflows/dynamic-island-ci.yml'
 
 jobs:
   test-and-build:

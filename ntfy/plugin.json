@@ -12,6 +12,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "notifications",
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "ntfy", "zh-CN": "ntfy" },
       "description": {
         "en": "Send Kettu notices to ntfy. Sends the notices you pick to an ntfy topic on ntfy.sh, and lets you allow or deny a permission request from the notification.",
@@ -24,14 +25,20 @@
         {
           "key": "topic",
           "type": "string",
-          "title": "Topic",
-          "description": "Leave it empty to use the random topic the plugin makes, which the ntfy view shows. Letters, numbers, - and _, up to 64. Anyone who knows the topic can read your notices and answer requests, so keep it long."
+          "title": { "en": "Topic", "zh-CN": "Topic 名称" },
+          "description": {
+            "en": "Leave it empty to use the random topic the plugin makes, which the ntfy view shows. Letters, numbers, - and _, up to 64. Anyone who knows the topic can read your notices and answer requests, so keep it long.",
+            "zh-CN": "留空则使用插件自动生成的随机 topic（可在 ntfy 页面查看）。仅支持字母、数字、- 与 _，最多 64 位。知道该 topic 的人均可查看通知并应答审批，请尽量设置得够长。"
+          }
         },
         {
           "key": "token",
           "type": "secret",
-          "title": "Access token (optional)",
-          "description": "Only for a topic protected on ntfy.sh. It is sent to ntfy.sh and nowhere else."
+          "title": { "en": "Access token (optional)", "zh-CN": "访问令牌（可选）" },
+          "description": {
+            "en": "Only for a topic protected on ntfy.sh. It is sent to ntfy.sh and nowhere else.",
+            "zh-CN": "仅在 ntfy.sh 启用了 topic 访问保护时填写。该令牌仅发送至 ntfy.sh，不会发往其他地址。"
+          }
         }
       ],
       "channels": [
