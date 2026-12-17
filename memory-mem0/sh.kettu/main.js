@@ -6,25 +6,25 @@
  * @typedef {import('../../types/index.d.ts').FetchResponse} FetchResponse
  * @typedef {import('../../types/index.d.ts').DetailViewData} DetailViewData
  * @typedef {import('../../types/index.d.ts').ViewBadge} ViewBadge
- * @typedef {import('../../types/index.d.ts').PluginMemoryLayer} PluginMemoryLayer
- * @typedef {import('../../types/index.d.ts').PluginMemoryErrorCode} PluginMemoryErrorCode
- * @typedef {import('../../types/index.d.ts').PluginMemoryScope} PluginMemoryScope
- * @typedef {import('../../types/index.d.ts').PluginMemorySource} PluginMemorySource
- * @typedef {import('../../types/index.d.ts').PluginMemoryDraft} PluginMemoryDraft
- * @typedef {import('../../types/index.d.ts').PluginMemoryEntry} PluginMemoryEntry
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendStatus} PluginMemoryBackendStatus
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendSessionContextRequest} PluginMemoryBackendSessionContextRequest
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendSessionContextEntry} PluginMemoryBackendSessionContextEntry
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendSessionContextResult} PluginMemoryBackendSessionContextResult
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendListRequest} PluginMemoryBackendListRequest
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendListResult} PluginMemoryBackendListResult
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendGetRequest} PluginMemoryBackendGetRequest
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendCreateRequest} PluginMemoryBackendCreateRequest
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendCreateResult} PluginMemoryBackendCreateResult
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendUpdateRequest} PluginMemoryBackendUpdateRequest
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendUpdateResult} PluginMemoryBackendUpdateResult
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendDeleteRequest} PluginMemoryBackendDeleteRequest
- * @typedef {import('../../types/index.d.ts').PluginMemoryBackendDeleteResult} PluginMemoryBackendDeleteResult
+ * @typedef {import('../../types/index.d.ts').MemoryBackendLayer} PluginMemoryLayer
+ * @typedef {import('../../types/index.d.ts').MemoryBackendErrorCode} PluginMemoryErrorCode
+ * @typedef {import('../../types/index.d.ts').MemoryBackendScope} PluginMemoryScope
+ * @typedef {import('../../types/index.d.ts').MemoryBackendSource} PluginMemorySource
+ * @typedef {import('../../types/index.d.ts').MemoryBackendDraft} PluginMemoryDraft
+ * @typedef {import('../../types/index.d.ts').MemoryBackendEntry} PluginMemoryEntry
+ * @typedef {import('../../types/index.d.ts').MemoryBackendStatusResult} PluginMemoryBackendStatus
+ * @typedef {import('../../types/index.d.ts').MemoryBackendSessionContextRequest} PluginMemoryBackendSessionContextRequest
+ * @typedef {import('../../types/index.d.ts').MemoryBackendContextEntry} PluginMemoryBackendSessionContextEntry
+ * @typedef {import('../../types/index.d.ts').MemoryBackendSessionContextResult} PluginMemoryBackendSessionContextResult
+ * @typedef {import('../../types/index.d.ts').MemoryBackendListRequest} PluginMemoryBackendListRequest
+ * @typedef {import('../../types/index.d.ts').MemoryBackendListResult} PluginMemoryBackendListResult
+ * @typedef {import('../../types/index.d.ts').MemoryBackendGetRequest} PluginMemoryBackendGetRequest
+ * @typedef {import('../../types/index.d.ts').MemoryBackendCreateRequest} PluginMemoryBackendCreateRequest
+ * @typedef {import('../../types/index.d.ts').MemoryBackendWriteResult} PluginMemoryBackendCreateResult
+ * @typedef {import('../../types/index.d.ts').MemoryBackendUpdateRequest} PluginMemoryBackendUpdateRequest
+ * @typedef {import('../../types/index.d.ts').MemoryBackendWriteResult} PluginMemoryBackendUpdateResult
+ * @typedef {import('../../types/index.d.ts').MemoryBackendDeleteRequest} PluginMemoryBackendDeleteRequest
+ * @typedef {import('../../types/index.d.ts').MemoryBackendDeleteResult} PluginMemoryBackendDeleteResult
  */
 
 // Official Mem0 pluggable memory backend plugin for Kettu.

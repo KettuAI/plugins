@@ -28,20 +28,38 @@
         {
           "key": "bridgeUrl",
           "type": "url",
-          "title": "Local bridge URL (optional)",
-          "description": "Loopback URL of a local remote-workspace daemon started with --kettu-bus (for example http://127.0.0.1:48720) to tunnel traffic through Kettu's official Relay and Data Lane."
+          "title": {
+            "en": "Local bridge URL (optional)",
+            "zh-CN": "本地桥接地址（可选）"
+          },
+          "description": {
+            "en": "Loopback URL of a local remote-workspace daemon started with --kettu-bus (for example http://127.0.0.1:48720) to tunnel traffic through Kettu's official Relay and Data Lane.",
+            "zh-CN": "使用 --kettu-bus 启动的本地 remote-workspace 守护进程回环地址（例如 http://127.0.0.1:48720），用于通过 Kettu 中继与数据通道转发流量。"
+          }
         },
         {
           "key": "bridgeToken",
           "type": "secret",
-          "title": "Local bridge token (optional)",
-          "description": "Bearer token printed by remote-workspace --kettu-bus. Stored encrypted in this computer's key store."
+          "title": {
+            "en": "Local bridge token (optional)",
+            "zh-CN": "本地桥接令牌（可选）"
+          },
+          "description": {
+            "en": "Bearer token printed by remote-workspace --kettu-bus. Stored encrypted in this computer's key store.",
+            "zh-CN": "remote-workspace --kettu-bus 输出的 Bearer 令牌，加密保存在本机钥匙串中。"
+          }
         },
         {
           "key": "relayLink",
           "type": "string",
-          "title": "Default self-hosted relay URL (optional)",
-          "description": "Optional self-hosted kettu-relay origin shown in quick-start commands (for example https://relay.example.com)."
+          "title": {
+            "en": "Default self-hosted relay URL (optional)",
+            "zh-CN": "默认自建中继地址（可选）"
+          },
+          "description": {
+            "en": "Optional self-hosted kettu-relay origin shown in quick-start commands (for example https://relay.example.com).",
+            "zh-CN": "可选的自托管 kettu-relay 地址，将显示在快速启动命令中（例如 https://relay.example.com）。"
+          }
         }
       ],
       "tools": [

@@ -579,6 +579,28 @@ test('sync-webdav: enforces generation, weak ETags, MKCOL 403 tolerance, manifes
   assert.equal(ok403.ok, true)
 
   // Auth & URL validation
+  const missingBasicUser = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com/dav/', authMode: 'basic' },
+    secrets: { password: 'secret' },
+    fetch: dav.fetch,
+  })
+  await assert.rejects(() => missingBasicUser.hook('sync.getStatus', {}), /username is not configured/i)
+
+  const davBearerNoUser = createMockWebDav({
+    basePath: '/dav/kettu-sync',
+    authMode: 'bearer',
+    password: 'bearer-no-user-tok',
+  })
+  const bearerNoUser = loadPlugin('sync-webdav', {
+    settings: { url: 'https://dav.jianguoyun.com/dav/', authMode: 'bearer' },
+    secrets: { password: 'bearer-no-user-tok' },
+    fetch: davBearerNoUser.fetch,
+  })
+  const bearerView = await bearerNoUser.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.equal(bearerView.badges[0].tone, 'info')
+  const bearerStatus = await bearerNoUser.hook('sync.getStatus', {})
+  assert.equal(bearerStatus.generation, 1)
+
   const badBasic = loadPlugin('sync-webdav', {
     settings: { url: 'https://dav.jianguoyun.com/dav/', username: 'bad:user', authMode: 'basic' },
     secrets: { password: 'secret' },

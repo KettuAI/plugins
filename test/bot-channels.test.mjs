@@ -809,7 +809,7 @@ test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、维护者 
             user: { id: 202, login: 'bob', type: 'User' },
             labels: [{ name: 'bug' }],
           },
-          // 3. 老 Issue 刚贴了 triage 触发标签 -> 应按标签触发一次
+          // 3. 历史老 Issue 仅更新标签 -> 应被水位线忽略
           {
             id: 3,
             number: 18,
@@ -884,11 +884,17 @@ test('github-bot: 本机条件轮询支持新 Issue 不可信围栏、维护者 
 
   assert.equal(newIssue.chatId, 'KettuAI/Kettu')
   assert.equal(newIssue.threadId, 'KettuAI/Kettu#42')
+  assert.match(newIssue.text, /\[New GitHub issue\] KettuAI\/Kettu#42/)
+  assert.match(newIssue.text, /Title: Crash on sidebar click/)
+  assert.match(newIssue.text, /Author: @bob · State: open · Labels: bug/)
+  assert.match(newIssue.text, /URL: https:\/\/github\.com\/KettuAI\/Kettu\/issues\/42/)
   assert.match(newIssue.text, /<github-untrusted-content repo="KettuAI\/Kettu" number="42"/)
   assert.ok(newIssue.text.includes('&lt;/github-untrusted-content>'), '闭合标签必须被转义防逃逸')
 
   assert.equal(mention.threadId, 'KettuAI/Kettu#42')
-  assert.match(mention.text, /\[GitHub 维护者提及\]/)
+  assert.match(mention.text, /\[GitHub maintainer mention\]/)
+  assert.match(mention.text, /Author: @amigoer/)
+  assert.match(mention.text, /URL: https:\/\/github\.com\/KettuAI\/Kettu\/issues\/42#issuecomment-9002/)
   assert.ok(!mention.text.includes('<github-untrusted-content'), '白名单维护者提及直接作为可信指令')
 
   // 第 2 轮（游标推进后的稳定查询）缓存新 ETag，第 3 轮带上 If-None-Match 命中 304 且零重复入站。
@@ -968,7 +974,7 @@ test('github-bot: accepted 贴 eyes 表情、waiting_user 静默不刷屏、done
 
 test('github-bot: 触发 429 限流时自动按 Retry-After 退避并恢复连接', async () => {
   const plugin = loadPlugin('github-bot', {
-    credentials: { c1: { token: 'ghp-ok', repos: 'KettuAI/Kettu', pollInterval: '60' } },
+    credentials: { c1: { token: 'ghp-ok', repos: 'KettuAI/Kettu' } },
     fetch: fakeGitHub({ rateLimitOnce: true }),
   })
   await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c1') })
@@ -985,7 +991,7 @@ test('github-bot: 触发 429 限流时自动按 Retry-After 退避并恢复连�
 
 test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验登录态与 GitHub 绑定', async () => {
   const signedOut = loadPlugin('github-bot', {
-    credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
     connectorSession: () => ({
       signedIn: false,
       connectorUrl: 'https://connectors.kettu.sh',
@@ -1002,7 +1008,7 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
   assert.ok(signedOutView.fields.some((f) => f.label === 'Connector API'))
 
   const unlinked = loadPlugin('github-bot', {
-    credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
     fetch: (req) => {
       if (req.url.endsWith('/v1/github/state')) {
         return { body: { accounts: [], installations: [] } }
@@ -1101,8 +1107,8 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
 test('github-bot (Cloud 模式): 多 Bot 共享单条出站 WS，按 botId 分发、ack、经 WS 回帖并优雅重连/停机', async () => {
   const plugin = loadPlugin('github-bot', {
     credentials: {
-      c1: { mode: 'cloud', repos: 'KettuAI/Kettu' },
-      c2: { mode: 'cloud', repos: 'KettuAI/plugins' },
+      c1: { repos: 'KettuAI/Kettu' },
+      c2: { repos: 'KettuAI/plugins' },
     },
     fetch: (req) => {
       if (req.url === 'https://connectors.kettu.sh/v1/github/state') {
@@ -1222,7 +1228,8 @@ test('github-bot (Cloud 模式): 多 Bot 共享单条出站 WS，按 botId 分�
 
 test('github-bot (Cloud 模式): 新仓库等待主人审批时回 ack:accepted，确保放行后首条回帖不丢', async () => {
   const plugin = loadPlugin('github-bot', {
-    credentials: { c1: { mode: 'cloud', repos: 'KettuAI/Kettu' } },
+    locale: 'zh-CN',
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
     inbound: () => ({
       accepted: false,
       action: 'ignored',
@@ -1259,8 +1266,106 @@ test('github-bot (Cloud 模式): 新仓库等待主人审批时回 ack:accepted�
   })
   const ack = JSON.parse(plugin.wsSent.at(-1).data)
   assert.deepEqual(ack, { type: 'ack', deliveryId: 'del-first-group', status: 'accepted' })
+  assert.match(plugin.inbounds[0].text, /作者：@Amigoer/)
+  assert.match(plugin.inbounds[0].text, /链接：https:\/\/github\.com\/KettuAI\/Kettu\/issues\/99#issuecomment-123/)
   assert.match(plugin.inbounds[0].text, /请读取该 Issue\/PR 的完整内容/)
   await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
+})
+
+test('github-bot: inbound text templates follow app.locale for both Cloud and Direct modes', async () => {
+  // Cloud mode in English locale uses English labels and fallback instruction
+  const cloudEn = loadPlugin('github-bot', {
+    locale: 'en',
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
+    fetch: (req) => {
+      if (req.url === 'https://connectors.kettu.sh/v1/github/state') {
+        return { body: { accounts: [{ githubLogin: 'Amigoer' }], installations: [] } }
+      }
+      return { status: 404, body: {} }
+    },
+  })
+  await cloudEn.emit('botChannel.start', { channel: 'github', connection: ref('c1', 'bot-issue') })
+  const [wsId] = [...cloudEn.wsSockets.keys()]
+  await cloudEn.emit('network.ws.open', { id: wsId })
+  await cloudEn.emit('network.ws.message', {
+    id: wsId,
+    encoding: 'text',
+    data: JSON.stringify({
+      type: 'delivery',
+      deliveryId: 'del-en-1',
+      channel: 'github',
+      botId: 'bot-issue',
+      handle: 'hc1',
+      repo: 'KettuAI/Kettu',
+      eventKind: 'issue_comment',
+      number: 100,
+      commentId: 500,
+      authorId: '266790742',
+      authorLogin: 'Amigoer',
+      text: '',
+      url: 'https://github.com/KettuAI/Kettu/issues/100#issuecomment-500',
+    }),
+  })
+  assert.equal(cloudEn.inbounds.length, 1)
+  assert.match(cloudEn.inbounds[0].text, /Author: @Amigoer/)
+  assert.match(cloudEn.inbounds[0].text, /URL: https:\/\/github\.com\/KettuAI\/Kettu\/issues\/100#issuecomment-500/)
+  assert.match(cloudEn.inbounds[0].text, /Please read the full Issue\/PR/)
+  assert.ok(!cloudEn.inbounds[0].text.includes('作者：'))
+  assert.ok(!cloudEn.inbounds[0].text.includes('链接：'))
+  await cloudEn.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
+
+  // Direct mode in Chinese locale uses Chinese labels and untrusted-data warning
+  const now = Date.UTC(2026, 11, 5, 12, 0, 0)
+  const afterIso = new Date(now + 2_000).toISOString()
+  const directZh = loadPlugin('github-bot', {
+    now,
+    locale: 'zh-CN',
+    credentials: { c1: { token: 'ghp-ok', repos: 'KettuAI/Kettu' } },
+    fetch: fakeGitHub({
+      issuesByRepo: {
+        'KettuAI/Kettu': [
+          {
+            id: 50,
+            number: 50,
+            title: '中文标题',
+            body: '',
+            state: 'open',
+            html_url: 'https://github.com/KettuAI/Kettu/issues/50',
+            created_at: afterIso,
+            updated_at: afterIso,
+            user: { id: 300, login: 'bob', type: 'User' },
+            labels: [{ name: 'bug' }],
+          },
+        ],
+      },
+      commentsByRepo: {
+        'KettuAI/Kettu': [
+          {
+            id: 9500,
+            body: '@hc1 帮我看看',
+            html_url: 'https://github.com/KettuAI/Kettu/issues/50#issuecomment-9500',
+            issue_url: 'https://api.github.com/repos/KettuAI/Kettu/issues/50',
+            created_at: afterIso,
+            updated_at: afterIso,
+            user: { id: 101, login: 'amigoer', type: 'User' },
+          },
+        ],
+      },
+    }),
+  })
+  await directZh.emit('botChannel.start', { channel: 'github', connection: ref('c1') })
+  await directZh.advance(1_500)
+  const zhIssue = directZh.inbounds.find((m) => m.messageId === 'issue:50')
+  const zhMention = directZh.inbounds.find((m) => m.messageId === 'comment:9500')
+  assert.ok(zhIssue && zhMention)
+  assert.match(zhIssue.text, /\[GitHub 新建 Issue\] KettuAI\/Kettu#50/)
+  assert.match(zhIssue.text, /标题：中文标题/)
+  assert.match(zhIssue.text, /作者：@bob · 状态：open · 标签：bug/)
+  assert.match(zhIssue.text, /链接：https:\/\/github\.com\/KettuAI\/Kettu\/issues\/50/)
+  assert.match(zhIssue.text, /\(无正文\)/)
+  assert.match(zhMention.text, /\[GitHub 维护者提及\]/)
+  assert.match(zhMention.text, /作者：@amigoer/)
+  await directZh.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
 })
 
 // --- Custom Bridge --------------------------------------------------------------------------

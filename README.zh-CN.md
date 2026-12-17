@@ -10,16 +10,16 @@
 </h1>
 
 <p>
-  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-14%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="14 款官方插件"></a>
-  <a href="#开发新插件"><img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-QuickJS%20Wasm%20%E6%B2%99%E7%AE%B1-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm 沙箱"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/plugins?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=3f3f46&color=71717a" alt="MIT 许可证"></a>
+  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-16%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="16 款官方插件（14 款 Tier 2 + 2 款 Tier 3）"></a>
+  <a href="#开发新插件"><img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm 沙箱与 Tier 3 原生扩展"></a>
+  <a href="#许可证"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="双许可：MIT（Tier 2）/ AGPL-3.0（Tier 3）"></a>
 </p>
 
 <h3>装一次，所有编码 Agent 通用。</h3>
 
 <p>
-  发布于 <b>Kettu Marketplace</b>（<code>@kettu-labs</code>）的官方沙箱插件源码 ——<br>
-  覆盖消息通知、Issue 提及、Agent 工具、会话侧边面板与 Bot 外部渠道。
+  发布于 <b>Kettu Marketplace</b>（<code>@kettu-labs</code>）的官方插件源码 ——<br>
+  覆盖消息通知、Issue 提及、Agent 工具、Bot 外部渠道、加密云同步、语义记忆、反向远程工作区与 Tier 3 原生扩展。
 </p>
 
 <p>
@@ -42,7 +42,7 @@
 
 <a id="官方插件"></a>
 
-## 官方插件
+## 官方插件（14 款 Tier 2 · MIT）
 
 | 插件                                      | 分类          | 功能说明                                                                         |
 | :---------------------------------------- | :------------ | :------------------------------------------------------------------------------- |
@@ -61,14 +61,14 @@
 | [Mem0 记忆](memory-mem0/README.md)        | Productivity  | 基于 Mem0 Cloud 或自托管 Mem0 服务的可插拔跨应用语义记忆后端，支持全局、项目与 Bot 层隔离 |
 | [反向远程工作区](remote-workspace/README.md) | Development   | 让远端电脑（如 Mac Mini）上的 Claude Code 经 Kettu 中继或直连，以端到端加密双向同步与受控本地命令桥开发本机项目 |
 
-## 官方原生插件（Tier 3）
+## 官方原生插件（2 款 Tier 3 · AGPL-3.0）
 
 Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过独立发版频道在 Kettu 内按需安装与管理：
 
-| 插件                                       | 支持平台        | 功能说明                                                                                           |
-| :----------------------------------------- | :-------------- | :------------------------------------------------------------------------------------------------- |
-| [灵动岛](dynamic-island/README.md)          | macOS           | 基于原生 Swift 的刘海屏 / 药丸屏顶部 HUD，实时展示会话进度、卡住提醒、套餐额度与交互式审批卡       |
-| [远程桌面](remote-desktop/README.md)        | macOS、Windows  | 低延迟硬件 H.264 屏幕串流（`ScreenCaptureKit` + `VideoToolbox` / `DXGI`）、四档自适应码率与原生键鼠/中文输入注入 |
+| 插件                                       | 支持平台        | 许可证                             | 功能说明                                                                                           |
+| :----------------------------------------- | :-------------- | :--------------------------------- | :------------------------------------------------------------------------------------------------- |
+| [灵动岛](dynamic-island/README.md)          | macOS           | [AGPL-3.0](dynamic-island/LICENSE) | 基于原生 Swift 的刘海屏 / 药丸屏顶部 HUD，实时展示会话进度、卡住提醒、套餐额度与交互式审批卡       |
+| [远程桌面](remote-desktop/README.md)        | macOS、Windows  | [AGPL-3.0](remote-desktop/LICENSE) | 低延迟硬件 H.264 屏幕串流（`ScreenCaptureKit` + `VideoToolbox` / `DXGI`）、四档自适应码率与原生键鼠/中文输入注入 |
 
 <a id="开发新插件"></a>
 
@@ -76,7 +76,7 @@ Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过�
 
 1. 在仓库根目录创建小写命名的插件文件夹，内含 `plugin.json` 与简短的纯文本 `README.md`（商店详情页按纯文本渲染，插件目录内的 README 请不要使用 Markdown 语法）。
 2. 在 `plugin.json` 中遵循 Agent Plugins 规范，并在 `extensions["sh.kettu"]` 下声明 `format: 1`、`category`（`bots` / `development` / `notifications` 等）、入口脚本（`./sh.kettu/main.js`）、`api: 1`、配置项、工具、面板、通知渠道、`botChannels` 与最小权限集（`network:` 仅填写必要域名），所有标题与描述均需同时提供 `en` 与 `zh-CN`。
-3. 在单个 JavaScript 文件中通过全局 `kettu` 对象编写逻辑，文件顶部添加 `// @ts-check`。脚本运行在 QuickJS WebAssembly 沙箱中，无本地文件、Shell 与任意网络访问权限，也没有 `URL`、`TextEncoder`、`btoa`、`crypto` 等全局对象（生成随机令牌请调用 `kettu.call('random.bytes', length)`）。
+3. 在单个 JavaScript 文件（不超过 256 KiB）中通过全局 `kettu` 对象编写逻辑，文件顶部添加 `// @ts-check`。脚本运行在 QuickJS WebAssembly 沙箱中，无本地文件、Shell 与任意网络访问权限，也没有 `URL`、`TextEncoder`、`btoa`、`crypto` 等全局对象；可直接调用零权限宿主原语 `kettu.call('random.bytes', length)`、`crypto.sha256`、`crypto.hmacSha256`、`encoding.base64Encode` 与 `encoding.base64Decode`。
 4. 运行 `npm run typecheck` 核对类型定义；`types/index.d.ts` 同步自 Kettu 主仓库的 [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api)（MIT 许可）。
 5. 在 `test/` 下使用 `node:test` 配合假 `kettu` 测试框架编写单测，运行 `npm test` 验证。
 6. 在 Kettu 应用内验证：让 Agent 对目录运行 `marketplace_check`，或通过 **Marketplace › Installed › Plugins › Add plugin** 从本地文件夹加载试跑。
@@ -99,6 +99,11 @@ Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过�
 - **问题与投稿**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/plugins/issues/new) 或 Pull Request。
 - **用户交流群**：加入 [Discord（`kettu.sh/discord`）](https://kettu.sh/discord)、[Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
 
+<a id="许可证"></a>
+
 ## 许可证
 
-采用 [MIT](./LICENSE) 开源许可。
+本仓库按插件层级采用双许可模式：
+
+- **Tier 2 沙箱插件、类型定义、测试框架与仓库根目录脚本**：采用 [MIT 许可证](./LICENSE)。
+- **Tier 3 原生插件**（`dynamic-island/` 与 `remote-desktop/`）：采用 **GNU Affero General Public License v3.0（AGPL-3.0）**，详见 [dynamic-island/LICENSE](./dynamic-island/LICENSE) 与 [remote-desktop/LICENSE](./remote-desktop/LICENSE)。
