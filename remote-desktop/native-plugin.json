@@ -28,6 +28,7 @@
   },
   "minProtocolVersion": 4,
   "maxProtocolVersion": 4,
+  "minKettuVersion": "0.1.72",
   "license": "AGPL-3.0",
   "locales": {
     "en": {

@@ -39,4 +39,4 @@ KETTU_RD_BIN=remote-desktop/out/kettu-remote-desktop node --test test/remote-des
 
 ## License
 
-[AGPL-3.0](../LICENSE) (native binary crate `kettu-remote-desktop` and its workspace crates are licensed under `AGPL-3.0-only`).
+[AGPL-3.0](./LICENSE) (native binary crate `kettu-remote-desktop` and its workspace crates are licensed under `AGPL-3.0-only`).

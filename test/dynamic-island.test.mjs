@@ -26,6 +26,9 @@ test('dynamic-island native-plugin.json and Swift helperVersion stay in sync', (
   assert.equal(typeof meta.minProtocolVersion, 'number')
   assert.equal(typeof meta.maxProtocolVersion, 'number')
   assert.ok(meta.minProtocolVersion <= meta.maxProtocolVersion)
+  assert.equal(meta.license, 'AGPL-3.0')
+  const licenseText = readFileSync(path.join(ISLAND_DIR, 'LICENSE'), 'utf8')
+  assert.ok(licenseText.includes('GNU AFFERO GENERAL PUBLIC LICENSE'), 'dynamic-island must include AGPL-3.0 LICENSE')
   assert.deepEqual(Object.keys(meta.locales).sort(), ['en', 'zh-CN'])
 
   const protocolSwift = readFileSync(path.join(ISLAND_DIR, 'Sources', 'Protocol.swift'), 'utf8')

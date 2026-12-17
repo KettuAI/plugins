@@ -2,12 +2,143 @@
 // sees the fake: a new context holds the language's own builtins and nothing from Node or the web,
 // like the host's engine, and a value crosses the boundary as JSON text.
 
-import { randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
+const CRYPTO_MAX_BYTES = 1024 * 1024
+const MAX_BASE64_CHARS = Math.ceil(CRYPTO_MAX_BYTES / 3) * 4
+const MAX_HEX_CHARS = CRYPTO_MAX_BYTES * 2
+const HEX_PATTERN = /^[0-9a-fA-F]*$/
+const BASE64_STANDARD_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
+const BASE64_URL_CHARS = /^[A-Za-z0-9_-]*={0,2}$/
+
+function requireOptions(value, allowed, what) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`${what} must be an object`)
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${what} has no option "${key.slice(0, 100)}"`)
+    }
+  }
+  return value
+}
+
+function decodeBase64Strict(value, field) {
+  if (value.length > MAX_BASE64_CHARS) {
+    throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+  }
+  if (value.length === 0) return Buffer.alloc(0)
+  const standard = BASE64_STANDARD_CHARS.test(value)
+  const urlSafe = !standard && BASE64_URL_CHARS.test(value)
+  if (!standard && !urlSafe) throw new Error(`${field} must be valid Base64`)
+  const padIndex = value.indexOf('=')
+  if (padIndex >= 0 && value.length % 4 !== 0) throw new Error(`${field} must be valid Base64`)
+  const unpaddedLen = padIndex >= 0 ? padIndex : value.length
+  if (unpaddedLen % 4 === 1) throw new Error(`${field} must be valid Base64`)
+  const normalized = urlSafe ? value.replace(/-/g, '+').replace(/_/g, '/') : value
+  const padded = normalized.length % 4 === 0 ? normalized : normalized + '='.repeat(4 - (normalized.length % 4))
+  const buf = Buffer.from(padded, 'base64')
+  if (buf.byteLength > CRYPTO_MAX_BYTES) {
+    throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+  }
+  return buf
+}
+
+function decodeHexStrict(value, field) {
+  if (value.length > MAX_HEX_CHARS) {
+    throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+  }
+  if (value.length % 2 !== 0 || !HEX_PATTERN.test(value)) {
+    throw new Error(`${field} must be valid hexadecimal`)
+  }
+  return Buffer.from(value, 'hex')
+}
+
+function decodeEncodedString(value, encoding, allowedEncodings, field, encodingField) {
+  if (typeof value !== 'string') throw new Error(`${field} must be a string`)
+  const resolved = encoding === undefined ? 'utf8' : encoding
+  if (typeof resolved !== 'string' || !allowedEncodings.includes(resolved)) {
+    throw new Error(`${encodingField} must be one of ${allowedEncodings.join(', ')}`)
+  }
+  if (resolved === 'utf8') {
+    if (Buffer.byteLength(value, 'utf8') > CRYPTO_MAX_BYTES) {
+      throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+    }
+    return Buffer.from(value, 'utf8')
+  }
+  if (resolved === 'base64') return decodeBase64Strict(value, field)
+  return decodeHexStrict(value, field)
+}
+
+function cryptoSha256(rawInput) {
+  const input = requireOptions(rawInput, ['data', 'encoding'], 'crypto.sha256 input')
+  const bytes = decodeEncodedString(input.data, input.encoding, ['utf8', 'base64'], 'data', 'encoding')
+  const digest = createHash('sha256').update(bytes).digest()
+  return { hex: digest.toString('hex'), base64: digest.toString('base64') }
+}
+
+function cryptoHmacSha256(rawInput) {
+  const input = requireOptions(rawInput, ['key', 'keyEncoding', 'data', 'dataEncoding'], 'crypto.hmacSha256 input')
+  const key = decodeEncodedString(input.key, input.keyEncoding, ['utf8', 'base64', 'hex'], 'key', 'keyEncoding')
+  const data = decodeEncodedString(input.data, input.dataEncoding, ['utf8', 'base64'], 'data', 'dataEncoding')
+  const digest = createHmac('sha256', key).update(data).digest()
+  return { hex: digest.toString('hex'), base64: digest.toString('base64') }
+}
+
+function encodingBase64Encode(rawInput) {
+  const input = requireOptions(rawInput, ['data', 'bytes', 'urlSafe'], 'encoding.base64Encode input')
+  if (input.urlSafe !== undefined && typeof input.urlSafe !== 'boolean') {
+    throw new Error('urlSafe must be a boolean')
+  }
+  const hasData = input.data !== undefined
+  const hasBytes = input.bytes !== undefined
+  if (hasData === hasBytes) {
+    throw new Error('Provide exactly one of data (string) or bytes (number[])')
+  }
+  let buf
+  if (hasData) {
+    if (typeof input.data !== 'string') throw new Error('data must be a string')
+    if (Buffer.byteLength(input.data, 'utf8') > CRYPTO_MAX_BYTES) {
+      throw new Error(`data exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+    }
+    buf = Buffer.from(input.data, 'utf8')
+  } else {
+    if (!Array.isArray(input.bytes)) throw new Error('bytes must be an array of integers from 0 to 255')
+    if (input.bytes.length > CRYPTO_MAX_BYTES) {
+      throw new Error(`bytes exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+    }
+    const arr = new Uint8Array(input.bytes.length)
+    for (let i = 0; i < input.bytes.length; i++) {
+      const value = input.bytes[i]
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 255) {
+        throw new Error(`bytes[${i}] must be an integer from 0 to 255`)
+      }
+      arr[i] = value
+    }
+    buf = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength)
+  }
+  return { base64: buf.toString(input.urlSafe ? 'base64url' : 'base64'), byteLength: buf.byteLength }
+}
+
+function encodingBase64Decode(rawInput) {
+  const input = requireOptions(rawInput, ['data', 'output'], 'encoding.base64Decode input')
+  if (typeof input.data !== 'string') throw new Error('data must be a string')
+  const output = input.output === undefined ? 'utf8' : input.output
+  if (output !== 'utf8' && output !== 'bytes') throw new Error('output must be "utf8" or "bytes"')
+  const buf = decodeBase64Strict(input.data, 'data')
+  if (output === 'bytes') return { bytes: Array.from(buf), byteLength: buf.byteLength }
+  let text
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch {
+    throw new Error('Decoded bytes are not valid UTF-8; pass output: "bytes" for binary data')
+  }
+  return { text, byteLength: buf.byteLength }
+}
 
 const json = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
 const macrotask = () => new Promise((resolve) => setImmediate(resolve))
@@ -276,6 +407,10 @@ export function loadPlugin(name, options = {}) {
       }
       return randomBytes(length).toString('hex')
     },
+    'crypto.sha256': (input) => cryptoSha256(input),
+    'crypto.hmacSha256': (input) => cryptoHmacSha256(input),
+    'encoding.base64Encode': (input) => encodingBase64Encode(input),
+    'encoding.base64Decode': (input) => encodingBase64Decode(input),
     'requests.answer': async (input) => {
       need('requests.answer')
       answers.push(json(input))
@@ -337,6 +472,7 @@ export function loadPlugin(name, options = {}) {
   const plugin = {
     manifest,
     entry,
+    call: kettu.call,
     exports: module.exports,
     requests,
     answers,

@@ -25,7 +25,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "productivity",
-      "kettu": ">=0.1.59 || 0.0.0",
+      "kettu": ">=0.1.61 || 0.0.0",
       "title": {
         "en": "WebDAV Cloud Sync",
         "zh-CN": "WebDAV 云同步"
@@ -44,44 +44,80 @@
           "key": "url",
           "type": "url",
           "required": true,
-          "title": "WebDAV server URL",
-          "description": "Root URL of your WebDAV service (for Jianguoyun, enter https://dav.jianguoyun.com/dav/)."
+          "title": {
+            "en": "WebDAV server URL",
+            "zh-CN": "WebDAV 服务地址"
+          },
+          "description": {
+            "en": "Root URL of your WebDAV service (for Jianguoyun, enter https://dav.jianguoyun.com/dav/).",
+            "zh-CN": "WebDAV 服务的根地址（坚果云请填写 https://dav.jianguoyun.com/dav/）。"
+          }
         },
         {
           "key": "folder",
           "type": "string",
           "default": "kettu-sync",
-          "title": "Sync folder",
-          "description": "Subfolder created automatically under the server URL (such as kettu-sync or apps/kettu). Leave empty to store files directly in the URL above."
+          "title": {
+            "en": "Sync folder",
+            "zh-CN": "同步目录"
+          },
+          "description": {
+            "en": "Subfolder created automatically under the server URL (such as kettu-sync or apps/kettu). Leave empty to store files directly in the URL above.",
+            "zh-CN": "在服务地址下自动创建的子目录（如 kettu-sync 或 apps/kettu）；留空则直接写入上方地址。"
+          }
         },
         {
           "key": "username",
           "type": "string",
-          "required": true,
-          "title": "Username",
-          "description": "WebDAV account username (use your registered email for Jianguoyun; optional for Bearer token mode)."
+          "required": false,
+          "title": {
+            "en": "Username",
+            "zh-CN": "用户名"
+          },
+          "description": {
+            "en": "WebDAV account username (use your registered email for Jianguoyun; optional for Bearer token mode).",
+            "zh-CN": "WebDAV 账号用户名（坚果云填写注册邮箱；Bearer Token 模式下可留空）。"
+          }
         },
         {
           "key": "password",
           "type": "secret",
           "required": true,
-          "title": "Password / App password",
-          "description": "WebDAV password, app-specific password, or Bearer token, stored encrypted in your system keychain."
+          "title": {
+            "en": "Password / App password",
+            "zh-CN": "密码 / 应用密码"
+          },
+          "description": {
+            "en": "WebDAV password, app-specific password, or Bearer token, stored encrypted in your system keychain.",
+            "zh-CN": "WebDAV 登录密码、应用专用密码或 Bearer Token，加密保存在系统钥匙串中。"
+          }
         },
         {
           "key": "authMode",
           "type": "select",
           "default": "basic",
-          "title": "Authentication mode",
-          "description": "Choose HTTP Basic for standard WebDAV servers, or Bearer Token if your server uses token authentication.",
+          "title": {
+            "en": "Authentication mode",
+            "zh-CN": "认证方式"
+          },
+          "description": {
+            "en": "Choose HTTP Basic for standard WebDAV servers, or Bearer Token if your server uses token authentication.",
+            "zh-CN": "标准 WebDAV 服务请选择 HTTP Basic；若服务端采用令牌鉴权请选择 Bearer Token。"
+          },
           "options": [
             {
               "value": "basic",
-              "title": "HTTP Basic"
+              "title": {
+                "en": "HTTP Basic",
+                "zh-CN": "HTTP Basic 认证"
+              }
             },
             {
               "value": "bearer",
-              "title": "Bearer Token"
+              "title": {
+                "en": "Bearer Token",
+                "zh-CN": "Bearer Token 认证"
+              }
             }
           ]
         }

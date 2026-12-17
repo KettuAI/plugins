@@ -12,6 +12,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "notifications",
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Feishu / Lark notifications", "zh-CN": "飞书 / Lark 通知" },
       "description": {
         "en": "Send Kettu notices to Feishu or Lark. Posts the notices you pick to a group as message cards, through a custom bot.",
@@ -25,20 +26,29 @@
           "key": "webhook",
           "type": "secret",
           "required": true,
-          "title": "Webhook address",
-          "description": "The address of the group's custom bot, from open.feishu.cn or open.larksuite.com. Anyone who has it can post to the group, so it is kept in the key store."
+          "title": { "en": "Webhook address", "zh-CN": "Webhook 地址" },
+          "description": {
+            "en": "The address of the group's custom bot, from open.feishu.cn or open.larksuite.com. Anyone who has it can post to the group, so it is kept in the key store.",
+            "zh-CN": "群聊自定义机器人的 Webhook 地址，域名须为 open.feishu.cn 或 open.larksuite.com。持有该地址即可向群里发消息，因此加密保存在系统钥匙串中。"
+          }
         },
         {
           "key": "signSecret",
           "type": "secret",
-          "title": "Signature secret (optional)",
-          "description": "Only if you turned on signature verification for the bot."
+          "title": { "en": "Signature secret (optional)", "zh-CN": "签名校验密钥（可选）" },
+          "description": {
+            "en": "Only if you turned on signature verification for the bot.",
+            "zh-CN": "仅在机器人安全设置中开启「签名校验」时填写。"
+          }
         },
         {
           "key": "keyword",
           "type": "string",
-          "title": "Keyword (optional)",
-          "description": "Only if the bot requires a keyword. It is put in front of each card's title when the title lacks it."
+          "title": { "en": "Keyword (optional)", "zh-CN": "自定义关键词（可选）" },
+          "description": {
+            "en": "Only if the bot requires a keyword. It is put in front of each card's title when the title lacks it.",
+            "zh-CN": "仅在机器人安全设置中配置了「自定义关键词」时填写。当卡片标题不含该词时会自动补在前面。"
+          }
         }
       ],
       "channels": [

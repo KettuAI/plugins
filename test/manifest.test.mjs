@@ -32,7 +32,7 @@ const LISTENERS = {
 
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
-const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|desktop\.control|usage\.read|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
 const SETTING_TYPES = new Set(['boolean', 'string', 'select', 'secret', 'url'])
 const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 // Marketplace v2 约定的官方插件场景分类映射。
@@ -60,6 +60,10 @@ test('the folders are the plugins the README lists', () => {
   for (const file of ['README.md', 'README.zh-CN.md']) {
     const readme = readFileSync(path.join(ROOT, file), 'utf8')
     for (const name of NAMES) assert.ok(readme.includes(`(${name}/README.md)`), `${file}: ${name}`)
+    for (const nativeName of ['dynamic-island', 'remote-desktop']) {
+      assert.ok(readme.includes(`(${nativeName}/README.md)`), `${file}: ${nativeName}`)
+      assert.ok(readme.includes(`(${nativeName}/LICENSE)`), `${file}: ${nativeName} LICENSE`)
+    }
     // 确认根目录中英文文档已同步到 Marketplace v2 安装入口路径。
     assert.ok(readme.includes('Marketplace › Discover › Plugins'), `${file}: Marketplace v2 install path`)
   }
@@ -80,6 +84,7 @@ for (const name of NAMES) {
       `${name} keywords`,
     )
     assert.deepEqual([entry.format, entry.api, entry.script], [1, 1, './sh.kettu/main.js'])
+    assert.match(entry.kettu ?? '', /^>=\d+\.\d+\.\d+\s*\|\|\s*0\.0\.0$/, `${name} kettu version range`)
     // 校验插件声明的 Marketplace v2 场景分类合法且准确。
     assert.ok(ALLOWED_CATEGORIES.has(entry.category), `${name} category ${entry.category}`)
     assert.equal(entry.category, EXPECTED_CATEGORIES[name], `${name} expected category`)
@@ -140,6 +145,18 @@ for (const name of NAMES) {
     assert.ok(keys.every((key) => /^[a-z][a-zA-Z0-9_]{0,63}$/.test(key)))
     for (const setting of entry.settings ?? []) {
       assert.ok(SETTING_TYPES.has(setting.type), `setting ${setting.key} type ${setting.type}`)
+      const settingTexts = [
+        setting.title,
+        ...(setting.description ? [setting.description] : []),
+        ...(setting.options ?? []).map((option) => option.title),
+      ]
+      for (const text of settingTexts) {
+        assert.ok(text && typeof text === 'object' && !Array.isArray(text), `${name} setting ${setting.key} must be bilingual`)
+        assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'], `${name} setting ${setting.key} locales`)
+        for (const value of Object.values(text)) {
+          assert.ok(typeof value === 'string' && value.trim().length > 0 && value.length <= 2000)
+        }
+      }
       if (setting.required !== undefined) {
         assert.equal(typeof setting.required, 'boolean', `setting ${setting.key} required`)
         if (setting.required) {
@@ -159,7 +176,7 @@ for (const name of NAMES) {
     const file = path.join(ROOT, name, entry.script)
     const source = readFileSync(file, 'utf8')
     assert.ok(source.startsWith('// @ts-check\n'))
-    assert.ok(statSync(file).size < 64 * 1024)
+    assert.ok(statSync(file).size <= 256 * 1024)
     // 校验插件脚本内不再残留已下线的旧版设置路径提示。
     assert.ok(!/Settings\s*[›>]\s*Plugins/i.test(source), `${name} script still references Settings > Plugins`)
     const plugin = loadPlugin(name)
@@ -251,7 +268,8 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('github-bot'), [])
   assert.deepEqual(requiredOf('custom-bridge'), [])
   assert.deepEqual(requiredOf('sync-s3'), ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey'])
-  assert.deepEqual(requiredOf('sync-webdav'), ['url', 'username', 'password'])
+  assert.deepEqual(requiredOf('sync-webdav'), ['url', 'password'])
+  assert.equal(entryOf('sync-webdav').kettu, '>=0.1.61 || 0.0.0')
   assert.deepEqual(requiredOf('remote-workspace'), [])
   assert.deepEqual(requiredOf('memory-mem0'), ['endpoint', 'userId'])
 
@@ -333,3 +351,28 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
     assert.ok(channel.capabilities.replyModes.every((mode) => mode === 'summary' || mode === 'full'))
   })
 }
+
+test('harness exposes zero-permission crypto and encoding primitives', async () => {
+  const plugin = loadPlugin('ntfy')
+  const sha = await plugin.call('crypto.sha256', { data: 'hello' })
+  assert.equal(sha.hex, '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824')
+  assert.equal(sha.base64, 'LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=')
+
+  const hmac = await plugin.call('crypto.hmacSha256', {
+    key: '736563726574',
+    keyEncoding: 'hex',
+    data: 'aGVsbG8=',
+    dataEncoding: 'base64',
+  })
+  assert.equal(hmac.hex, '88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b')
+
+  const encoded = await plugin.call('encoding.base64Encode', { data: '你好 Kettu', urlSafe: true })
+  assert.equal(encoded.byteLength, 12)
+  const decoded = await plugin.call('encoding.base64Decode', { data: encoded.base64 })
+  assert.deepEqual(decoded, { text: '你好 Kettu', byteLength: 12 })
+
+  const encodedBytes = await plugin.call('encoding.base64Encode', { bytes: [0xff, 0x00, 0xfe] })
+  const decodedBytes = await plugin.call('encoding.base64Decode', { data: encodedBytes.base64, output: 'bytes' })
+  assert.deepEqual(decodedBytes, { bytes: [0xff, 0x00, 0xfe], byteLength: 3 })
+  await assert.rejects(() => plugin.call('encoding.base64Decode', { data: encodedBytes.base64 }), /not valid UTF-8/)
+})

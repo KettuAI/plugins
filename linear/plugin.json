@@ -12,6 +12,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "development",
+      "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Linear", "zh-CN": "Linear" },
       "description": {
         "en": "Work with Linear issues from Kettu. Mention them in a message, see them as references in replies, give agents tools to search, read, create and comment on issues, and list the issues assigned to you.",
@@ -25,14 +26,20 @@
           "key": "apiKey",
           "type": "secret",
           "required": true,
-          "title": "Personal API key",
-          "description": "Create one in Linear under Settings › Security & access. It is sent to api.linear.app and nowhere else. The tools that create and comment need a key that may write."
+          "title": { "en": "Personal API key", "zh-CN": "个人 API Key" },
+          "description": {
+            "en": "Create one in Linear under Settings › Security & access. It is sent to api.linear.app and nowhere else. The tools that create and comment need a key that may write.",
+            "zh-CN": "在 Linear 的 Settings › Security & access 中创建。仅发送至 api.linear.app；如需创建或评论 issue，请授予写入权限。"
+          }
         },
         {
           "key": "defaultTeam",
           "type": "string",
-          "title": "Default team (optional)",
-          "description": "The key of the team new issues go to when the agent names none, such as ENG."
+          "title": { "en": "Default team (optional)", "zh-CN": "默认团队（可选）" },
+          "description": {
+            "en": "The key of the team new issues go to when the agent names none, such as ENG.",
+            "zh-CN": "智能体创建 issue 未指定团队时使用的默认团队标识（Team Key），例如 ENG。"
+          }
         }
       ],
       "tools": [

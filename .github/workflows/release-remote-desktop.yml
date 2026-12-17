@@ -56,11 +56,16 @@ jobs:
       - name: Run tests
         working-directory: remote-desktop
         run: cargo test --workspace
-      - name: Build universal macOS binary
+      - name: Build universal macOS binary and helper .app bundle
         run: |
           mkdir -p release
-          node remote-desktop/build.mjs release --universal --name kettu-remote-desktop-darwin-universal
+          node remote-desktop/build.mjs release \
+            --universal \
+            --name kettu-remote-desktop-darwin-universal \
+            --app-bundle
           lipo -info release/kettu-remote-desktop-darwin-universal
+          test -f "release/Kettu Remote Desktop.app/Contents/Info.plist"
+          test -x "release/Kettu Remote Desktop.app/Contents/MacOS/kettu-remote-desktop"
       - name: Run integration tests against universal binary
         env:
           KETTU_RD_BIN: release/kettu-remote-desktop-darwin-universal
