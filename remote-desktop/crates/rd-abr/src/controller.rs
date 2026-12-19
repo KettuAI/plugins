@@ -258,8 +258,7 @@ impl AbrController {
         if !budget.is_finite() || budget <= 0.0 {
             return MIN_IN_FLIGHT_BUDGET_BYTES;
         }
-        (budget as u64)
-            .clamp(MIN_IN_FLIGHT_BUDGET_BYTES as u64, u32::MAX as u64) as u32
+        (budget as u64).clamp(MIN_IN_FLIGHT_BUDGET_BYTES as u64, u32::MAX as u64) as u32
     }
 
     pub fn is_paused(&self) -> bool {
@@ -307,12 +306,18 @@ impl AbrController {
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         if !paused {
-            self.in_flight.clear();
-            self.in_flight_bytes = 0;
-            self.delivery_window.clear();
-            self.pending_idr_reason = Some(IdrReason::Initial);
-            self.emit_config = true;
+            self.reset_frame_history(IdrReason::Initial);
         }
+    }
+
+    /// Retire the previous source's frames without changing the viewer pause
+    /// state, quality profile, bandwidth estimate or packet sequence.
+    pub fn reset_frame_history(&mut self, reason: IdrReason) {
+        self.in_flight.clear();
+        self.in_flight_bytes = 0;
+        self.delivery_window.clear();
+        self.pending_idr_reason = Some(reason);
+        self.emit_config = true;
     }
 
     /// Schedules an immediate keyframe for an explicit viewer request.
@@ -322,7 +327,9 @@ impl AbrController {
 
     /// Schedules an immediate keyframe with an explicit diagnostic reason.
     pub fn request_keyframe_with_reason(&mut self, with_config: bool, reason: IdrReason) {
-        if self.pending_idr_reason.is_none() || matches!(reason, IdrReason::Reconfigure | IdrReason::Initial) {
+        if self.pending_idr_reason.is_none()
+            || matches!(reason, IdrReason::Reconfigure | IdrReason::Initial)
+        {
             self.pending_idr_reason = Some(reason);
         }
         if with_config {
@@ -460,10 +467,7 @@ impl AbrController {
         let mut measured_delivery_bps: Option<f64> = None;
 
         if let Some(entry) = matched_entry {
-            let rtt_ms = now
-                .saturating_duration_since(entry.sent_at)
-                .as_secs_f64()
-                * 1000.0;
+            let rtt_ms = now.saturating_duration_since(entry.sent_at).as_secs_f64() * 1000.0;
 
             self.record_rtt_sample(rtt_ms, now);
             sample_queue_delay_ms = (rtt_ms - self.min_rtt_ms).max(0.0);
@@ -478,30 +482,26 @@ impl AbrController {
                 .bytes
                 .filter(|&b| b > 0)
                 .unwrap_or(cumulative_acked_bytes.max(entry.bytes));
-            measured_delivery_bps = self.record_delivery_sample(
-                DeliverySample {
-                    sent_at: entry.sent_at,
-                    acked_at: now,
-                    recv_at_us: ack.recv_at_us,
-                    bytes: sample_bytes,
-                },
-            );
+            measured_delivery_bps = self.record_delivery_sample(DeliverySample {
+                sent_at: entry.sent_at,
+                acked_at: now,
+                recv_at_us: ack.recv_at_us,
+                bytes: sample_bytes,
+            });
         }
 
         // 1. Decoupled decode pressure: ONLY adjusts resolution cap, NEVER collapses bitrate.
-        let resolution_changed = if let Some(dms) = ack
-            .decode_ms
-            .filter(|v| v.is_finite() && *v >= 0.0)
-        {
-            self.ewma_decode_ms = if self.ewma_decode_ms == 0.0 {
-                dms
+        let resolution_changed =
+            if let Some(dms) = ack.decode_ms.filter(|v| v.is_finite() && *v >= 0.0) {
+                self.ewma_decode_ms = if self.ewma_decode_ms == 0.0 {
+                    dms
+                } else {
+                    0.8 * self.ewma_decode_ms + 0.2 * dms
+                };
+                self.update_decode_resolution_cap(now)
             } else {
-                0.8 * self.ewma_decode_ms + 0.2 * dms
+                false
             };
-            self.update_decode_resolution_cap(now)
-        } else {
-            false
-        };
 
         // 2. Network congestion / BWE adaptation driven strictly by queueing delay + delivery rate.
         let delay_trend_ms = self.queue_delay_trend_ms();
@@ -526,7 +526,8 @@ impl AbrController {
             self.healthy_acks_streak = self.healthy_acks_streak.saturating_add(1);
             if self.healthy_acks_streak >= RECOVERY_HEALTHY_STREAK
                 && self.queue_delay_ms < 25.0
-                && now.saturating_duration_since(self.last_bitrate_step_at) >= RECOVERY_STEP_COOLDOWN
+                && now.saturating_duration_since(self.last_bitrate_step_at)
+                    >= RECOVERY_STEP_COOLDOWN
             {
                 self.step_up_on_recovery(now);
             }
@@ -684,7 +685,9 @@ impl AbrController {
 
         let low_bound = self.estimated_bwe_bps * (1.0 - MAX_BITRATE_RAMP_FRACTION);
         let high_bound = self.estimated_bwe_bps * (1.0 + MAX_BITRATE_RAMP_FRACTION);
-        self.estimated_bwe_bps = clamped_desired.clamp(low_bound, high_bound).clamp(min_bwe, max_bwe);
+        self.estimated_bwe_bps = clamped_desired
+            .clamp(low_bound, high_bound)
+            .clamp(min_bwe, max_bwe);
 
         let raw_target = (self.estimated_bwe_bps * TARGET_BWE_UTILIZATION)
             .round()
@@ -798,6 +801,33 @@ impl AbrController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_switch_retires_missing_acks_and_preserves_pause_and_sequence() {
+        let mut abr = AbrController::new(QualityPreset::Smooth);
+        let now = Instant::now();
+        let first = abr.alloc_seq();
+        abr.on_media_frame_sent(first, 65536, true, true, now);
+        abr.set_paused(true);
+        abr.reset_frame_history(IdrReason::Reconfigure);
+        assert!(abr.is_paused());
+        assert_eq!(abr.in_flight_count(), 0);
+        assert_eq!(abr.in_flight_bytes(), 0);
+        assert!(matches!(abr.on_dirty_frame(now), FrameDecision::Drop));
+        abr.set_paused(false);
+        let next = abr.alloc_seq();
+        assert_eq!(next, first + 1);
+        abr.on_media_frame_sent(next, 1000, true, true, now);
+        abr.reset_frame_history(IdrReason::Reconfigure);
+        assert!(matches!(
+            abr.on_dirty_frame(now),
+            FrameDecision::Encode {
+                force_keyframe: true,
+                emit_config: true,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn pre_encode_drop_never_forces_idr_while_post_encode_drop_does() {
@@ -946,7 +976,10 @@ mod tests {
         );
 
         let after = abr.target_bitrate_bps();
-        assert!(after < before, "expected step down on 90ms queueing delay: {after} < {before}");
+        assert!(
+            after < before,
+            "expected step down on 90ms queueing delay: {after} < {before}"
+        );
         let min_allowed = ((before as f64) * 0.85).floor() as u32;
         assert!(
             after >= min_allowed,
@@ -996,7 +1029,10 @@ mod tests {
         assert!(budget >= MIN_IN_FLIGHT_BUDGET_BYTES);
 
         // Even a giant IDR larger than `budget` is allowed when `in_flight` is empty.
-        assert!(matches!(abr.on_dirty_frame(t0), FrameDecision::Encode { .. }));
+        assert!(matches!(
+            abr.on_dirty_frame(t0),
+            FrameDecision::Encode { .. }
+        ));
         let s1 = abr.alloc_seq();
         abr.on_media_frame_sent(s1, budget + 32_768, true, true, t0);
         assert_eq!(abr.in_flight_count(), 1);
@@ -1068,10 +1104,8 @@ mod tests {
 
     #[test]
     fn transport_aware_auto_profiles_and_set_preset_preserves_lan_hint() {
-        let mut lan = AbrController::new_with_transport(
-            QualityPreset::Auto,
-            Some(TransportHint::Direct),
-        );
+        let mut lan =
+            AbrController::new_with_transport(QualityPreset::Auto, Some(TransportHint::Direct));
         assert_eq!(lan.transport_hint(), Some(TransportHint::Direct));
         assert_eq!(lan.profile().max_height, 0);
         assert_eq!(lan.target_fps(), 60);

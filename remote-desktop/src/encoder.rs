@@ -52,6 +52,8 @@ pub struct EncodedFrame {
 /// and packet header attributes without blocking the submit path.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameEncodeMeta {
+    #[cfg(target_os = "windows")]
+    pub desktop_generation: u64,
     pub width: u32,
     pub height: u32,
     pub display_index: u8,
@@ -320,7 +322,8 @@ impl VideoEncoder for OpenH264Encoder {
 
         // For static-frame quality refinement, temporarily boost bitrate for this single P-frame
         // to drive lower QP so still text sharpens crisply without generating an IDR.
-        let boosted_for_refine = options.quality_refine && !options.force_keyframe && self.encoded_any;
+        let boosted_for_refine =
+            options.quality_refine && !options.force_keyframe && self.encoded_any;
         if boosted_for_refine {
             let refine_bps = self
                 .bitrate_bps
@@ -561,7 +564,12 @@ pub fn encode_jpeg_software(
     let mut out = Vec::with_capacity((w * h) / 6);
     let encoder = jpeg_encoder::Encoder::new(&mut out, quality.clamp(10, 98));
     encoder
-        .encode(&rgb, width as u16, height as u16, jpeg_encoder::ColorType::Rgb)
+        .encode(
+            &rgb,
+            width as u16,
+            height as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
         .map_err(|e| format!("JPEG encode failed: {e}"))?;
     Ok(out)
 }
@@ -711,7 +719,8 @@ mod tests {
                 padded_src[off + 2] = 255;
                 padded_src[off + 3] = 255;
             }
-            for pad in &mut padded_src[row_start + (src_w as usize) * 4..row_start + padded_stride] {
+            for pad in &mut padded_src[row_start + (src_w as usize) * 4..row_start + padded_stride]
+            {
                 *pad = 0xAA;
             }
         }
@@ -728,7 +737,11 @@ mod tests {
         bgra_to_i420(&resized, 160, 90, dst_stride, &mut i420);
         // BT.601 limited-range white -> Y ≈ 235, U ≈ 128, V ≈ 128.
         assert!((i420[0] as i32 - 235).abs() <= 2, "Y={}", i420[0]);
-        assert!((i420[160 * 90] as i32 - 128).abs() <= 2, "U={}", i420[160 * 90]);
+        assert!(
+            (i420[160 * 90] as i32 - 128).abs() <= 2,
+            "U={}",
+            i420[160 * 90]
+        );
         assert!(
             (i420[160 * 90 + 80 * 45] as i32 - 128).abs() <= 2,
             "V={}",
@@ -738,7 +751,11 @@ mod tests {
         let mut nv12 = vec![0u8; 160 * 90 * 3 / 2];
         bgra_to_nv12(&resized, 160, 90, dst_stride, &mut nv12);
         assert!((nv12[0] as i32 - 235).abs() <= 2, "NV12 Y={}", nv12[0]);
-        assert!((nv12[160 * 90] as i32 - 128).abs() <= 2, "NV12 U={}", nv12[160 * 90]);
+        assert!(
+            (nv12[160 * 90] as i32 - 128).abs() <= 2,
+            "NV12 U={}",
+            nv12[160 * 90]
+        );
         assert!(
             (nv12[160 * 90 + 1] as i32 - 128).abs() <= 2,
             "NV12 V={}",

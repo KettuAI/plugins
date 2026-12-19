@@ -11,6 +11,10 @@
 
 #![cfg(target_os = "windows")]
 
+mod desktop;
+pub mod secure_desktop;
+mod status_frame;
+
 use crate::encoder::{
     bgra_to_nv12, resize_bgra_if_needed, AsyncEncodedOutput, EncodeOptions, EncodedFrame,
     VideoEncoder,
@@ -47,7 +51,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -67,26 +71,25 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Media::MediaFoundation::{
     eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_LowDelayVBR,
-    eAVEncH264VProfile_Base, eAVEncH264VProfile_Main, ICodecAPI, IMFActivate, IMFMediaBuffer,
-    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFShutdown, MFStartup, MFTEnumEx, METransformHaveOutput,
-    METransformNeedInput, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFVideoFormat_H264,
-    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_FRIENDLY_NAME_Attribute,
-    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    eAVEncH264VProfile_Base, eAVEncH264VProfile_Main, CODECAPI_AVEncCommonMeanBitRate,
+    CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
+    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    METransformHaveOutput, METransformNeedInput, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx,
+    MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NONE, MF_EVENT_FLAG_NO_WAIT, MF_E_NOTACCEPTING,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
     MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
-    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
-    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
 };
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -97,11 +100,10 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, VIRTUAL_KEY,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorInfo, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
@@ -379,8 +381,8 @@ impl MediaFoundationH264Encoder {
 
     fn create_nv12_sample(&self, pts_100ns: i64, duration_100ns: i64) -> Result<IMFSample, String> {
         let len = self.nv12_buf.len() as u32;
-        let buffer: IMFMediaBuffer =
-            unsafe { MFCreateMemoryBuffer(len) }.map_err(|e| format!("MFCreateMemoryBuffer: {e}"))?;
+        let buffer: IMFMediaBuffer = unsafe { MFCreateMemoryBuffer(len) }
+            .map_err(|e| format!("MFCreateMemoryBuffer: {e}"))?;
         let mut dst_ptr: *mut u8 = ptr::null_mut();
         unsafe {
             buffer
@@ -524,8 +526,8 @@ impl MediaFoundationH264Encoder {
                 }
                 let ev = unsafe { event_gen.GetEvent(MF_EVENT_FLAG_NONE) }
                     .map_err(|e| format!("IMFMediaEventGenerator::GetEvent(in): {e}"))?;
-                let ev_type = unsafe { ev.GetType() }
-                    .map_err(|e| format!("IMFMediaEvent::GetType: {e}"))?;
+                let ev_type =
+                    unsafe { ev.GetType() }.map_err(|e| format!("IMFMediaEvent::GetType: {e}"))?;
                 if ev_type == METransformNeedInput.0 as u32 {
                     break;
                 } else if ev_type == METransformHaveOutput.0 as u32 {
@@ -824,7 +826,9 @@ fn classify_system_cursor_shape(
     CursorShape::Arrow
 }
 
-fn query_cursor_shape(pointer_shape: Option<&DXGI_OUTDUPL_POINTER_SHAPE_INFO>) -> (bool, CursorShape) {
+fn query_cursor_shape(
+    pointer_shape: Option<&DXGI_OUTDUPL_POINTER_SHAPE_INFO>,
+) -> (bool, CursorShape) {
     let mut info = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
@@ -834,7 +838,10 @@ fn query_cursor_shape(pointer_shape: Option<&DXGI_OUTDUPL_POINTER_SHAPE_INFO>) -
         let shape = classify_system_cursor_shape(info.hCursor, pointer_shape);
         (visible, shape)
     } else {
-        (true, classify_system_cursor_shape(HCURSOR::default(), pointer_shape))
+        (
+            true,
+            classify_system_cursor_shape(HCURSOR::default(), pointer_shape),
+        )
     }
 }
 
@@ -849,9 +856,14 @@ struct WinCaptureConfig {
 struct WindowsCaptureStream {
     stop: Arc<AtomicBool>,
     cfg: Arc<Mutex<WinCaptureConfig>>,
+    revision: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl CaptureStream for WindowsCaptureStream {
+    fn desktop_revision(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        Some(Arc::clone(&self.revision))
+    }
+
     fn reconfigure(
         &mut self,
         display_id: u32,
@@ -996,11 +1008,37 @@ struct DxgiDupSession {
     initial_empty_skips: u8,
 }
 
+#[derive(Debug)]
+enum OpenError {
+    DesktopUnavailable,
+    Other(String),
+}
+
+impl From<String> for OpenError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+fn desktop_unavailable(hr: windows::core::HRESULT) -> bool {
+    hr == windows::Win32::Foundation::E_ACCESSDENIED
+        || hr == windows::Win32::Graphics::Dxgi::DXGI_ERROR_SESSION_DISCONNECTED
+}
+
+impl OpenError {
+    fn duplication(err: windows::core::Error) -> Self {
+        if desktop_unavailable(err.code()) {
+            Self::DesktopUnavailable
+        } else {
+            Self::Other(format!("DXGI output duplication: {err}"))
+        }
+    }
+}
+
 impl DxgiDupSession {
-    fn open(display_id: u32) -> Result<Self, String> {
+    fn open(display_id: u32) -> Result<Self, OpenError> {
         // IDXGIOutput5::DuplicateOutput1 requires Per-Monitor DPI awareness on the calling thread.
-        let _ =
-            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let _ = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
         let displays = enumerate_dxgi_displays();
         let target = displays
@@ -1089,13 +1127,12 @@ impl DxgiDupSession {
                     let output1: IDXGIOutput1 = output.cast()?;
                     unsafe { output1.DuplicateOutput(&device) }
                 })
-                .map_err(|e| format!("IDXGIOutput5::DuplicateOutput1: {e}"))?
+                .map_err(OpenError::duplication)?
         } else {
             let output1: IDXGIOutput1 = output
                 .cast()
                 .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
-            unsafe { output1.DuplicateOutput(&device) }
-                .map_err(|e| format!("IDXGIOutput1::DuplicateOutput: {e}"))?
+            unsafe { output1.DuplicateOutput(&device) }.map_err(OpenError::duplication)?
         };
 
         let dup_desc = unsafe { duplication.GetDesc() };
@@ -1408,14 +1445,12 @@ impl DxgiDupSession {
                     }
                     DXGI_FORMAT_R10G10B10A2_UNORM => {
                         self.refresh_hdr_metadata_if_needed(format_changed);
-                        let is_pq = self.color_space
-                            == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                        let is_pq = self.color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
                             || self.color_space == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
                         if is_pq {
-                            let sdr_white_nits =
-                                self.sdr_white_scale * SCRGB_REFERENCE_WHITE_NITS;
-                            let studio = self.color_space
-                                == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
+                            let sdr_white_nits = self.sdr_white_scale * SCRGB_REFERENCE_WHITE_NITS;
+                            let studio =
+                                self.color_space == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020;
                             Some(rgb10a2_pq_to_sdr_bgra(
                                 raw_slice,
                                 src_w,
@@ -1435,15 +1470,9 @@ impl DxgiDupSession {
                             ))
                         }
                     }
-                    DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
-                        Some(rgba8_to_bgra8(
-                            raw_slice,
-                            src_w,
-                            src_h,
-                            row_pitch,
-                            &mut self.convert_buf,
-                        ))
-                    }
+                    DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(
+                        rgba8_to_bgra8(raw_slice, src_w, src_h, row_pitch, &mut self.convert_buf),
+                    ),
                     _ => None,
                 }
             };
@@ -1559,11 +1588,17 @@ fn display_rect_for(display_id: u32) -> RECT {
         .find(|d| d.info.id == display_id)
         .or_else(|| displays.first())
         .map(|d| d.rect)
-        .unwrap_or(RECT {
-            left: 0,
-            top: 0,
-            right: unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1),
-            bottom: unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1),
+        .unwrap_or_else(|| {
+            let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+            let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+            let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
+            let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
+            RECT {
+                left,
+                top,
+                right: left.saturating_add(width),
+                bottom: top.saturating_add(height),
+            }
         })
 }
 
@@ -1625,20 +1660,27 @@ fn win_key_event_to_input(ev: WinKeyEvent) -> INPUT {
     key_input(ev.spec.vk, scan, flags)
 }
 
-fn send_inputs(inputs: &[INPUT]) {
+fn send_inputs(inputs: &[INPUT]) -> bool {
+    // Recheck immediately before dispatch, including key/button releases.
     if inputs.is_empty() {
-        return;
+        return true;
+    }
+    if !desktop::default_is_input() {
+        return false;
     }
     unsafe {
         SendInput(inputs, size_of::<INPUT>() as i32);
     }
+    true
 }
 
 /// Production Windows native backend.
 pub struct WindowsBackend {
     self_elevated: bool,
     hardware_encoder_available: bool,
-    input_tracker: Mutex<WindowsInputTracker>,
+    input_tracker: Arc<Mutex<WindowsInputTracker>>,
+    pending_default_releases: Arc<Mutex<Vec<INPUT>>>,
+    secure_bridge: Arc<secure_desktop::client::SecureBridgeHub>,
 }
 
 impl WindowsBackend {
@@ -1651,32 +1693,65 @@ impl WindowsBackend {
         Self {
             self_elevated,
             hardware_encoder_available,
-            input_tracker: Mutex::new(WindowsInputTracker::new()),
+            input_tracker: Arc::new(Mutex::new(WindowsInputTracker::new())),
+            pending_default_releases: Arc::new(Mutex::new(Vec::new())),
+            secure_bridge: Arc::new(secure_desktop::client::SecureBridgeHub::new()),
         }
     }
 
-    fn release_tracked_inputs(&self) {
-        let plan = self
-            .input_tracker
+    fn flush_pending_default_releases_arc(pending: &Arc<Mutex<Vec<INPUT>>>) {
+        if !desktop::default_is_input() {
+            return;
+        }
+        let batch = {
+            let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *guard)
+        };
+        if !send_inputs(&batch) {
+            // Desktop switched away right before SendInput; preserve for next Default return.
+            let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut combined = batch;
+            combined.extend(guard.drain(..));
+            *guard = combined;
+        }
+    }
+
+    fn flush_pending_default_releases(&self) {
+        Self::flush_pending_default_releases_arc(&self.pending_default_releases);
+    }
+
+    fn release_tracked_inputs_arc(
+        input_tracker: &Arc<Mutex<WindowsInputTracker>>,
+        pending: &Arc<Mutex<Vec<INPUT>>>,
+    ) {
+        let plan = input_tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .release_all();
-        if plan.is_empty() {
-            return;
+        if !plan.is_empty() {
+            let mut batch = Vec::with_capacity(plan.key_ups.len() + plan.mouse_ups.len());
+            for ev in plan.key_ups {
+                batch.push(win_key_event_to_input(ev));
+            }
+            for button in plan.mouse_ups {
+                let up_flag = match button {
+                    MouseButton::Left => MOUSEEVENTF_LEFTUP,
+                    MouseButton::Right => MOUSEEVENTF_RIGHTUP,
+                    MouseButton::Middle => MOUSEEVENTF_MIDDLEUP,
+                };
+                batch.push(mouse_input(0, 0, 0, up_flag));
+            }
+            let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.extend(batch);
         }
-        let mut batch = Vec::with_capacity(plan.key_ups.len() + plan.mouse_ups.len());
-        for ev in plan.key_ups {
-            batch.push(win_key_event_to_input(ev));
-        }
-        for button in plan.mouse_ups {
-            let up_flag = match button {
-                MouseButton::Left => MOUSEEVENTF_LEFTUP,
-                MouseButton::Right => MOUSEEVENTF_RIGHTUP,
-                MouseButton::Middle => MOUSEEVENTF_MIDDLEUP,
-            };
-            batch.push(mouse_input(0, 0, 0, up_flag));
-        }
-        send_inputs(&batch);
+        Self::flush_pending_default_releases_arc(pending);
+    }
+
+    fn release_tracked_inputs(&self) {
+        Self::release_tracked_inputs_arc(&self.input_tracker, &self.pending_default_releases);
     }
 }
 
@@ -1687,6 +1762,10 @@ impl Drop for WindowsBackend {
 }
 
 impl PlatformBackend for WindowsBackend {
+    fn wait_for_desktop_frame(&self) -> bool {
+        true
+    }
+
     fn platform_name(&self) -> &'static str {
         "win32"
     }
@@ -1707,7 +1786,10 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn list_displays(&self) -> Vec<DisplayInfo> {
-        enumerate_dxgi_displays().into_iter().map(|r| r.info).collect()
+        enumerate_dxgi_displays()
+            .into_iter()
+            .map(|r| r.info)
+            .collect()
     }
 
     fn create_h264_encoder(
@@ -1745,6 +1827,11 @@ impl PlatformBackend for WindowsBackend {
 
         let stop_bg = Arc::clone(&stop);
         let cfg_bg = Arc::clone(&cfg);
+        let secure_bridge_bg = Arc::clone(&self.secure_bridge);
+        let input_tracker_bg = Arc::clone(&self.input_tracker);
+        let pending_releases_bg = Arc::clone(&self.pending_default_releases);
+        let mut desktop = desktop::DesktopStream::default();
+        let revision = Arc::clone(&desktop.revision);
         std::thread::Builder::new()
             .name("kettu-rd-dxgi".into())
             .spawn(move || {
@@ -1754,49 +1841,128 @@ impl PlatformBackend for WindowsBackend {
                 let start = Instant::now();
                 let mut current_display = display_id;
                 let mut last_open_err_log: Option<Instant> = None;
-                let mut dup: Option<DxgiDupSession> = match DxgiDupSession::open(current_display) {
-                    Ok(s) => Some(s),
-                    Err(err) => {
-                        eprintln!("[kettu-remote-desktop] DXGI open failed: {err}");
-                        last_open_err_log = Some(Instant::now());
-                        None
-                    }
-                };
+                let mut dup: Option<DxgiDupSession> = None;
                 let mut next_due = Instant::now();
                 let mut last_sent_cursor: Option<(i32, i32, bool, CursorShape)> = None;
 
-                let emit_cursor_if_changed = |tx: &mpsc::Sender<CaptureEvent>,
-                                              last: &mut Option<(i32, i32, bool, CursorShape)>,
-                                              x: f64,
-                                              y: f64,
-                                              visible: bool,
-                                              shape: CursorShape| {
-                    let qx = (x * 10_000.0).round() as i32;
-                    let qy = (y * 10_000.0).round() as i32;
-                    let key = (qx, qy, visible, shape);
-                    if *last != Some(key) {
-                        *last = Some(key);
-                        let _ = tx.try_send(CaptureEvent::CursorState {
-                            x,
-                            y,
-                            visible,
-                            shape,
-                        });
-                    }
-                };
+                let emit_cursor_if_changed =
+                    |tx: &mpsc::Sender<CaptureEvent>,
+                     last: &mut Option<(i32, i32, bool, CursorShape)>,
+                     x: f64,
+                     y: f64,
+                     visible: bool,
+                     shape: CursorShape| {
+                        let qx = (x * 10_000.0).round() as i32;
+                        let qy = (y * 10_000.0).round() as i32;
+                        let key = (qx, qy, visible, shape);
+                        if *last != Some(key)
+                            && tx
+                                .try_send(CaptureEvent::CursorState {
+                                    x,
+                                    y,
+                                    visible,
+                                    shape,
+                                })
+                                .is_ok()
+                        {
+                            *last = Some(key);
+                        }
+                    };
 
-                while !stop_bg.load(Ordering::Relaxed) {
+                while !stop_bg.load(Ordering::Relaxed) && !tx.is_closed() {
                     let (did, tw, th, fps_now, needs_reopen) = {
                         let mut g = cfg_bg.lock().unwrap_or_else(|e| e.into_inner());
                         let reopen = g.dirty && g.display_id != current_display;
                         g.dirty = false;
                         (g.display_id, g.width, g.height, g.fps, reopen)
                     };
+                    // Check only our own desktop. Avoid repeatedly constructing
+                    // a D3D device while Windows is showing another desktop.
+                    if !desktop::default_is_input() {
+                        dup = None;
+                        last_sent_cursor = None;
+                        // Drain any Default-desktop held keys/buttons into
+                        // `pending_default_releases` immediately on transition so they are
+                        // always released once Windows returns to Default.
+                        WindowsBackend::release_tracked_inputs_arc(
+                            &input_tracker_bg,
+                            &pending_releases_bg,
+                        );
+                        // Only engage the privileged bridge when WTS positively confirms the
+                        // session is locked; unlocked secure desktops (such as UAC prompts)
+                        // always fall back to the unprivileged waiting screen.
+                        if !desktop::is_session_locked() {
+                            if !desktop.unavailable(
+                                &tx,
+                                tw,
+                                th,
+                                start.elapsed().as_micros() as u64,
+                            ) {
+                                break;
+                            }
+                            std::thread::sleep(desktop::RETRY);
+                            continue;
+                        }
+                        let mut emit_bridge_cursor = |x, y, vis, shape| {
+                            emit_cursor_if_changed(&tx, &mut last_sent_cursor, x, y, vis, shape);
+                        };
+                        match secure_bridge_bg.run_subscriber(
+                            &stop_bg,
+                            &tx,
+                            &mut desktop,
+                            &cfg_bg,
+                            start,
+                            did,
+                            tw,
+                            th,
+                            fps_now,
+                            &mut emit_bridge_cursor,
+                        ) {
+                            secure_desktop::client::BridgeOutcome::Stopped => break,
+                            secure_desktop::client::BridgeOutcome::ReturnedToDefault => {
+                                desktop.force_reliable_next_frame();
+                                WindowsBackend::flush_pending_default_releases_arc(
+                                    &pending_releases_bg,
+                                );
+                                continue;
+                            }
+                            secure_desktop::client::BridgeOutcome::Disconnected => {
+                                desktop.force_reliable_next_frame();
+                                std::thread::sleep(desktop::RETRY);
+                                continue;
+                            }
+                            secure_desktop::client::BridgeOutcome::Unavailable => {
+                                if !desktop.unavailable(
+                                    &tx,
+                                    tw,
+                                    th,
+                                    start.elapsed().as_micros() as u64,
+                                ) {
+                                    break;
+                                }
+                                std::thread::sleep(desktop::RETRY);
+                                continue;
+                            }
+                        }
+                    }
+                    WindowsBackend::flush_pending_default_releases_arc(&pending_releases_bg);
                     if needs_reopen || dup.is_none() {
                         current_display = did;
                         dup = match DxgiDupSession::open(current_display) {
                             Ok(s) => Some(s),
-                            Err(err) => {
+                            Err(OpenError::DesktopUnavailable) => {
+                                last_sent_cursor = None;
+                                if !desktop.unavailable(
+                                    &tx,
+                                    tw,
+                                    th,
+                                    start.elapsed().as_micros() as u64,
+                                ) {
+                                    break;
+                                }
+                                None
+                            }
+                            Err(OpenError::Other(err)) => {
                                 if last_open_err_log
                                     .map(|t| t.elapsed() >= Duration::from_secs(5))
                                     .unwrap_or(true)
@@ -1809,7 +1975,7 @@ impl PlatformBackend for WindowsBackend {
                         };
                         next_due = Instant::now();
                         if dup.is_none() {
-                            std::thread::sleep(Duration::from_millis(250));
+                            std::thread::sleep(desktop::RETRY);
                             continue;
                         }
                     }
@@ -1825,7 +1991,7 @@ impl PlatformBackend for WindowsBackend {
                         }
                         if let Some(ref session) = dup {
                             let mut pt = POINT::default();
-                            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                            if desktop.streaming() && unsafe { GetCursorPos(&mut pt) }.is_ok() {
                                 let rect = session.display_rect;
                                 let w = (rect.right - rect.left).max(1) as f64;
                                 let h = (rect.bottom - rect.top).max(1) as f64;
@@ -1854,7 +2020,27 @@ impl PlatformBackend for WindowsBackend {
                     let ts_us = start.elapsed().as_micros() as u64;
                     if let Some(ref mut session) = dup {
                         match session.capture_once(timeout_ms, tw, th, ts_us, next_due) {
+                            Ok(_) if !desktop::default_is_input() => {
+                                // A desktop switch raced AcquireNextFrame. Discard
+                                // the acquisition, including its cursor metadata.
+                                dup = None;
+                                last_sent_cursor = None;
+                                if !desktop.unavailable(&tx, tw, th, ts_us) {
+                                    break;
+                                }
+                                std::thread::sleep(desktop::RETRY);
+                            }
                             Ok(outcome) => {
+                                if let Some(frame) = outcome.frame {
+                                    let now = Instant::now();
+                                    next_due = (next_due + frame_interval).max(now);
+                                    if !desktop.frame(&tx, frame) {
+                                        break;
+                                    }
+                                }
+                                if !desktop.streaming() {
+                                    continue;
+                                }
                                 if let Some((cx, cy, vis, shape)) = outcome.cursor {
                                     emit_cursor_if_changed(
                                         &tx,
@@ -1865,11 +2051,14 @@ impl PlatformBackend for WindowsBackend {
                                         shape,
                                     );
                                 }
-                                if let Some(frame) = outcome.frame {
-                                    let now = Instant::now();
-                                    next_due = (next_due + frame_interval).max(now);
-                                    let _ = tx.try_send(CaptureEvent::Frame(frame));
+                            }
+                            Err(err) if desktop_unavailable(err.code()) => {
+                                dup = None;
+                                last_sent_cursor = None;
+                                if !desktop.unavailable(&tx, tw, th, ts_us) {
+                                    break;
                                 }
+                                std::thread::sleep(desktop::RETRY);
                             }
                             Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
                                 dup = None;
@@ -1885,7 +2074,14 @@ impl PlatformBackend for WindowsBackend {
             })
             .map_err(|e| format!("failed to spawn DXGI capture thread: {e}"))?;
 
-        Ok((Box::new(WindowsCaptureStream { stop, cfg }), rx))
+        Ok((
+            Box::new(WindowsCaptureStream {
+                stop,
+                cfg,
+                revision,
+            }),
+            rx,
+        ))
     }
 
     fn cursor_state(&self, display_id: u32) -> Option<(f64, f64, bool, CursorShape)> {
@@ -1903,6 +2099,9 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn release_all_inputs(&self) {
+        if let Some(handle) = self.secure_bridge.current_input_handle() {
+            handle.release_all_inputs();
+        }
         self.release_tracked_inputs();
     }
 
@@ -1912,6 +2111,16 @@ impl PlatformBackend for WindowsBackend {
         event: &RemoteDesktopInputEvent,
         map_primary_modifier: bool,
     ) -> InputResult {
+        if !desktop::default_is_input() {
+            if desktop::is_session_locked() {
+                if let Some(handle) = self.secure_bridge.current_input_handle() {
+                    return handle.inject_input(display_id, event, map_primary_modifier);
+                }
+            }
+            self.release_tracked_inputs();
+            return InputResult::Ok(None);
+        }
+        self.flush_pending_default_releases();
         // Never block pure key-up or mouse-button-up releases on UIPI: if an elevated window
         // took focus while a modifier or button was held, we must still clear tracker state
         // and send the release events so keys never stick pressed.
@@ -1977,9 +2186,8 @@ impl PlatformBackend for WindowsBackend {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .plan_mouse_button(*button, *action, modifiers, map_primary_modifier);
-                let mut batch = Vec::with_capacity(
-                    key_plan.pre_keys.len() + key_plan.post_keys.len() + 5,
-                );
+                let mut batch =
+                    Vec::with_capacity(key_plan.pre_keys.len() + key_plan.post_keys.len() + 5);
                 for ev in key_plan.pre_keys {
                     batch.push(win_key_event_to_input(ev));
                 }
@@ -2094,22 +2302,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_desktop_access_failures_use_the_waiting_screen() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_SESSION_DISCONNECTED;
+        for code in [E_ACCESSDENIED, DXGI_ERROR_SESSION_DISCONNECTED] {
+            assert!(matches!(
+                OpenError::duplication(windows::core::Error::from_hresult(code)),
+                OpenError::DesktopUnavailable
+            ));
+        }
+        for code in [E_FAIL, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT] {
+            assert!(!desktop_unavailable(code));
+        }
+        assert!(matches!(
+            OpenError::from("0x80070005".to_string()),
+            OpenError::Other(_)
+        ));
+    }
+
+    #[test]
     fn windows_backend_and_mf_probe_do_not_panic_on_headless_hosts() {
         let backend = WindowsBackend::new();
         assert_eq!(backend.platform_name(), "win32");
+        assert!(backend.wait_for_desktop_frame());
         let _displays = backend.list_displays();
         let _hw = backend.hardware_encoder_available();
 
         // Verify vendor ranking favors NVENC / Quick Sync / AMF over generic MFTs.
-        assert!(vendor_encoder_priority("NVIDIA H.264 Encoder MFT") < vendor_encoder_priority("Generic HW MFT"));
-        assert!(vendor_encoder_priority("Intel Quick Sync Video H.264 Encoder MFT") < vendor_encoder_priority("Generic HW MFT"));
-        assert!(vendor_encoder_priority("AMDh264Encoder") < vendor_encoder_priority("Generic HW MFT"));
+        assert!(
+            vendor_encoder_priority("NVIDIA H.264 Encoder MFT")
+                < vendor_encoder_priority("Generic HW MFT")
+        );
+        assert!(
+            vendor_encoder_priority("Intel Quick Sync Video H.264 Encoder MFT")
+                < vendor_encoder_priority("Generic HW MFT")
+        );
+        assert!(
+            vendor_encoder_priority("AMDh264Encoder") < vendor_encoder_priority("Generic HW MFT")
+        );
 
         // If a hardware MF encoder exists on the test host, run an actual encode smoke test.
         if let Some(mut enc) = MediaFoundationH264Encoder::new(320, 180, 30, 1_000_000) {
             let bgra = vec![0x80u8; 320 * 180 * 4];
             let res = enc.encode_bgra(&bgra, 320, 180, 320 * 4, 1_000, true);
-            assert!(res.is_ok(), "MF HW encode should succeed when available: {res:?}");
+            assert!(
+                res.is_ok(),
+                "MF HW encode should succeed when available: {res:?}"
+            );
             enc.update_bitrate(800_000);
         }
     }

@@ -82,6 +82,12 @@ impl CapturedFrame {
 #[derive(Debug)]
 pub enum CaptureEvent {
     Frame(Arc<CapturedFrame>),
+    /// A locally drawn status frame. Keep the stream open and revoke input.
+    #[cfg(target_os = "windows")]
+    DesktopUnavailable {
+        revision: u64,
+        frame: Arc<CapturedFrame>,
+    },
     CursorState {
         x: f64,
         y: f64,
@@ -93,6 +99,13 @@ pub enum CaptureEvent {
 
 /// Handle to a running display capture stream. Dropping it stops capture and frees OS resources.
 pub trait CaptureStream: Send {
+    /// Lets the input thread observe a desktop switch even while the video
+    /// task is blocked on transport credit or an encoder reconfiguration.
+    #[cfg(target_os = "windows")]
+    fn desktop_revision(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        None
+    }
+
     fn reconfigure(
         &mut self,
         display_id: u32,
@@ -118,6 +131,10 @@ pub enum InputResult {
 /// Cross-platform native remote desktop backend trait.
 pub trait PlatformBackend: Send + Sync {
     fn platform_name(&self) -> &'static str;
+    /// Native Windows input must not start while the desktop is inaccessible.
+    fn wait_for_desktop_frame(&self) -> bool {
+        false
+    }
     fn hardware_encoder_available(&self) -> bool;
     fn probe_permissions(&self) -> PermissionsState;
     fn request_permission(&self, permission: PermissionKind) -> (bool, PermissionsState);
