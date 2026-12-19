@@ -18,7 +18,7 @@ import {
   parseRelayLink,
   signRelayChallenge,
 } from '../remote-workspace/lib/crypto.mjs'
-import { checkExecPolicy } from '../remote-workspace/lib/exec-bridge.mjs'
+import { checkExecPolicy, LocalExecBridge } from '../remote-workspace/lib/exec-bridge.mjs'
 import { createIgnoreMatcher, resolveContainedPath } from '../remote-workspace/lib/ignore.mjs'
 import { discoverRelay } from '../remote-workspace/lib/relay-protocol.mjs'
 import { WorkspaceMount, WorkspaceServer } from '../remote-workspace/lib/session.mjs'
@@ -307,6 +307,15 @@ test('security: path containment blocks traversal and symlink escapes; ignore & 
     await fs.rm(root, { recursive: true, force: true })
     await fs.rm(outside, { recursive: true, force: true })
   }
+})
+
+test('local_exec preserves quoted arguments in shell commands', async () => {
+  const bridge = new LocalExecBridge({ rootDir: ROOT, execPolicy: 'all' })
+  const result = await bridge.exec({
+    command: `"${process.execPath}" -e "console.log(process.argv[1])" "notes with spaces.txt"`,
+  })
+  assert.equal(result.ok, true, result.stderr)
+  assert.equal(result.stdout.trim(), 'notes with spaces.txt')
 })
 
 test('E2E via Kettu Relay Protocol 1: bidirectional sync, conflict preservation, and MCP stdio local_exec', async () => {
