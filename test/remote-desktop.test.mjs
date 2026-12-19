@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -75,6 +75,39 @@ function resolveCompiledBinary() {
   ]
   return candidates.find((p) => existsSync(p)) ?? null
 }
+
+test('remote-desktop builder reports missing arguments for direct and symlinked entry points', () => {
+  function checkUsage(...args) {
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8' })
+    assert.ifError(result.error)
+    assert.equal(result.status, 2, result.stderr)
+    assert.match(result.stderr, /usage: node build\.mjs/)
+  }
+
+  checkUsage(path.join(RD_DIR, 'build.mjs'))
+  const work = mkdtempSync(path.join(tmpdir(), 'kettu-rd-builder-'))
+  try {
+    const link = path.join(work, 'linked builder')
+    symlinkSync(RD_DIR, link, process.platform === 'win32' ? 'junction' : 'dir')
+    checkUsage('--preserve-symlinks-main', path.join(link, 'build.mjs'))
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('importing the remote-desktop builder does not run the CLI', () => {
+  const builder = new URL('../remote-desktop/build.mjs', import.meta.url)
+  const script = `import { buildMacAppBundle } from ${JSON.stringify(builder.href)}`
+  for (const args of [[], [import.meta.filename], ['not-an-entry-file']]) {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script, ...args], {
+      encoding: 'utf8',
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, '')
+    assert.doesNotMatch(result.stderr, /usage: node build\.mjs/)
+  }
+})
 
 test('remote-desktop native-plugin.json and Cargo.toml metadata stay in sync', () => {
   const meta = JSON.parse(readFileSync(path.join(RD_DIR, 'native-plugin.json'), 'utf8'))
