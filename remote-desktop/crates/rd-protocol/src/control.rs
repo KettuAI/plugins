@@ -162,6 +162,7 @@ pub enum NoticeCode {
     UipiBlocked,
     PermissionLost,
     EncoderFallback,
+    DisplayAsleep,
 }
 
 /// Cumulative IDR keyframe generation counts broken down by cause.

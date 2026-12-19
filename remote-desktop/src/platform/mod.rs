@@ -88,6 +88,9 @@ pub enum CaptureEvent {
         visible: bool,
         shape: CursorShape,
     },
+    /// A temporary first-frame delay. Keep the capture stream alive while Windows retries.
+    #[allow(dead_code)] // Windows only.
+    ScreenSaverActive,
     PermissionLost(String),
 }
 
@@ -122,6 +125,9 @@ pub trait PlatformBackend: Send + Sync {
     fn probe_permissions(&self) -> PermissionsState;
     fn request_permission(&self, permission: PermissionKind) -> (bool, PermissionsState);
     fn list_displays(&self) -> Vec<DisplayInfo>;
+
+    /// Recheck the live control grant after any blocking OS queries and before acting.
+    fn request_screen_saver_exit(&self, _still_allowed: &dyn Fn() -> bool) {}
 
     fn start_capture(
         &self,
