@@ -215,6 +215,8 @@ function splitChunks(text, maxChars) {
     let cut = rest.lastIndexOf('\n\n', budget)
     if (cut < budget * 0.4) cut = rest.lastIndexOf('\n', budget)
     if (cut < budget * 0.4) cut = budget
+    // Keep both UTF-16 code units of a supplementary character in the same message.
+    if ((rest.codePointAt(cut - 1) ?? 0) > 0xffff) cut--
     const part = rest.slice(0, cut).trimEnd()
     rest = rest.slice(cut).trimStart()
 
