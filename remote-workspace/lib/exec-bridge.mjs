@@ -148,9 +148,15 @@ export class LocalExecBridge {
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: false,
           })
+        } else if (process.platform === 'win32') {
+          // Let Node pass the complete command to cmd.exe without re-escaping its quotes.
+          child = spawn(command, {
+            cwd: targetCwd,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            shell: 'cmd.exe',
+          })
         } else {
-          const isWin = process.platform === 'win32'
-          child = spawn(isWin ? 'cmd.exe' : '/bin/sh', isWin ? ['/c', command] : ['-lc', command], {
+          child = spawn('/bin/sh', ['-lc', command], {
             cwd: targetCwd,
             stdio: ['ignore', 'pipe', 'pipe'],
           })
