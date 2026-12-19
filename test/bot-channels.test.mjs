@@ -1917,6 +1917,72 @@ test('discord-bot: falls back to text when reaction is forbidden and re-identifi
   assert.equal(plugin.wsSockets.size, 0)
 })
 
+test('bot channels: long replies preserve emoji at the split boundary', async (t) => {
+  const cases = [
+    {
+      channel: 'telegram',
+      chatId: '-1001',
+      cut: 3900,
+      credentials: { botToken: 'tok-a' },
+      fetch: telegram(),
+      parts: (requests) => requests.filter((r) => r.url.endsWith('/sendMessage')).map((r) => r.body.text),
+    },
+    {
+      channel: 'feishu',
+      chatId: 'oc_group',
+      cut: 3600,
+      credentials: { appId: 'cli_dev', appSecret: 'sec_dev' },
+      fetch: feishu(),
+      parts: (requests) => requests
+        .filter((r) => r.body?.msg_type === 'interactive')
+        .map((r) => JSON.parse(r.body.content).body.elements[0].content),
+    },
+    {
+      channel: 'discord',
+      chatId: 'ch-eng',
+      cut: 1900 - 8, // Space reserved for a Markdown fence.
+      credentials: { botToken: 'dc-tok-a' },
+      fetch: discord(),
+      parts: (requests) => requests.filter((r) => r.url.endsWith('/channels/ch-eng/messages')).map((r) => r.body.content),
+    },
+  ]
+  for (const { channel, chatId, cut, credentials, fetch, parts } of cases) {
+    await t.test(channel, async () => {
+      const plugin = loadPlugin(channel + '-bot', { credentials: { c1: credentials }, fetch })
+      const body = 'a'.repeat(cut - 1) + '🦊' + 'b'.repeat(30)
+      await plugin.emit(
+        'botChannel.reply',
+        replyEvent({ channel, connection: 'c1', chatId, payload: { body, status: 'done' } }),
+      )
+      const chunks = parts(plugin.requests)
+      assert.equal(chunks.length, 2)
+      assert.ok(chunks[0].length <= cut)
+      assert.ok(chunks.every((s) => s.isWellFormed()), 'each message must contain complete Unicode characters')
+      assert.equal(chunks.join(''), body)
+    })
+  }
+})
+
+test('discord-bot: keep emoji intact when splitting a reopened code block', async () => {
+  const plugin = loadPlugin('discord-bot', {
+    credentials: { c1: { botToken: 'dc-tok-a' } },
+    fetch: discord(),
+  })
+  const open = '```js\n'
+  const close = '\n```'
+  const budget = 1900 - 8 - open.length
+  const first = 'a'.repeat(budget)
+  const second = 'b'.repeat(budget - 1)
+  const last = '🦊' + 'c'.repeat(30)
+  const body = open + first + second + last + close
+  await plugin.emit(
+    'botChannel.reply',
+    replyEvent({ channel: 'discord', connection: 'c1', chatId: 'ch-eng', payload: { body, status: 'done' } }),
+  )
+  const chunks = plugin.requests.filter((r) => r.url.endsWith('/channels/ch-eng/messages')).map((r) => r.body.content)
+  assert.deepEqual(chunks, [first, second, last].map((part) => open + part + close))
+})
+
 test('discord-bot: resumes after heartbeat timeout and stops cleanly on disallowed intents (4014)', async () => {
   const plugin = loadPlugin('discord-bot', {
     credentials: { c1: { botToken: 'dc-tok-a' } },

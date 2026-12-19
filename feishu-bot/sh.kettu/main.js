@@ -363,6 +363,8 @@ function splitChunks(text, maxChars) {
     let cut = rest.lastIndexOf('\n\n', maxChars)
     if (cut < maxChars * 0.4) cut = rest.lastIndexOf('\n', maxChars)
     if (cut < maxChars * 0.4) cut = maxChars
+    // Keep both UTF-16 code units of a supplementary character in the same message.
+    if ((rest.codePointAt(cut - 1) ?? 0) > 0xffff) cut--
     chunks.push(rest.slice(0, cut).trimEnd())
     rest = rest.slice(cut).trimStart()
   }
