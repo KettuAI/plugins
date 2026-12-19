@@ -1110,11 +1110,13 @@ impl DxgiDupSession {
             unsafe { output5.DuplicateOutput1(&device, 0, &hdr_formats) }
                 .or_else(|_| unsafe { output5.DuplicateOutput1(&device, 0, &fp16_and_sdr) })
                 .or_else(|_| unsafe { output5.DuplicateOutput1(&device, 0, &sdr_only) })
-                .or_else(|_| {
-                    let output1: IDXGIOutput1 = output.cast()?;
+                .or_else(|_| -> Result<_, DxgiOpenError> {
+                    let output1: IDXGIOutput1 = output
+                        .cast()
+                        .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
                     unsafe { output1.DuplicateOutput(&device) }
-                })
-                .map_err(|e| DxgiOpenError::duplication("IDXGIOutput5::DuplicateOutput1", e))?
+                        .map_err(|e| DxgiOpenError::duplication("IDXGIOutput1::DuplicateOutput", e))
+                })?
         } else {
             let output1: IDXGIOutput1 = output
                 .cast()
@@ -1735,8 +1737,11 @@ impl PlatformBackend for WindowsBackend {
         enumerate_dxgi_displays().into_iter().map(|r| r.info).collect()
     }
 
-    fn request_screen_saver_exit(&self, still_allowed: &dyn Fn() -> bool) {
-        screen_saver::request_exit(still_allowed);
+    fn request_screen_saver_exit(
+        &self,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> super::ScreenSaverExit {
+        screen_saver::request_exit(still_allowed)
     }
 
     fn create_h264_encoder(
@@ -1823,7 +1828,7 @@ impl PlatformBackend for WindowsBackend {
                             Err(err) => {
                                 if check_screen_saver
                                     && err.duplication_denied
-                                    && screen_saver::running()
+                                    && screen_saver::ordinary_saver()
                                     && tx.try_send(CaptureEvent::ScreenSaverActive).is_ok()
                                 {
                                     check_screen_saver = false;
@@ -1832,8 +1837,15 @@ impl PlatformBackend for WindowsBackend {
                                     .map(|t| t.elapsed() >= Duration::from_secs(5))
                                     .unwrap_or(true)
                                 {
-                                    let action = if last_open_err_log.is_none() { "open" } else { "reopen" };
-                                    eprintln!("[kettu-remote-desktop] DXGI {action} failed: {}", err.message);
+                                    let action = if last_open_err_log.is_none() {
+                                        "open"
+                                    } else {
+                                        "reopen"
+                                    };
+                                    eprintln!(
+                                        "[kettu-remote-desktop] DXGI {action} failed: {}",
+                                        err.message
+                                    );
                                     last_open_err_log = Some(Instant::now());
                                 }
                                 None
