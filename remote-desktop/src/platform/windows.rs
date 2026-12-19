@@ -11,6 +11,8 @@
 
 #![cfg(target_os = "windows")]
 
+mod screen_saver;
+
 use crate::encoder::{
     bgra_to_nv12, resize_bgra_if_needed, AsyncEncodedOutput, EncodeOptions, EncodedFrame,
     VideoEncoder,
@@ -42,7 +44,7 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, POINT, RECT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, E_ACCESSDENIED, HANDLE, POINT, RECT,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -996,8 +998,31 @@ struct DxgiDupSession {
     initial_empty_skips: u8,
 }
 
+struct DxgiOpenError {
+    message: String,
+    duplication_denied: bool,
+}
+
+impl From<String> for DxgiOpenError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            duplication_denied: false,
+        }
+    }
+}
+
+impl DxgiOpenError {
+    fn duplication(api: &str, err: windows::core::Error) -> Self {
+        Self {
+            message: format!("{api}: {err}"),
+            duplication_denied: err.code() == E_ACCESSDENIED,
+        }
+    }
+}
+
 impl DxgiDupSession {
-    fn open(display_id: u32) -> Result<Self, String> {
+    fn open(display_id: u32) -> Result<Self, DxgiOpenError> {
         // IDXGIOutput5::DuplicateOutput1 requires Per-Monitor DPI awareness on the calling thread.
         let _ =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -1085,17 +1110,19 @@ impl DxgiDupSession {
             unsafe { output5.DuplicateOutput1(&device, 0, &hdr_formats) }
                 .or_else(|_| unsafe { output5.DuplicateOutput1(&device, 0, &fp16_and_sdr) })
                 .or_else(|_| unsafe { output5.DuplicateOutput1(&device, 0, &sdr_only) })
-                .or_else(|_| {
-                    let output1: IDXGIOutput1 = output.cast()?;
+                .or_else(|_| -> Result<_, DxgiOpenError> {
+                    let output1: IDXGIOutput1 = output
+                        .cast()
+                        .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
                     unsafe { output1.DuplicateOutput(&device) }
-                })
-                .map_err(|e| format!("IDXGIOutput5::DuplicateOutput1: {e}"))?
+                        .map_err(|e| DxgiOpenError::duplication("IDXGIOutput1::DuplicateOutput", e))
+                })?
         } else {
             let output1: IDXGIOutput1 = output
                 .cast()
                 .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
             unsafe { output1.DuplicateOutput(&device) }
-                .map_err(|e| format!("IDXGIOutput1::DuplicateOutput: {e}"))?
+                .map_err(|e| DxgiOpenError::duplication("IDXGIOutput1::DuplicateOutput", e))?
         };
 
         let dup_desc = unsafe { duplication.GetDesc() };
@@ -1710,6 +1737,13 @@ impl PlatformBackend for WindowsBackend {
         enumerate_dxgi_displays().into_iter().map(|r| r.info).collect()
     }
 
+    fn request_screen_saver_exit(
+        &self,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> super::ScreenSaverExit {
+        screen_saver::request_exit(still_allowed)
+    }
+
     fn create_h264_encoder(
         &self,
         width: u32,
@@ -1754,14 +1788,9 @@ impl PlatformBackend for WindowsBackend {
                 let start = Instant::now();
                 let mut current_display = display_id;
                 let mut last_open_err_log: Option<Instant> = None;
-                let mut dup: Option<DxgiDupSession> = match DxgiDupSession::open(current_display) {
-                    Ok(s) => Some(s),
-                    Err(err) => {
-                        eprintln!("[kettu-remote-desktop] DXGI open failed: {err}");
-                        last_open_err_log = Some(Instant::now());
-                        None
-                    }
-                };
+                // Use the same error path for the first attempt and subsequent retries.
+                let mut dup: Option<DxgiDupSession> = None;
+                let mut check_screen_saver = true;
                 let mut next_due = Instant::now();
                 let mut last_sent_cursor: Option<(i32, i32, bool, CursorShape)> = None;
 
@@ -1797,11 +1826,26 @@ impl PlatformBackend for WindowsBackend {
                         dup = match DxgiDupSession::open(current_display) {
                             Ok(s) => Some(s),
                             Err(err) => {
+                                if check_screen_saver
+                                    && err.duplication_denied
+                                    && screen_saver::ordinary_saver()
+                                    && tx.try_send(CaptureEvent::ScreenSaverActive).is_ok()
+                                {
+                                    check_screen_saver = false;
+                                }
                                 if last_open_err_log
                                     .map(|t| t.elapsed() >= Duration::from_secs(5))
                                     .unwrap_or(true)
                                 {
-                                    eprintln!("[kettu-remote-desktop] DXGI reopen failed: {err}");
+                                    let action = if last_open_err_log.is_none() {
+                                        "open"
+                                    } else {
+                                        "reopen"
+                                    };
+                                    eprintln!(
+                                        "[kettu-remote-desktop] DXGI {action} failed: {}",
+                                        err.message
+                                    );
                                     last_open_err_log = Some(Instant::now());
                                 }
                                 None
@@ -1866,6 +1910,7 @@ impl PlatformBackend for WindowsBackend {
                                     );
                                 }
                                 if let Some(frame) = outcome.frame {
+                                    check_screen_saver = false;
                                     let now = Instant::now();
                                     next_due = (next_due + frame_interval).max(now);
                                     let _ = tx.try_send(CaptureEvent::Frame(frame));
@@ -2092,6 +2137,15 @@ impl PlatformBackend for WindowsBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_duplication_access_denied_triggers_the_screen_saver_check() {
+        let denied = windows::core::Error::from_hresult(E_ACCESSDENIED);
+        let lost = windows::core::Error::from_hresult(DXGI_ERROR_ACCESS_LOST);
+        assert!(DxgiOpenError::duplication("DuplicateOutput1", denied).duplication_denied);
+        assert!(!DxgiOpenError::duplication("DuplicateOutput", lost).duplication_denied);
+        assert!(!DxgiOpenError::from("CreateDevice: 0x80070005".to_owned()).duplication_denied);
+    }
 
     #[test]
     fn windows_backend_and_mf_probe_do_not_panic_on_headless_hosts() {

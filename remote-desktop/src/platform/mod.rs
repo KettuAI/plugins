@@ -88,6 +88,9 @@ pub enum CaptureEvent {
         visible: bool,
         shape: CursorShape,
     },
+    /// A temporary first-frame delay. Keep the capture stream alive while Windows retries.
+    #[allow(dead_code)] // Windows only.
+    ScreenSaverActive,
     PermissionLost(String),
 }
 
@@ -115,6 +118,16 @@ pub enum InputResult {
     PermissionDenied(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScreenSaverExit {
+    /// A close request was sent, or the system does not permit it.
+    Finished,
+    /// No request was sent. The saver window may still be starting up.
+    Retry,
+    /// The viewer lost control or paused before posting. Preserve the retry budget.
+    Deferred,
+}
+
 /// Cross-platform native remote desktop backend trait.
 pub trait PlatformBackend: Send + Sync {
     fn platform_name(&self) -> &'static str;
@@ -122,6 +135,12 @@ pub trait PlatformBackend: Send + Sync {
     fn probe_permissions(&self) -> PermissionsState;
     fn request_permission(&self, permission: PermissionKind) -> (bool, PermissionsState);
     fn list_displays(&self) -> Vec<DisplayInfo>;
+
+    /// Recheck the live control grant after any blocking OS queries and before acting.
+    /// Only a transient failure before posting a close request is retryable.
+    fn request_screen_saver_exit(&self, _still_allowed: &dyn Fn() -> bool) -> ScreenSaverExit {
+        ScreenSaverExit::Finished
+    }
 
     fn start_capture(
         &self,

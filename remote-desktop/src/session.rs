@@ -12,7 +12,9 @@ use crate::encoder::{
     encode_jpeg_software, resize_bgra_if_needed, AsyncEncodedOutput, EncodeOptions,
     EncodeSubmitResult, EncodedFrame, FrameEncodeMeta, OpenH264Encoder, VideoEncoder,
 };
-use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
+use crate::platform::{
+    CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend, ScreenSaverExit,
+};
 use rd_abr::{
     compute_target_dimensions_for_profile, AbrController, AckSample, FrameDecision, FrameDelta,
     FrameDirtyDetector, IdrReason,
@@ -66,12 +68,17 @@ enum StreamRole {
 /// control messages so the dedicated input thread never observes stale permissions or displays.
 struct InputRoutingState {
     mode: SessionMode,
+    paused: bool,
     displays: Vec<DisplayInfo>,
     active_display_index: u8,
     map_primary_modifier: bool,
 }
 
 impl InputRoutingState {
+    fn can_wake_screen_saver(&self, waiting: &std::sync::Weak<()>) -> bool {
+        self.mode == SessionMode::Control && !self.paused && waiting.upgrade().is_some()
+    }
+
     fn active_display_id(&self) -> u32 {
         self.displays
             .iter()
@@ -101,6 +108,18 @@ struct RunningViewer {
     input_state: Arc<Mutex<InputRoutingState>>,
     control_stream_id: u32,
     video_stream_id: u32,
+}
+
+impl RunningViewer {
+    async fn stop(&self) {
+        // Revoke queued wake requests before waiting for either worker to drain.
+        self.input_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paused = true;
+        let _ = self.input_tx.send(InputTaskCommand::Stop).await;
+        let _ = self.cmd_tx.send(SessionCommand::Stop).await;
+    }
 }
 
 struct PendingViewer {
@@ -176,10 +195,7 @@ impl SessionManager {
     pub async fn disconnect_all(&mut self) {
         let running: Vec<(String, RunningViewer)> = self.running.drain().collect();
         for (_, viewer) in running {
-            if viewer.input_tx.try_send(InputTaskCommand::Stop).is_err() {
-                let _ = viewer.input_tx.send(InputTaskCommand::Stop).await;
-            }
-            let _ = viewer.cmd_tx.send(SessionCommand::Stop).await;
+            viewer.stop().await;
             let _ = self.bus.end_stream(viewer.video_stream_id).await;
             let _ = self.bus.end_stream(viewer.control_stream_id).await;
         }
@@ -324,10 +340,7 @@ impl SessionManager {
         } = msg
         {
             if let Some(prev) = self.running.remove(viewer_key) {
-                if prev.input_tx.try_send(InputTaskCommand::Stop).is_err() {
-                    let _ = prev.input_tx.send(InputTaskCommand::Stop).await;
-                }
-                let _ = prev.cmd_tx.send(SessionCommand::Stop).await;
+                prev.stop().await;
             }
             let params = StartParams {
                 viewer_id: viewer_id.clone(),
@@ -483,6 +496,11 @@ impl SessionManager {
                 ));
             }
             HostControlMessage::VideoPause { paused } => {
+                running
+                    .input_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .paused = paused;
                 if paused
                     && running
                         .input_tx
@@ -542,6 +560,7 @@ impl SessionManager {
 
         let input_state = Arc::new(Mutex::new(InputRoutingState {
             mode: start_params.mode,
+            paused: false,
             displays: displays.clone(),
             active_display_index,
             map_primary_modifier: start_params.map_primary_modifier,
@@ -670,6 +689,7 @@ impl SessionManager {
         let backend = Arc::clone(&self.backend);
         let bus = self.bus.clone();
         let input_tx_for_loop = input_tx.clone();
+        let routing_for_loop = Arc::clone(&input_state);
 
         tokio::spawn(async move {
             run_viewer_loop(
@@ -683,6 +703,7 @@ impl SessionManager {
                 ack_rx,
                 ctrl_out_tx,
                 input_tx_for_loop,
+                routing_for_loop,
             )
             .await;
         });
@@ -709,10 +730,7 @@ impl SessionManager {
             StreamRole::Control { viewer_key, .. } | StreamRole::Video { viewer_key } => viewer_key,
         };
         if let Some(running) = self.running.remove(&viewer_key) {
-            if running.input_tx.try_send(InputTaskCommand::Stop).is_err() {
-                let _ = running.input_tx.send(InputTaskCommand::Stop).await;
-            }
-            let _ = running.cmd_tx.send(SessionCommand::Stop).await;
+            running.stop().await;
             let other_sid = if running.control_stream_id == stream_id {
                 running.video_stream_id
             } else {
@@ -1533,6 +1551,57 @@ impl ViewerPipeline {
     }
 }
 
+const SCREEN_SAVER_MAX_ATTEMPTS: u8 = 4;
+const SCREEN_SAVER_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+// Keep blocking Windows queries off both the input thread and the video loop.
+// The live routing state is authoritative even if a mode notification was coalesced.
+async fn wake_for_first_frame(
+    backend: Arc<dyn PlatformBackend>,
+    routing: Arc<Mutex<InputRoutingState>>,
+    waiting: std::sync::Weak<()>,
+    interval: Duration,
+) {
+    let mut attempts = 0;
+    while waiting.strong_count() != 0 {
+        let allowed = routing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .can_wake_screen_saver(&waiting);
+        if allowed {
+            let backend = Arc::clone(&backend);
+            let routing = Arc::clone(&routing);
+            let waiting = waiting.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let still_allowed = || {
+                    routing
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .can_wake_screen_saver(&waiting)
+                };
+                if !still_allowed() {
+                    return ScreenSaverExit::Deferred;
+                }
+                backend.request_screen_saver_exit(&still_allowed)
+            })
+            .await;
+            match result {
+                Ok(ScreenSaverExit::Deferred) => {}
+                Ok(ScreenSaverExit::Retry) => {
+                    attempts += 1;
+                    if attempts >= SCREEN_SAVER_MAX_ATTEMPTS {
+                        eprintln!("[kettu-remote-desktop] no eligible screen saver window after {attempts} attempts");
+                        return;
+                    }
+                }
+                Ok(ScreenSaverExit::Finished) | Err(_) => return,
+            }
+        }
+        // A viewer can gain control or unpause while waiting for the window to appear.
+        tokio::time::sleep(interval).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_viewer_loop(
     backend: Arc<dyn PlatformBackend>,
@@ -1545,6 +1614,7 @@ async fn run_viewer_loop(
     mut ack_rx: mpsc::Receiver<AckSample>,
     ctrl_out_tx: mpsc::Sender<PluginControlMessage>,
     input_tx: mpsc::Sender<InputTaskCommand>,
+    input_state: Arc<Mutex<InputRoutingState>>,
 ) {
     let abr = AbrController::new_with_transport(start.quality, start.transport_hint);
     let initial_display = displays
@@ -1643,6 +1713,8 @@ async fn run_viewer_loop(
     let mut stats_interval = tokio::time::interval(STATS_REPORT_INTERVAL);
     stats_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_cursor_key: Option<(i32, i32, bool, CursorShape)> = None;
+    // Dropping this token cancels the wake task on first frame or disconnect.
+    let mut waiting_for_saver: Option<Arc<()>> = None;
 
     loop {
         let tail_deadline = pipeline.tail_timer_deadline;
@@ -1796,6 +1868,7 @@ async fn run_viewer_loop(
             } => {
                 match ev {
                     Some(CaptureEvent::Frame(frame)) => {
+                        waiting_for_saver = None;
                         pipeline.on_captured_frame(frame, false);
                     }
                     Some(CaptureEvent::CursorState { x, y, visible, shape }) => {
@@ -1815,7 +1888,24 @@ async fn run_viewer_loop(
                             });
                         }
                     }
+                    Some(CaptureEvent::ScreenSaverActive) => {
+                        if waiting_for_saver.is_none() && pipeline.last_frame.is_none() {
+                            let waiting = Arc::new(());
+                            tokio::spawn(wake_for_first_frame(
+                                Arc::clone(&backend),
+                                Arc::clone(&input_state),
+                                Arc::downgrade(&waiting),
+                                SCREEN_SAVER_RETRY_INTERVAL,
+                            ));
+                            waiting_for_saver = Some(waiting);
+                            let _ = pipeline.ctrl_out_tx.try_send(PluginControlMessage::Notice {
+                                code: NoticeCode::DisplayAsleep,
+                                message: "Windows screen saver is active. Capture will resume automatically when the desktop is available.".into(),
+                            });
+                        }
+                    }
                     Some(CaptureEvent::PermissionLost(msg)) => {
+                        waiting_for_saver = None;
                         pipeline.capture_stream = None;
                         capture_rx = None;
                         let _ = pipeline.ctrl_out_tx.try_send(PluginControlMessage::Notice {
@@ -1824,6 +1914,7 @@ async fn run_viewer_loop(
                         });
                     }
                     None => {
+                        waiting_for_saver = None;
                         capture_rx = None;
                     }
                 }
@@ -2050,6 +2141,10 @@ mod tests {
 
     struct ControlledBackend {
         frame_tx: Mutex<Option<mpsc::Sender<CaptureEvent>>>,
+        wakes: AtomicU32,
+        wake_results: Mutex<VecDeque<ScreenSaverExit>>,
+        wake_seen: tokio::sync::Notify,
+        input_seen: tokio::sync::Notify,
     }
 
     impl ControlledBackend {
@@ -2057,6 +2152,10 @@ mod tests {
             let holder = Arc::new(Mutex::new(None));
             let backend = Arc::new(Self {
                 frame_tx: Mutex::new(None),
+                wakes: AtomicU32::new(0),
+                wake_results: Mutex::new(VecDeque::new()),
+                wake_seen: tokio::sync::Notify::new(),
+                input_seen: tokio::sync::Notify::new(),
             });
             (backend, holder)
         }
@@ -2092,6 +2191,19 @@ mod tests {
     }
 
     impl PlatformBackend for ControlledBackend {
+        fn request_screen_saver_exit(&self, still_allowed: &dyn Fn() -> bool) -> ScreenSaverExit {
+            if !still_allowed() {
+                return ScreenSaverExit::Deferred;
+            }
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            self.wake_seen.notify_one();
+            self.wake_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(ScreenSaverExit::Finished)
+        }
+
         fn platform_name(&self) -> &'static str {
             "test"
         }
@@ -2138,12 +2250,255 @@ mod tests {
         }
         fn inject_input(
             &self,
-            _display_id: u32,
-            _event: &RemoteDesktopInputEvent,
+            display_id: u32,
+            event: &RemoteDesktopInputEvent,
             _map_primary_modifier: bool,
         ) -> InputResult {
+            if display_id == 1 && matches!(event, RemoteDesktopInputEvent::MouseMove { .. }) {
+                self.input_seen.notify_one();
+            }
             InputResult::Ok(None)
         }
+    }
+
+    #[test]
+    fn screen_saver_wake_requires_live_control_and_pending_first_frame() {
+        let mut state = InputRoutingState {
+            mode: SessionMode::View,
+            paused: false,
+            displays: vec![],
+            active_display_index: 0,
+            map_primary_modifier: false,
+        };
+        let pending = Arc::new(());
+        let waiting = Arc::downgrade(&pending);
+        assert!(!state.can_wake_screen_saver(&waiting));
+        state.mode = SessionMode::Control;
+        assert!(state.can_wake_screen_saver(&waiting));
+        state.paused = true;
+        assert!(!state.can_wake_screen_saver(&waiting));
+        state.paused = false;
+        drop(pending);
+        assert!(!state.can_wake_screen_saver(&waiting));
+    }
+
+    async fn wake_attempts(results: impl IntoIterator<Item = ScreenSaverExit>) -> u32 {
+        let (backend, _) = ControlledBackend::new();
+        backend.wake_results.lock().unwrap().extend(results);
+        let routing = Arc::new(Mutex::new(InputRoutingState {
+            mode: SessionMode::Control,
+            paused: false,
+            displays: vec![],
+            active_display_index: 0,
+            map_primary_modifier: false,
+        }));
+        let pending = Arc::new(());
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            wake_for_first_frame(
+                backend.clone(),
+                routing,
+                Arc::downgrade(&pending),
+                Duration::from_millis(2),
+            ),
+        )
+        .await
+        .expect("wake task should finish");
+        backend.wakes.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn screen_saver_stops_after_four_unsuccessful_window_searches() {
+        let missing = std::iter::repeat_with(|| ScreenSaverExit::Retry).take(6);
+        assert_eq!(wake_attempts(missing).await, 4);
+    }
+
+    #[tokio::test]
+    async fn screen_saver_deferrals_preserve_retries_and_success_stops_them() {
+        use ScreenSaverExit::{Deferred, Finished, Retry};
+        let results = [Retry, Deferred, Retry, Deferred, Retry, Finished, Retry];
+        assert_eq!(wake_attempts(results).await, 6);
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SaverCase {
+        Control,
+        Promote,
+        Pause,
+        Revoke,
+        FirstFrame,
+    }
+
+    #[tokio::test]
+    async fn screen_saver_recovery_preserves_video_and_control_without_reconnecting() {
+        check_screen_saver_recovery(SaverCase::Control).await;
+    }
+
+    #[tokio::test]
+    async fn screen_saver_can_be_dismissed_after_viewer_gains_control() {
+        check_screen_saver_recovery(SaverCase::Promote).await;
+    }
+
+    #[tokio::test]
+    async fn screen_saver_waits_while_paused_and_recovers_on_resume() {
+        check_screen_saver_recovery(SaverCase::Pause).await;
+    }
+
+    #[tokio::test]
+    async fn screen_saver_does_not_retry_after_downgrade_and_disconnect() {
+        check_screen_saver_recovery(SaverCase::Revoke).await;
+    }
+
+    #[tokio::test]
+    async fn screen_saver_first_frame_cancels_pending_retry() {
+        check_screen_saver_recovery(SaverCase::FirstFrame).await;
+    }
+
+    async fn assert_no_wake(backend: &ControlledBackend) {
+        let interval = SCREEN_SAVER_RETRY_INTERVAL + Duration::from_millis(100);
+        assert!(tokio::time::timeout(interval, backend.wake_seen.notified())
+            .await
+            .is_err());
+    }
+
+    async fn check_screen_saver_recovery(case: SaverCase) {
+        let (client_io, mut peer) = tokio::io::duplex(512 * 1024);
+        let client = StreamBusClient::from_async_stream(client_io);
+        let (backend, _) = ControlledBackend::new();
+        if matches!(case, SaverCase::FirstFrame | SaverCase::Revoke) {
+            backend
+                .wake_results
+                .lock()
+                .unwrap()
+                .push_back(ScreenSaverExit::Retry);
+        }
+        let mode = if case == SaverCase::Promote {
+            SessionMode::View
+        } else {
+            SessionMode::Control
+        };
+        let mut mgr = SessionManager::new(backend.clone(), client.handle.clone());
+        for (id, channel) in [(2, "rd/control"), (4, "rd/video")] {
+            let open = serde_json::json!({"channel": channel, "meta": {"viewerId": "v-saver"}});
+            mgr.handle_open(id, serde_json::from_value(open).unwrap())
+                .await;
+        }
+        let start = HostControlMessage::SessionStart {
+            viewer_id: "v-saver".into(),
+            mode,
+            quality: QualityPreset::Smooth,
+            codec: VideoCodec::H264,
+            display_index: 0,
+            map_primary_modifier: false,
+            local_cursor: true,
+            transport_hint: None,
+        };
+        mgr.dispatch_control_message("v-saver", 2, start).await;
+        if case == SaverCase::Pause {
+            let pause = HostControlMessage::VideoPause { paused: true };
+            mgr.dispatch_control_message("v-saver", 2, pause).await;
+        }
+
+        let mut bus = BusFrameDecoder::new();
+        let mut control = ControlMessageDecoder::new();
+        let mut video = VideoPacketDecoder::new();
+        let mut buf = vec![0u8; 8192];
+        let mut notices = 0;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let n = peer.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0, "stream closed while waiting for the first frame");
+                for frame in bus.push(&buf[..n]).unwrap() {
+                    if frame.frame_type != BusFrameType::Data {
+                        continue;
+                    }
+                    if frame.stream_id == 4 {
+                        for packet in video.push(&frame.payload).unwrap() {
+                            if packet.header.frame_kind == FrameKind::H264Key {
+                                assert_eq!(packet.header.timestamp_us, 10_000);
+                                let mouse = HostControlMessage::Input {
+                                    event: RemoteDesktopInputEvent::MouseMove { x: 0.5, y: 0.25 },
+                                };
+                                mgr.dispatch_control_message("v-saver", 2, mouse).await;
+                                backend.input_seen.notified().await;
+                                if case == SaverCase::FirstFrame {
+                                    assert_no_wake(&backend).await;
+                                }
+                                return;
+                            }
+                        }
+                        continue;
+                    }
+                    for msg in control
+                        .push::<PluginControlMessage>(&frame.payload)
+                        .unwrap()
+                    {
+                        match msg {
+                            PluginControlMessage::SessionReady { .. } => {
+                                let tx = backend.frame_tx.lock().unwrap().clone().unwrap();
+                                tx.try_send(CaptureEvent::ScreenSaverActive).unwrap();
+                                tx.try_send(CaptureEvent::ScreenSaverActive).unwrap();
+                            }
+                            PluginControlMessage::Notice {
+                                code: NoticeCode::DisplayAsleep,
+                                ..
+                            } => {
+                                notices += 1;
+                                assert_eq!(notices, 1);
+                                if case == SaverCase::Pause {
+                                    assert_no_wake(&backend).await;
+                                    let resume = HostControlMessage::VideoPause { paused: false };
+                                    mgr.dispatch_control_message("v-saver", 2, resume).await;
+                                }
+                                if case == SaverCase::Promote {
+                                    assert_no_wake(&backend).await;
+                                    assert_eq!(backend.wakes.load(Ordering::SeqCst), 0);
+                                    let promote = HostControlMessage::SessionSetMode {
+                                        mode: SessionMode::Control,
+                                    };
+                                    mgr.dispatch_control_message("v-saver", 2, promote).await;
+                                }
+                                backend.wake_seen.notified().await;
+                                if case == SaverCase::Revoke {
+                                    let revoke = HostControlMessage::SessionSetMode {
+                                        mode: SessionMode::View,
+                                    };
+                                    mgr.dispatch_control_message("v-saver", 2, revoke).await;
+                                    assert_no_wake(&backend).await;
+                                    return;
+                                }
+                                backend.push_frame(1, 10_000);
+                            }
+                            PluginControlMessage::Notice {
+                                code: NoticeCode::PermissionLost,
+                                ..
+                            } => {
+                                panic!("a temporary screen saver must not stop capture");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("screen saver session failed to make progress");
+        mgr.disconnect_all().await;
+        drop(mgr);
+        // Let both OS workers finish dropping their native resources before the test exits.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while Arc::strong_count(&backend) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("viewer workers did not exit");
+        assert_eq!(notices, 1);
+        assert_eq!(backend.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            serde_json::to_value(NoticeCode::DisplayAsleep).unwrap(),
+            "display_asleep"
+        );
     }
 
     #[tokio::test]
