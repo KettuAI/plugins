@@ -16,6 +16,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -263,6 +264,19 @@ async function main() {
   return 0
 }
 
-if (import.meta.main) {
+// Node 22 before 22.18 does not expose import.meta.main.
+function isEntryPoint() {
+  if (import.meta.main !== undefined) return import.meta.main
+  const entry = process.argv[1]
+  if (!entry) return false
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    // An importing process may supply an argument that is not a file.
+    return false
+  }
+}
+
+if (isEntryPoint()) {
   process.exitCode = await main()
 }
