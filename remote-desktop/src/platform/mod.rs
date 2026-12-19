@@ -162,6 +162,11 @@ pub trait PlatformBackend: Send + Sync {
     #[allow(dead_code)]
     fn cursor_state(&self, display_id: u32) -> Option<(f64, f64, bool, CursorShape)>;
 
+    /// Only a confirmed foreground permission check may retire a UIPI warning.
+    fn foreground_uipi_blocked(&self) -> Option<bool> {
+        None
+    }
+
     fn inject_input(
         &self,
         display_id: u32,

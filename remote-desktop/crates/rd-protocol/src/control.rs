@@ -286,6 +286,8 @@ pub enum PluginControlMessage {
     },
     #[serde(rename = "notice", rename_all = "camelCase")]
     Notice { code: NoticeCode, message: String },
+    #[serde(rename = "uipi.cleared")]
+    UipiCleared,
     #[serde(rename = "session.stats", rename_all = "camelCase")]
     SessionStats {
         fps: f64,
@@ -530,6 +532,7 @@ mod tests {
                 code: NoticeCode::UipiBlocked,
                 message: "Elevated window blocked input".into(),
             },
+            PluginControlMessage::UipiCleared,
             PluginControlMessage::SessionStats {
                 fps: 59.8,
                 bitrate_bps: 4_200_000,

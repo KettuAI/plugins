@@ -1529,26 +1529,31 @@ fn is_process_token_elevated(process_handle: HANDLE) -> Option<bool> {
     res.ok().map(|_| elevation.TokenIsElevated != 0)
 }
 
-fn is_foreground_uipi_blocked(self_elevated: bool) -> bool {
+fn foreground_uipi_blocked(self_elevated: bool) -> Option<bool> {
     if self_elevated {
-        return false;
+        return Some(false);
     }
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
-        return false;
+        return None;
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid == 0 {
-        return false;
+        return None;
     }
     match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
         Ok(proc_handle) => {
-            let elevated = is_process_token_elevated(proc_handle).unwrap_or(false);
+            let elevated = is_process_token_elevated(proc_handle);
             let _ = unsafe { CloseHandle(proc_handle) };
+            // A focus transition during the token query cannot confirm recovery.
+            if elevated == Some(false) && unsafe { GetForegroundWindow() } != hwnd {
+                return None;
+            }
             elevated
         }
-        Err(err) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => Some(true),
+        Err(_) => None,
     }
 }
 
@@ -1906,6 +1911,10 @@ impl PlatformBackend for WindowsBackend {
         self.release_tracked_inputs();
     }
 
+    fn foreground_uipi_blocked(&self) -> Option<bool> {
+        foreground_uipi_blocked(self.self_elevated)
+    }
+
     fn inject_input(
         &self,
         display_id: u32,
@@ -1925,7 +1934,7 @@ impl PlatformBackend for WindowsBackend {
                 ..
             }
         );
-        if !is_release_event && is_foreground_uipi_blocked(self.self_elevated) {
+        if !is_release_event && self.foreground_uipi_blocked() == Some(true) {
             return InputResult::UipiBlocked(
                 "An elevated administrator window is in the foreground and blocks user-level input injection (UIPI).".into(),
             );

@@ -84,6 +84,7 @@ impl InputRoutingState {
 
 enum InputTaskCommand {
     Inject(RemoteDesktopInputEvent),
+    CheckUipi,
     ReleaseAll,
     Stop,
 }
@@ -598,6 +599,18 @@ impl SessionManager {
                                 had_control_input = false;
                             }
                         }
+                        InputTaskCommand::CheckUipi => {
+                            // Serialize the probe with blocked inputs. Retry on the next tick
+                            // if the foreground is unknown or the control queue is full.
+                            if last_uipi_notice.is_some()
+                                && backend_for_input.foreground_uipi_blocked() == Some(false)
+                                && ctrl_for_input
+                                    .try_send(PluginControlMessage::UipiCleared)
+                                    .is_ok()
+                            {
+                                last_uipi_notice = None;
+                            }
+                        }
                         InputTaskCommand::Inject(event) => {
                             let (allowed, display_id, map_primary) = {
                                 let st = state_for_input
@@ -632,13 +645,13 @@ impl SessionManager {
                                         .map(|t| now.duration_since(t) >= NOTICE_RATE_LIMIT)
                                         .unwrap_or(true);
                                     if should_send {
-                                        last_uipi_notice = Some(now);
-                                        let _ = ctrl_for_input.try_send(
-                                            PluginControlMessage::Notice {
-                                                code: NoticeCode::UipiBlocked,
-                                                message: msg,
-                                            },
-                                        );
+                                        let notice = PluginControlMessage::Notice {
+                                            code: NoticeCode::UipiBlocked,
+                                            message: msg,
+                                        };
+                                        if ctrl_for_input.try_send(notice).is_ok() {
+                                            last_uipi_notice = Some(now);
+                                        }
                                     }
                                 }
                                 InputResult::PermissionDenied(msg) => {
@@ -1831,6 +1844,7 @@ async fn run_viewer_loop(
 
             // Priority 7: Periodic diagnostics HUD telemetry.
             _ = stats_interval.tick() => {
+                let _ = input_tx.try_send(InputTaskCommand::CheckUipi);
                 pipeline.emit_stats();
             }
         }
@@ -2649,6 +2663,8 @@ mod tests {
     }
 
     struct TrackingInputBackend {
+        uipi_blocked: Mutex<Option<bool>>,
+        uipi_checks: AtomicU32,
         tracker: Mutex<crate::win_input::WindowsInputTracker>,
         release_calls: AtomicU32,
         injected_key_events: Mutex<Vec<crate::win_input::WinKeyEvent>>,
@@ -2657,6 +2673,8 @@ mod tests {
     impl TrackingInputBackend {
         fn new() -> Arc<Self> {
             Arc::new(Self {
+                uipi_blocked: Mutex::new(None),
+                uipi_checks: AtomicU32::new(0),
                 tracker: Mutex::new(crate::win_input::WindowsInputTracker::new()),
                 release_calls: AtomicU32::new(0),
                 injected_key_events: Mutex::new(Vec::new()),
@@ -2716,12 +2734,20 @@ mod tests {
         fn cursor_state(&self, _display_id: u32) -> Option<(f64, f64, bool, CursorShape)> {
             None
         }
+        fn foreground_uipi_blocked(&self) -> Option<bool> {
+            let blocked = *self.uipi_blocked.lock().unwrap();
+            self.uipi_checks.fetch_add(1, Ordering::Release);
+            blocked
+        }
         fn inject_input(
             &self,
             _display_id: u32,
             event: &RemoteDesktopInputEvent,
             map_primary_modifier: bool,
         ) -> InputResult {
+            if *self.uipi_blocked.lock().unwrap() == Some(true) {
+                return InputResult::UipiBlocked("blocked".into());
+            }
             if let RemoteDesktopInputEvent::Key {
                 code,
                 action,
@@ -2748,8 +2774,21 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn session_releases_held_modifiers_on_release_all_view_mode_pause_modmap_and_disconnect() {
+    fn send_ctrl(msg: &HostControlMessage) -> Vec<u8> {
+        let wire = encode_control_message(msg).unwrap();
+        encode_bus_frame(&BusFrame {
+            frame_type: BusFrameType::Data,
+            stream_id: 2,
+            payload: Bytes::from(wire),
+        })
+        .unwrap()
+    }
+
+    async fn start_input_session() -> (
+        Arc<TrackingInputBackend>,
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<()>,
+    ) {
         let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
         let mut client = StreamBusClient::from_async_stream(client_io);
         let backend = TrackingInputBackend::new();
@@ -2792,16 +2831,6 @@ mod tests {
                 .unwrap();
         }
 
-        let send_ctrl = |msg: &HostControlMessage| {
-            let wire = encode_control_message(msg).unwrap();
-            encode_bus_frame(&BusFrame {
-                frame_type: BusFrameType::Data,
-                stream_id: 2,
-                payload: Bytes::from(wire),
-            })
-            .unwrap()
-        };
-
         server_io
             .write_all(&send_ctrl(&HostControlMessage::SessionStart {
                 viewer_id: "v-keys".into(),
@@ -2816,6 +2845,67 @@ mod tests {
             .await
             .unwrap();
 
+        (backend, server_io, mgr_task)
+    }
+
+    #[tokio::test]
+    async fn uipi_clears_on_focus_change_without_input_and_rearms_immediately() {
+        let (backend, mut io, mgr_task) = start_input_session().await;
+        let input = send_ctrl(&HostControlMessage::Input {
+            event: RemoteDesktopInputEvent::MouseMoveRel { dx: 1.0, dy: 0.0 },
+        });
+        *backend.uipi_blocked.lock().unwrap() = Some(true);
+        io.write_all(&input).await.unwrap();
+
+        let mut frames = BusFrameDecoder::new();
+        let mut control = ControlMessageDecoder::new();
+        let mut buf = [0; 8192];
+        let mut blocked = 0;
+        let mut cleared = false;
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let n = io.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                for frame in frames.push(&buf[..n]).unwrap() {
+                    if frame.stream_id != 2 || frame.frame_type != BusFrameType::Data {
+                        continue;
+                    }
+                    for msg in control.push::<serde_json::Value>(&frame.payload).unwrap() {
+                        if msg["code"] == "uipi_blocked" {
+                            blocked += 1;
+                            if blocked == 2 {
+                                assert!(cleared);
+                                return;
+                            }
+                            *backend.uipi_blocked.lock().unwrap() = None;
+                        } else if msg["type"] == "session.stats"
+                            && blocked == 1
+                            && !cleared
+                            && backend.uipi_checks.load(Ordering::Acquire) > 0
+                        {
+                            *backend.uipi_blocked.lock().unwrap() = Some(false);
+                        } else if msg["type"] == "uipi.cleared" {
+                            assert!(backend.uipi_checks.load(Ordering::Acquire) >= 2);
+                            assert_eq!(*backend.uipi_blocked.lock().unwrap(), Some(false));
+                            assert!(!cleared);
+                            cleared = true;
+                            *backend.uipi_blocked.lock().unwrap() = Some(true);
+                            io.write_all(&input).await.unwrap();
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("expected blocked, focus-only recovery, then a fresh block");
+        drop(io);
+        mgr_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_releases_held_modifiers_on_release_all_view_mode_pause_modmap_and_disconnect()
+    {
+        let (backend, mut server_io, mgr_task) = start_input_session().await;
         async fn wait_cond(cond: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(2);
             while !cond() && Instant::now() < deadline {
