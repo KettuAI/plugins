@@ -29,6 +29,11 @@ fn should_use_synthetic_source() -> bool {
 }
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    if let Some(code) = platform::windows::secure_desktop::maybe_run_cli_from_args() {
+        std::process::exit(code);
+    }
+
     #[cfg(target_os = "macos")]
     {
         struct MainLoopStopGuard;
