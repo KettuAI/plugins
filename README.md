@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-16%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="16 official plugins (14 Tier 2 + 2 Tier 3)"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-17%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="17 official plugins (15 Tier 2 + 2 Tier 3)"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox and Native Tier 3"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="Dual License: MIT (Tier 2) / AGPL-3.0 (Tier 3)"></a>
 </p>
@@ -42,7 +42,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 
 <a id="official-plugins"></a>
 
-## Official Plugins (14 Tier 2 · MIT)
+## Official Plugins (15 Tier 2 · MIT)
 
 | Plugin                                   | Category      | What it does                                                                                                                                         |
 | :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,6 +56,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open *
 | [Discord Bot](discord-bot/README.md)     | Bots          | Bidirectional Discord Bot channel for Kettu Bots over the official Gateway WebSocket — no public endpoint or cloud relay needed.                     |
 | [GitHub Bot](github-bot/README.md)       | Bots          | Bidirectional GitHub Bot channel via direct local PAT conditional polling (plus optional Cloud Connector preview for linked accounts).               |
 | [Custom Bridge](custom-bridge/README.md) | Bots          | Reference Bot channel plugin using `network.custom` to connect Kettu Bots to any self-hosted HTTP or WebSocket gateway.                              |
+| [Custom Quota Source](custom-quota/README.md) | Productivity | Reference `quotaSource` plugin using `network.custom` and `providers.read` to display read-only Kettu v1 plan quotas with zero-PII SHA-256 dedup.    |
 | [S3 Cloud Sync](sync-s3/README.md)       | Productivity  | Zero-knowledge E2EE Kettu cloud sync backend for AWS S3, Cloudflare R2, MinIO, Aliyun OSS, Tencent COS, and other S3-compatible object storage.      |
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | Zero-knowledge E2EE Kettu cloud sync backend for WebDAV services (Jianguoyun, Nextcloud, Alist / OpenList, Synology NAS) using a flat file layout.   |
 | [Mem0 Memory](memory-mem0/README.md)     | Productivity  | Pluggable semantic cross-app memory backend for Kettu powered by Mem0 Cloud or a self-hosted Mem0 server across global, project, and Bot layers.    |

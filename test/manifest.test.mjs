@@ -16,6 +16,7 @@ const NAMES = [
   'discord-bot',
   'github-bot',
   'custom-bridge',
+  'custom-quota',
   'sync-s3',
   'sync-webdav',
   'remote-workspace',
@@ -32,7 +33,7 @@ const LISTENERS = {
 
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
-const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|desktop\.control|usage\.read|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|desktop\.control|usage\.read|providers\.read|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
 const SETTING_TYPES = new Set(['boolean', 'string', 'select', 'secret', 'url'])
 const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 // Marketplace v2 约定的官方插件场景分类映射。
@@ -47,6 +48,7 @@ const EXPECTED_CATEGORIES = {
   'discord-bot': 'bots',
   'github-bot': 'bots',
   'custom-bridge': 'bots',
+  'custom-quota': 'productivity',
   'sync-s3': 'productivity',
   'sync-webdav': 'productivity',
   'remote-workspace': 'development',
@@ -140,6 +142,25 @@ for (const name of NAMES) {
         assert.equal(typeof caps[cap], 'boolean', `${name} memoryBackend.capabilities.${cap}`)
       }
     }
+    if (entry.quotaSource) {
+      assert.match(entry.quotaSource.id, /^[a-z][a-z0-9-]{0,39}$/, `${name} quotaSource.id`)
+      assert.deepEqual(Object.keys(entry.quotaSource.title).sort(), ['en', 'zh-CN'], `${name} quotaSource.title`)
+      if (entry.quotaSource.description) {
+        assert.deepEqual(
+          Object.keys(entry.quotaSource.description).sort(),
+          ['en', 'zh-CN'],
+          `${name} quotaSource.description`,
+        )
+      }
+      if (entry.quotaSource.minRefreshSeconds !== undefined) {
+        assert.ok(
+          Number.isInteger(entry.quotaSource.minRefreshSeconds) &&
+            entry.quotaSource.minRefreshSeconds >= 15 &&
+            entry.quotaSource.minRefreshSeconds <= 3600,
+          `${name} quotaSource.minRefreshSeconds`,
+        )
+      }
+    }
     const keys = (entry.settings ?? []).map((s) => s.key)
     assert.equal(new Set(keys).size, keys.length)
     assert.ok(keys.every((key) => /^[a-z][a-zA-Z0-9_]{0,63}$/.test(key)))
@@ -231,6 +252,9 @@ for (const name of NAMES) {
         assert.match(source, /kettu\.on\('memory\.delete'/, 'memoryBackend.delete needs memory.delete')
       }
     }
+    if (entry.quotaSource) {
+      assert.match(source, /kettu\.on\('quota\.read'/, 'quotaSource needs quota.read')
+    }
     assert.deepEqual(Object.keys(plugin.exports).sort(), (entry.tools ?? []).map((tool) => tool.name).sort())
   })
 
@@ -267,6 +291,7 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('discord-bot'), [])
   assert.deepEqual(requiredOf('github-bot'), [])
   assert.deepEqual(requiredOf('custom-bridge'), [])
+  assert.deepEqual(requiredOf('custom-quota'), ['endpoint'])
   assert.deepEqual(requiredOf('sync-s3'), ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey'])
   assert.deepEqual(requiredOf('sync-webdav'), ['url', 'password'])
   assert.equal(entryOf('sync-webdav').kettu, '>=0.1.61 || 0.0.0')
@@ -274,7 +299,16 @@ test('required settings and page views match each plugin', () => {
   assert.deepEqual(requiredOf('memory-mem0'), ['endpoint', 'userId'])
 
   const viewOf = (name, id) => (entryOf(name).views ?? []).find((v) => v.id === id)
-  for (const name of ['feishu', 'ntfy', 'github-bot', 'sync-s3', 'sync-webdav', 'remote-workspace', 'memory-mem0']) {
+  for (const name of [
+    'feishu',
+    'ntfy',
+    'github-bot',
+    'sync-s3',
+    'sync-webdav',
+    'remote-workspace',
+    'memory-mem0',
+    'custom-quota',
+  ]) {
     const status = viewOf(name, 'status')
     assert.equal(status?.page, true, `${name} status view should be a page view`)
     assert.equal(status?.pane, undefined, `${name} status view should not be a pane`)

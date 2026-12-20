@@ -204,6 +204,8 @@ export function loadPlugin(name, options = {}) {
   let nextSocketId = 1
   const logs = []
   const statuses = []
+  const quotaInvalidations = []
+  let lastQuotaInvalidateAt = -Infinity
   const clock = { now: options.now ?? Date.UTC(2026, 10, 24, 12, 0, 0), timers: [], next: 1 }
 
   const need = (permission) => {
@@ -432,6 +434,21 @@ export function loadPlugin(name, options = {}) {
       await options.remoteStreamSend?.(entryMsg)
       return null
     },
+    'providers.list': () => {
+      need('providers.read')
+      return json(options.providers ?? [])
+    },
+    'quota.invalidate': () => {
+      if (!entry.quotaSource) {
+        throw new Error('quota.invalidate requires a declared quotaSource in plugin.json')
+      }
+      if (clock.now - lastQuotaInvalidateAt < 5000) {
+        return { accepted: false }
+      }
+      lastQuotaInvalidateAt = clock.now
+      quotaInvalidations.push(clock.now)
+      return { accepted: true }
+    },
   }
 
   const sandbox = vm.createContext({})
@@ -485,6 +502,7 @@ export function loadPlugin(name, options = {}) {
     remoteSent,
     logs,
     statuses,
+    quotaInvalidations,
     storage,
     clock,
     setSetting: (key, value) => void (settings[key] = value),

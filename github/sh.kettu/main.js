@@ -8,7 +8,7 @@
 
 const GITHUB_API = 'https://api.github.com'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-plugin/1.0.0'
+const USER_AGENT = 'kettu-github-plugin/1.0.1'
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const REF_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
 const URL_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#]|$)/
@@ -343,25 +343,106 @@ async function fetchDefaultOpenIssues(limit) {
   return { repo: null, scope: ['Assigned to you', 'Open'], items }
 }
 
-/** 执行 GitHub Issue/PR 搜索。 */
-/** @param {string} query @param {string | undefined} explicitRepo @param {number} limit */
-async function runSearch(query, explicitRepo, limit) {
-  let q = query.trim()
-  if (!q) throw new Error('Give keywords or qualifiers to search GitHub issues.')
-  const hasRepoQualifier = /(?:^|\s)repo:\S+/i.test(q)
-  if (!hasRepoQualifier) {
+/** 移除双引号片段（含未闭合引号），避免将引号内文本误判为搜索限定词。 */
+/** @param {string} query */
+function stripQuoted(query) {
+  return query.replace(/"(?:\\.|[^"\\])*(?:"|$)/g, ' ')
+}
+
+/** 检测查询是否已包含显式的 repo: 限定词。 */
+/** @param {string} query */
+function hasRepoQualifier(query) {
+  return /(?:^|[\s(])repo:[^\s)]+/i.test(stripQuoted(query))
+}
+
+/** 检测查询是否已包含显式的 GitHub Issue/PR 类型限定词。 */
+/** @param {string} query */
+function hasTypeQualifier(query) {
+  return /(?:^|[\s(])(?:is:(?:issue|pr|pull-request)|type:(?:issue|pr))(?=$|[\s)])/i.test(stripQuoted(query))
+}
+
+/** 调用 GitHub /search/issues 端点返回匹配条目。 */
+/** @param {string} q @param {number} limit */
+async function fetchSearch(q, limit) {
+  const data = /** @type {{ items?: GhIssue[] }} */ (
+    await github(`/search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${limit}`)
+  )
+  return Array.isArray(data.items) ? data.items : []
+}
+
+/**
+ * 合并多路搜索结果，按仓库+编号去重并依 updated_at 倒序截断。
+ * @param {GhIssue[][]} groups
+ * @param {number} limit
+ */
+function mergeSearchItems(groups, limit) {
+  /** @type {Map<string, { item: GhIssue, updatedAt: number, index: number }>} */
+  const byKey = new Map()
+  let index = 0
+  for (const items of groups) {
+    for (const item of items) {
+      const repo = repoOfIssue(item)
+      const key = repo ? `${repo}#${item.number}` : item.html_url || `#${item.number}`
+      const parsed = Date.parse(item.updated_at ?? '')
+      const updatedAt = Number.isFinite(parsed) ? parsed : 0
+      const prev = byKey.get(key)
+      if (!prev || updatedAt > prev.updatedAt) {
+        byKey.set(key, { item, updatedAt, index: prev ? prev.index : index++ })
+      }
+    }
+  }
+  return [...byKey.values()]
+    .sort((a, b) => (b.updatedAt === a.updatedAt ? a.index - b.index : b.updatedAt - a.updatedAt))
+    .slice(0, limit)
+    .map((entry) => entry.item)
+}
+
+/**
+ * 执行 GitHub Issue/PR 搜索；若未显式声明类型限定词，自动补全以满足 /search/issues 约束。
+ * @param {string} query
+ * @param {string | undefined} explicitRepo
+ * @param {number} limit
+ * @param {{ includePullRequests?: boolean }} [opts]
+ */
+async function runSearch(query, explicitRepo, limit, opts = {}) {
+  const raw = query.trim()
+  if (!raw) throw new Error('Give keywords or qualifiers to search GitHub issues.')
+  let repoPrefix = ''
+  if (!hasRepoQualifier(raw)) {
     const repo = explicitRepo
       ? normalizeRepo(explicitRepo)
       : normalizeRepo(String(await kettu.call('settings.get', 'defaultRepo')))
     if (explicitRepo && !repo) {
       throw new Error(`Invalid repository "${clip(explicitRepo, 60)}". Use owner/repo format.`)
     }
-    if (repo) q = `repo:${repo} ${q}`
+    if (repo) repoPrefix = `repo:${repo} `
   }
-  const data = /** @type {{ items?: GhIssue[] }} */ (
-    await github(`/search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${limit}`)
-  )
-  return Array.isArray(data.items) ? data.items : []
+
+  if (hasTypeQualifier(raw)) {
+    return fetchSearch(`${repoPrefix}${raw}`, limit)
+  }
+
+  if (opts.includePullRequests) {
+    const [issueResult, prResult] = await Promise.allSettled([
+      fetchSearch(`${repoPrefix}is:issue ${raw}`, limit),
+      fetchSearch(`${repoPrefix}is:pull-request ${raw}`, limit),
+    ])
+    /** @type {GhIssue[][]} */
+    const groups = []
+    /** @type {unknown[]} */
+    const errors = []
+    for (const res of [issueResult, prResult]) {
+      if (res.status === 'fulfilled') groups.push(res.value)
+      else errors.push(res.reason)
+    }
+    if (groups.length === 0) throw errors[0]
+    for (const error of errors) {
+      console.warn(`GitHub 搜索部分失败: ${message(error)}`)
+    }
+    return mergeSearchItems(groups, limit)
+  }
+
+  return fetchSearch(`${repoPrefix}is:issue ${raw}`, limit)
 }
 
 // --- Agent / Bot 工具导出 ---------------------------------------------------------------------
@@ -542,7 +623,7 @@ kettu.on('mention.search', async ({ query }) => {
     items = listed.items
     fallbackRepo = listed.repo
   } else {
-    items = await runSearch(text, undefined, 12)
+    items = await runSearch(text, undefined, 12, { includePullRequests: true })
   }
   return {
     items: items.map((item) => {
