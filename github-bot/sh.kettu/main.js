@@ -2,17 +2,18 @@
 
 /**
  * GitHub Bot 双模式双向渠道插件：
- * 1. Cloud 模式（默认）：通过出站 WebSocket 连接 Kettu Cloud Connector（connectors.kettu.sh），
- *    实时接收官方 kettu-bots GitHub App 的 @kettu-bots 提及并以 kettu-bots[bot] 身份回帖；
- *    同一台电脑上的多个 Cloud Bot 连接共享单条多路复用 WebSocket。
- * 2. Direct 模式（本机直连）：使用本机钥匙串中的 Fine-grained PAT 对 api.github.com 进行
- *    ETag 条件轮询（304 不耗配额），无需云端中转，支持新开 Issue 自动分诊、标签触发与防循环回帖。
+ * 1. Direct 模式（推荐，本机直连）：使用本机钥匙串中的 Fine-grained PAT 对 api.github.com 进行
+ *    ETag 条件轮询（304 不耗配额），无需云端中转，支持新开 Issue 自动分诊、维护者提及与防循环回帖。
+ * 2. Cloud 模式（内测预览）：已关联内测账号留空 Token 时，通过出站 WebSocket 连接 Kettu Cloud
+ *    Connector（connectors.kettu.sh）接收官方 kettu-bots GitHub App 实时推送；同一台电脑上的多个
+ *    Cloud Bot 连接共享单条多路复用 WebSocket。在官方 App 正式公开前，状态页自动隐藏面向外部账号
+ *    暂不可用的云端 OAuth 与 App 安装链接。
  */
 
 const GITHUB_API = 'https://api.github.com'
 const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.2.5'
+const USER_AGENT = 'kettu-github-bot/1.2.6'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
@@ -302,6 +303,17 @@ async function fetchCloudOAuthUrl(baseUrl, accessToken) {
 }
 
 /**
+ * Returns true only when the Connector API explicitly advertises that the
+ * official kettu-bots GitHub App and cloud OAuth flow are publicly open to
+ * external GitHub accounts. Until then, unavailable OAuth / App install links
+ * are hidden so external users do not hit 404 or private-app dead ends.
+ * @param {{ appPublic?: unknown } | null | undefined} data
+ */
+function isCloudAppPublic(data) {
+  return data?.appPublic === true
+}
+
+/**
  * Verifies Kettu sign-in state, Cloud Connector reachability, and GitHub account linkage.
  * @param {ParsedConfig} config
  */
@@ -309,7 +321,7 @@ async function verifyCloudConnection(config) {
   const session = await resolveCloudSession()
   if (!session.signedIn || !session.accessToken) {
     throw new Error(
-      'Sign in to your Kettu account in Settings > Account for Cloud Connector, or paste a GitHub PAT for direct local polling.',
+      'Paste a GitHub Fine-grained PAT for direct local polling (recommended), or sign in to a linked Kettu account for Cloud Connector preview.',
     )
   }
   const res = await kettu.call('network.fetch', `${session.baseUrl}/v1/github/state`, {
@@ -320,7 +332,7 @@ async function verifyCloudConnection(config) {
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`Cloud Connector returned HTTP ${res.status}.`)
   }
-  /** @type {{ accounts?: Array<{ githubLogin?: string; login?: string }>; account?: { login?: string; githubLogin?: string } | null; installations?: unknown[] }} */
+  /** @type {{ appPublic?: boolean; accounts?: Array<{ githubLogin?: string; login?: string }>; account?: { login?: string; githubLogin?: string } | null; installations?: unknown[] }} */
   let data = {}
   try {
     data = JSON.parse(res.body)
@@ -346,7 +358,9 @@ async function verifyCloudConnection(config) {
 
   if (!login) {
     throw new Error(
-      'Link your GitHub account on Marketplace > Installed > Plugins > GitHub Bot first, or paste a GitHub PAT for direct local polling.',
+      isCloudAppPublic(data)
+        ? 'Link your GitHub account on Marketplace > Installed > Plugins > GitHub Bot first, or paste a GitHub PAT for direct local polling.'
+        : 'Official kettu-bots Cloud Connector is not publicly available yet. Paste a GitHub Fine-grained PAT (Issues & Pull requests read/write) for direct local polling.',
     )
   }
   const installs = Array.isArray(data.installations) ? data.installations.length : 0
@@ -1433,7 +1447,7 @@ kettu.on('botChannel.reply', async (event) => {
 })
 
 // ============================================================================================
-// 四、插件首页状态与一键 OAuth 关联视图
+// 四、插件首页配置指引与连接状态视图
 // ============================================================================================
 
 /**
@@ -1466,7 +1480,51 @@ function formatInstallations(installations, isZh) {
 }
 
 /**
- * Renders the plugin home Cloud Connector status view with clickable OAuth and App install links.
+ * Renders concise step-by-step setup instructions for Direct local PAT mode.
+ * @param {boolean} isZh
+ */
+function buildLocalPatGuide(isZh) {
+  return isZh
+    ? [
+        '### 推荐：本机 PAT 直连模式（立即可用，零云端依赖）',
+        '',
+        '1. 在 GitHub 打开 **Settings › Developer settings › Personal access tokens › Fine-grained tokens**，创建针对目标仓库的令牌，授予 **Issues（Read and write）**、**Pull requests（Read and write）** 与 **Metadata（Read-only）** 权限。',
+        '2. 在 Kettu 中打开对应 Bot 的 **设置 › 入口 › 添加外部渠道 › GitHub**。',
+        '3. 填写负责的仓库（`owner/repo`，多个用逗号分隔），并将 Fine-grained PAT 粘贴到 **GitHub Token** 一栏即可开始轮询。',
+        '',
+        '令牌仅存于本机钥匙串，插件直接轮询 `api.github.com`（支持 ETag 条件请求，304 不耗配额），无需云端授权或安装 GitHub App。',
+      ].join('\n')
+    : [
+        '### Recommended: Direct local PAT mode (ready now, zero cloud dependency)',
+        '',
+        '1. On GitHub, open **Settings › Developer settings › Personal access tokens › Fine-grained tokens** and create a token scoped to your repositories with **Issues (Read and write)**, **Pull requests (Read and write)**, and **Metadata (Read-only)**.',
+        "2. In Kettu, open your Bot's **Settings › Entries › Add external channel › GitHub**.",
+        '3. Enter your `owner/repo` list (comma-separated) and paste the Fine-grained PAT into **GitHub token**.',
+        '',
+        "Your token stays in this computer's keychain and polls `api.github.com` directly using ETag conditional requests (304 responses do not consume rate limits), with no cloud login or GitHub App required.",
+      ].join('\n')
+}
+
+/**
+ * Explains why Cloud Connector OAuth / App installation links are hidden before public launch.
+ * @param {boolean} isZh
+ * @param {boolean} signedIn
+ */
+function buildCloudPreviewNotice(isZh, signedIn) {
+  if (isZh) {
+    return signedIn
+      ? '> **为什么未显示云端 OAuth 与 GitHub App 安装链接？** 官方 `kettu-bots` GitHub App 尚未对外部账号公开，直接打开这两处入口会遇到 404 或私有应用限制。在正式公开前插件已自动隐藏它们；待公测开放后会自动恢复。'
+      : '> **关于 Cloud Connector（`@kettu-bots`）**：官方 `kettu-bots` GitHub App 尚未对外部账号公开，云端 OAuth 与 App 安装入口暂已隐藏。仅已关联内测账号可在 **Settings › Account** 登录 Kettu 后继续使用云端通道。'
+  }
+  return signedIn
+    ? '> **Why are Cloud OAuth and GitHub App links hidden?** The official `kettu-bots` GitHub App is not publicly open to external GitHub accounts yet, so opening those links currently hits 404 or private-app errors. Both links are hidden until public launch and will reappear automatically once open.'
+    : '> **About Cloud Connector (`@kettu-bots`)**: The official `kettu-bots` GitHub App is not publicly open to external GitHub accounts yet, so cloud OAuth and App install links are currently hidden. Only already-linked preview accounts can sign in under **Settings › Account** to use the cloud relay.'
+}
+
+/**
+ * Renders the plugin home setup & status view.
+ * Gates unavailable Cloud OAuth / GitHub App installation links behind explicit
+ * public availability (`appPublic === true`) and guides users to Direct local PAT mode.
  * @param {import('../../types/index').PluginLocale} locale
  */
 async function buildStatusView(locale) {
@@ -1488,28 +1546,31 @@ async function buildStatusView(locale) {
 
   if (!session.signedIn || !session.accessToken) {
     return {
-      title: isZh ? 'Cloud Connector（未登录 Kettu 账号）' : 'Cloud Connector (Not signed in)',
+      title:
+        activeDirect > 0
+          ? isZh
+            ? `本机 PAT 直连运行中（${activeDirect} 个连接）`
+            : `Direct local PAT active (${activeDirect} connection${activeDirect === 1 ? '' : 's'})`
+          : isZh
+            ? 'GitHub Bot（本机 PAT 直连可用）'
+            : 'GitHub Bot (Direct local PAT ready)',
       subtitle: isZh
-        ? '登录 Kettu 账号以关联 GitHub，或直接使用本机 PAT 直连轮询'
-        : 'Sign in to Kettu to link GitHub, or use direct local PAT polling',
-      icon: /** @type {'globe'} */ ('globe'),
+        ? '无需登录云端，填入 GitHub Fine-grained PAT 即可立即使用'
+        : 'Ready to use with a GitHub Fine-grained PAT — no cloud sign-in needed',
+      icon: /** @type {'check' | 'globe'} */ (activeDirect > 0 ? 'check' : 'globe'),
       fields: [
-        { label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true },
-        { label: isZh ? '本机标识' : 'Host ID', value: hostId, mono: true },
+        {
+          label: isZh ? '推荐模式' : 'Recommended mode',
+          value: isZh ? '本机 PAT 直连轮询（开箱即用）' : 'Direct local PAT polling (ready now)',
+        },
         {
           label: isZh ? '本地活跃连接' : 'Active connections',
-          value: `Cloud ${activeCloud} · Direct ${activeDirect}`,
+          value: `Direct ${activeDirect} · Cloud ${activeCloud}`,
         },
+        { label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true },
+        { label: isZh ? '本机标识' : 'Host ID', value: hostId, mono: true },
       ],
-      body: isZh
-        ? [
-            '- **方式一 · Cloud Connector（`@kettu-bots` 实时推送）**：请先在 **Settings › Account** 登录你的 Kettu 账号，再回到本页点击 GitHub OAuth 链接完成账号关联与 App 安装。',
-            '- **方式二 · 本机 PAT 直连轮询（零云端依赖）**：无需登录云端，直接在 Bot 的 **设置 › 入口 › 添加外部渠道 › GitHub** 填写仓库并粘贴具备 Issues / Pull requests 读写权限的 GitHub Fine-grained PAT 即可立即使用。',
-          ].join('\n')
-        : [
-            '- **Option 1 · Cloud Connector (`@kettu-bots` real-time push)**: Sign in to your Kettu account in **Settings › Account**, then return here to link GitHub via OAuth and install the GitHub App.',
-            '- **Option 2 · Direct local PAT polling (zero cloud)**: Works without Kettu cloud — open a Bot\'s **Settings › Entries › Add external channel › GitHub**, enter your repositories, and paste a GitHub Fine-grained PAT with Issues & Pull requests read/write access.',
-          ].join('\n'),
+      body: [buildLocalPatGuide(isZh), '', buildCloudPreviewNotice(isZh, false)].join('\n'),
       actions,
     }
   }
@@ -1523,13 +1584,19 @@ async function buildStatusView(locale) {
     })
   } catch (error) {
     return {
-      title: isZh ? 'Cloud Connector 连接异常' : 'Cloud Connector unreachable',
-      subtitle: isZh ? '无法访问云端连接器 API' : 'Could not reach Connector API',
+      title: isZh ? 'Cloud Connector 连接异常（本机 PAT 仍可用）' : 'Cloud Connector unreachable (local PAT ready)',
+      subtitle: isZh
+        ? '无法访问云端连接器 API；本机 PAT 直连模式不受影响'
+        : 'Could not reach Connector API; direct local PAT mode is unaffected',
       icon: /** @type {'alert'} */ ('alert'),
-      fields: [{ label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true }],
-      body: isZh
-        ? `${clip(errorMessage(error), 400)}\n\n你也可以直接在 Bot 的 **设置 › 入口 › 添加外部渠道 › GitHub** 中填入 Fine-grained PAT 启用本机直连轮询（不依赖云端）。`
-        : `${clip(errorMessage(error), 400)}\n\nYou can also paste a GitHub Fine-grained PAT under **Bot › Settings › Entries › Add external channel › GitHub** for offline-friendly direct local polling.`,
+      fields: [
+        { label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true },
+        {
+          label: isZh ? '本地活跃连接' : 'Active connections',
+          value: `Direct ${activeDirect} · Cloud ${activeCloud}`,
+        },
+      ],
+      body: [clip(errorMessage(error), 400), '', buildLocalPatGuide(isZh)].join('\n'),
       actions,
     }
   }
@@ -1537,18 +1604,31 @@ async function buildStatusView(locale) {
   if (stateRes.status < 200 || stateRes.status >= 300) {
     return {
       title: isZh ? `Cloud Connector 返回 HTTP ${stateRes.status}` : `Cloud Connector HTTP ${stateRes.status}`,
-      subtitle: isZh ? '云端连接器 API 鉴权或服务异常' : 'Connector API authentication or service error',
+      subtitle: isZh
+        ? '云端连接器暂不可用；可直接改用本机 PAT 直连模式'
+        : 'Connector API unavailable; use direct local PAT mode instead',
       icon: /** @type {'alert'} */ ('alert'),
-      fields: [{ label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true }],
-      body: isZh
-        ? '请确认 Kettu 账号登录态有效后点击「刷新状态」；如需免云端运行，可在 Bot 外部渠道添加 **GitHub** 时填入 Fine-grained PAT。'
-        : 'Verify your Kettu sign-in state and click Refresh status, or paste a Fine-grained PAT on a Bot GitHub channel for direct local polling.',
+      fields: [
+        { label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true },
+        {
+          label: isZh ? '本地活跃连接' : 'Active connections',
+          value: `Direct ${activeDirect} · Cloud ${activeCloud}`,
+        },
+      ],
+      body: [
+        isZh
+          ? '请确认 Kettu 账号登录态有效后点击「刷新状态」，或直接按下方步骤启用本机 PAT 直连模式：'
+          : 'Verify your Kettu sign-in state and click Refresh status, or use direct local PAT mode below:',
+        '',
+        buildLocalPatGuide(isZh),
+      ].join('\n'),
       actions,
     }
   }
 
   /**
    * @type {{
+   *   appPublic?: boolean
    *   mention?: string
    *   installUrl?: string
    *   accounts?: Array<{ githubLogin?: string; login?: string }>
@@ -1564,11 +1644,13 @@ async function buildStatusView(locale) {
     data = {}
   }
 
+  const cloudAppPublic = isCloudAppPublic(data)
   const mention = typeof data.mention === 'string' && data.mention ? data.mention : '@kettu-bots'
-  const installUrl =
-    typeof data.installUrl === 'string' && data.installUrl.startsWith('https://')
+  const installUrl = cloudAppPublic
+    ? typeof data.installUrl === 'string' && data.installUrl.startsWith('https://')
       ? data.installUrl
       : 'https://github.com/apps/kettu-bots/installations/new'
+    : null
   const accounts = Array.isArray(data.accounts) ? data.accounts : []
   const installations = Array.isArray(data.installations) ? data.installations : []
   const logins = accounts
@@ -1606,11 +1688,11 @@ async function buildStatusView(locale) {
       label: isZh ? '云端通道' : 'Cloud relay',
       value: isHostOnline
         ? isZh
-          ? `在线（Cloud ${activeCloud} · Direct ${activeDirect}）`
-          : `Online (Cloud ${activeCloud} · Direct ${activeDirect})`
+          ? `在线（Direct ${activeDirect} · Cloud ${activeCloud}）`
+          : `Online (Direct ${activeDirect} · Cloud ${activeCloud})`
         : isZh
-          ? `未连接（Cloud ${activeCloud} · Direct ${activeDirect}）`
-          : `Offline (Cloud ${activeCloud} · Direct ${activeDirect})`,
+          ? `未连接（Direct ${activeDirect} · Cloud ${activeCloud}）`
+          : `Offline (Direct ${activeDirect} · Cloud ${activeCloud})`,
     },
   ]
 
@@ -1619,6 +1701,41 @@ async function buildStatusView(locale) {
     : '> **Prefer zero cloud dependency, or cannot install the `kettu-bots` App yet?** Open **Bot › Settings › Entries › Add external channel › GitHub**, enter your repositories, and paste a GitHub Fine-grained PAT (Issues & Pull requests read/write) for immediate direct local polling.'
 
   if (logins.length === 0) {
+    if (!cloudAppPublic) {
+      return {
+        title:
+          activeDirect > 0
+            ? isZh
+              ? `本机 PAT 直连运行中（${activeDirect} 个连接）`
+              : `Direct local PAT active (${activeDirect} connection${activeDirect === 1 ? '' : 's'})`
+            : isZh
+              ? 'GitHub Bot（建议使用本机 PAT 直连）'
+              : 'GitHub Bot (Direct local PAT recommended)',
+        subtitle: isZh
+          ? '官方 kettu-bots GitHub App 尚未对外公开，请使用本机 Fine-grained PAT 接入'
+          : 'Official kettu-bots GitHub App is not publicly available yet — use a local Fine-grained PAT',
+        icon: /** @type {'check' | 'globe'} */ (activeDirect > 0 ? 'check' : 'globe'),
+        fields: [
+          {
+            label: isZh ? '推荐模式' : 'Recommended mode',
+            value: isZh ? '本机 PAT 直连轮询（开箱即用）' : 'Direct local PAT polling (ready now)',
+          },
+          {
+            label: isZh ? '本地活跃连接' : 'Active connections',
+            value: `Direct ${activeDirect} · Cloud ${activeCloud}`,
+          },
+          {
+            label: isZh ? '云端应用状态' : 'Cloud App status',
+            value: isZh ? '仅内测（暂未对外公开）' : 'Private preview (not yet public)',
+          },
+          { label: isZh ? '云端连接器 API' : 'Connector API', value: baseUrl, mono: true },
+          { label: isZh ? '本机标识' : 'Host ID', value: hostId, mono: true },
+        ],
+        body: [buildLocalPatGuide(isZh), '', buildCloudPreviewNotice(isZh, true)].join('\n'),
+        actions,
+      }
+    }
+
     const authUrl = await fetchCloudOAuthUrl(baseUrl, session.accessToken)
     const body = isZh
       ? [
@@ -1639,7 +1756,7 @@ async function buildStatusView(locale) {
             ? `1. **[Authorize and link your GitHub account](${authUrl})** (then click Refresh status below)`
             : '1. Could not generate the GitHub OAuth URL right now; click Refresh status below to retry.',
           `2. **[Install or manage the kettu-bots GitHub App](${installUrl})**`,
-          '3. Add the **GitHub** channel under a Bot\'s **Settings › Entries**, enter your `owner/repo` list, and leave **GitHub token** empty.',
+          "3. Add the **GitHub** channel under a Bot's **Settings › Entries**, enter your `owner/repo` list, and leave **GitHub token** empty.",
           '',
           patTip,
         ].join('\n')
@@ -1654,26 +1771,59 @@ async function buildStatusView(locale) {
     }
   }
 
+  if (!cloudAppPublic && installations.length === 0) {
+    const body = isZh
+      ? [
+          `已关联 GitHub 账号 **${logins.map((u) => `@${u}`).join(', ')}**，但当前尚未安装 \`kettu-bots\` GitHub App。`,
+          '',
+          '> 官方 `kettu-bots` GitHub App 目前尚未对外部账号公开，安装链接已暂作隐藏以避免私有应用报错。请直接使用下方本机 PAT 直连模式：',
+          '',
+          buildLocalPatGuide(isZh),
+        ].join('\n')
+      : [
+          `Linked GitHub account: **${logins.map((u) => `@${u}`).join(', ')}**, with no \`kettu-bots\` GitHub App installations yet.`,
+          '',
+          '> The official `kettu-bots` GitHub App is not publicly open for external installations yet, so the install link is currently hidden. Use direct local PAT mode below:',
+          '',
+          buildLocalPatGuide(isZh),
+        ].join('\n')
+
+    return {
+      title: isZh ? `已关联 @${logins[0]}（建议使用本机 PAT）` : `Linked as @${logins[0]} (use local PAT)`,
+      subtitle: isZh
+        ? '尚未安装 kettu-bots App；对外公开前请使用本机 Fine-grained PAT 接入'
+        : 'kettu-bots App not installed; use direct local PAT mode until public launch',
+      icon: /** @type {'check' | 'globe'} */ (activeDirect > 0 ? 'check' : 'globe'),
+      fields,
+      body,
+      actions,
+    }
+  }
+
   const body = isZh
     ? [
         `已关联 GitHub 账号 **${logins.map((u) => `@${u}`).join(', ')}**。`,
         '',
-        ...(installations.length === 0
-          ? [
-              `- **[安装 kettu-bots GitHub App 到目标仓库](${installUrl})**（安装完成后点击下方「刷新状态」确认）`,
-            ]
-          : [`- [管理 kettu-bots 仓库安装权限](${installUrl})`]),
+        ...(cloudAppPublic && installUrl
+          ? installations.length === 0
+            ? [
+                `- **[安装 kettu-bots GitHub App 到目标仓库](${installUrl})**（安装完成后点击下方「刷新状态」确认）`,
+              ]
+            : [`- [管理 kettu-bots 仓库安装权限](${installUrl})`]
+          : ['- 已安装的仓库可直接在 GitHub 的 **Settings › Applications** 中管理授权范围。']),
         `- 在任意 Bot 的 **设置 › 入口 › 添加外部渠道** 中添加 **GitHub**，填入仓库列表（如 \`KettuAI/Kettu\`）并留空 **GitHub Token**，随后在 Issue 或评论中提及 \`${mention} <botHandle> ...\` 即可实时触发分诊与回帖。`,
         ...(installations.length === 0 ? ['', patTip] : []),
       ].join('\n')
     : [
         `Linked GitHub account: **${logins.map((u) => `@${u}`).join(', ')}**.`,
         '',
-        ...(installations.length === 0
-          ? [
-              `- **[Install the kettu-bots GitHub App on your repositories](${installUrl})** (then click Refresh status below)`,
-            ]
-          : [`- [Manage kettu-bots repository installations](${installUrl})`]),
+        ...(cloudAppPublic && installUrl
+          ? installations.length === 0
+            ? [
+                `- **[Install the kettu-bots GitHub App on your repositories](${installUrl})** (then click Refresh status below)`,
+              ]
+            : [`- [Manage kettu-bots repository installations](${installUrl})`]
+          : ['- Manage existing repository permissions anytime under GitHub **Settings › Applications**.']),
         `- Add the **GitHub** channel under a Bot's **Settings › Entries** with your repositories and leave **GitHub token** empty, then mention \`${mention} <botHandle> ...\` on GitHub.`,
         ...(installations.length === 0 ? ['', patTip] : []),
       ].join('\n')
@@ -1701,7 +1851,7 @@ kettu.on('view.data', async (request) => {
 
 kettu.on('view.action', async ({ action, locale }) => {
   if (action === 'refresh') {
-    return { notice: isChineseLocale(locale) ? '已刷新 Cloud Connector 状态' : 'Refreshed Cloud Connector status' }
+    return { notice: isChineseLocale(locale) ? '已刷新 GitHub Bot 状态' : 'Refreshed GitHub Bot status' }
   }
   return { error: `Unknown action "${action}"` }
 })

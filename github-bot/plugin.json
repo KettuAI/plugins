@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.2.5",
-  "description": "Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push) and direct local PAT conditional polling.",
+  "version": "1.2.6",
+  "description": "Bidirectional GitHub Bot channel for Kettu Bots using direct local PAT conditional polling (with optional Cloud Connector preview for linked accounts).",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
   "repository": "https://github.com/KettuAI/plugins",
@@ -15,8 +15,8 @@
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot 渠道" },
       "description": {
-        "en": "Connect Kettu Bots to GitHub Issues and PRs via Kettu Cloud Connector (@kettu-bots real-time push) or direct local PAT polling with ETag caching.",
-        "zh-CN": "将 Kettu Bots 接入 GitHub Issue 与 PR：支持 Kettu Cloud Connector（@kettu-bots 实时推送）与本机 PAT 直连条件轮询双模式。"
+        "en": "Connect Kettu Bots to GitHub Issues and PRs via direct local PAT polling with ETag caching (plus Cloud Connector preview for linked accounts).",
+        "zh-CN": "将 Kettu Bots 接入 GitHub Issue 与 PR：推荐使用本机 PAT 直连条件轮询（零云端依赖，ETag 缓存），已关联内测账号亦支持 Cloud Connector。"
       },
       "script": "./sh.kettu/main.js",
       "api": 1,
@@ -32,10 +32,10 @@
           "shortLabel": "GH",
           "title": { "en": "GitHub", "zh-CN": "GitHub" },
           "description": {
-            "en": "Real-time @kettu-bots push via Cloud Connector, or direct local PAT polling when a token is set.",
-            "zh-CN": "默认走 @kettu-bots 云端实时推送，填入 PAT 时自动切换本机直连轮询。"
+            "en": "Direct local PAT polling with ETag caching (recommended), or Cloud Connector for already-linked preview accounts.",
+            "zh-CN": "推荐使用本机 GitHub PAT 直连轮询（开箱即用）；已关联内测账号留空 Token 可走云端推送。"
           },
-          "howToAsk": "@kettu-bots {{handle}} <task>",
+          "howToAsk": "@{{handle}} <task>",
           "capabilities": {
             "direct": false,
             "group": true,
@@ -46,8 +46,8 @@
           "connection": {
             "noun": { "en": "GitHub bot", "zh-CN": "GitHub 机器人" },
             "help": {
-              "en": "Enter your repositories. Leave token empty for @kettu-bots real-time push, or paste a GitHub PAT to poll directly.",
-              "zh-CN": "填入负责的仓库即可：留空 Token 默认走 @kettu-bots 云端实时推送，填入 GitHub PAT 则自动本机直连轮询。"
+              "en": "Enter your repositories and paste a GitHub Fine-grained PAT (Issues & Pull requests read/write) for direct local polling. Cloud Connector (@kettu-bots) is currently in private preview; leave token empty only if already linked.",
+              "zh-CN": "填写负责的仓库并填入具备 Issues 与 Pull requests 读写权限的 GitHub Fine-grained PAT，即可立即启用本机直连轮询（推荐）。官方 kettu-bots 云端应用尚未对外公开，仅已关联的内测账号可留空 Token。"
             },
             "fields": [
               {
@@ -63,10 +63,10 @@
               {
                 "key": "token",
                 "type": "secret",
-                "title": { "en": "GitHub token (optional)", "zh-CN": "GitHub Token（选填）" },
+                "title": { "en": "GitHub token (PAT, recommended)", "zh-CN": "GitHub Token（推荐填入 PAT）" },
                 "description": {
-                  "en": "Leave empty for @kettu-bots Cloud Connector; paste a Fine-grained PAT (Issues read/write) to poll api.github.com directly.",
-                  "zh-CN": "留空走 @kettu-bots 云端实时推送；填入带 Issues 读写权限的 PAT 则本机直连轮询，仅存本机钥匙串。"
+                  "en": "Paste a Fine-grained PAT (Issues & Pull requests read/write, Metadata read-only) to poll api.github.com directly from this computer (stored in local keychain). Leave empty only if already linked to the kettu-bots preview.",
+                  "zh-CN": "填入带目标仓库 Issues 与 Pull requests（读写）及 Metadata（只读）权限的 Fine-grained PAT，即可本机直连 api.github.com 轮询（仅存本机钥匙串）。仅已关联 kettu-bots 内测的账号可留空。"
                 }
               }
             ],
@@ -78,10 +78,10 @@
         {
           "id": "status",
           "kind": "detail",
-          "title": { "en": "Cloud Connector status", "zh-CN": "Cloud Connector 状态与绑定" },
+          "title": { "en": "GitHub Bot setup & status", "zh-CN": "GitHub Bot 配置指引与状态" },
           "description": {
-            "en": "Check Kettu Cloud Connector status, link your GitHub account via OAuth, and manage kettu-bots app installations.",
-            "zh-CN": "查看 Kettu Cloud Connector 连接状态、一键跳转 GitHub OAuth 账号关联与 kettu-bots App 安装入口。"
+            "en": "View direct local PAT setup instructions, active GitHub Bot connections, and Cloud Connector preview status.",
+            "zh-CN": "查看本机 PAT 直连配置指引、活跃 GitHub Bot 连接及 Cloud Connector 内测状态。"
           },
           "icon": "globe",
           "page": true
