@@ -1,0 +1,184 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "custom-quota",
+  "version": "1.0.0",
+  "description": "Connect Kettu's Plan quota view to any self-hosted, local, or custom HTTP endpoint returning Kettu v1 external quota JSON.",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/custom-quota",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "kettu",
+    "quota",
+    "plan-limits",
+    "usage",
+    "gateway",
+    "proxy",
+    "self-hosted"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.87 || 0.0.0",
+      "title": {
+        "en": "Custom Quota Source",
+        "zh-CN": "自定义额度源"
+      },
+      "description": {
+        "en": "Display read-only plan quotas and balances from any self-hosted or local HTTP endpoint using the Kettu external quota v1 JSON protocol.",
+        "zh-CN": "通过 Kettu 外部额度 v1 JSON 协议，以只读方式展示任意本机或自建 HTTP 端点的套餐额度与余额。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network.custom",
+        "providers.read"
+      ],
+      "settings": [
+        {
+          "key": "endpoint",
+          "type": "url",
+          "required": true,
+          "title": {
+            "en": "Quota endpoint URL",
+            "zh-CN": "额度接口地址"
+          },
+          "description": {
+            "en": "Base URL (for example http://127.0.0.1:8317, which resolves to /v1/kettu/quotas) or a full read-only GET endpoint URL.",
+            "zh-CN": "基础地址（例如 http://127.0.0.1:8317，将自动推导为 /v1/kettu/quotas）或完整的只读 GET 额度接口地址。"
+          }
+        },
+        {
+          "key": "authMode",
+          "type": "select",
+          "default": "bearer",
+          "title": {
+            "en": "Authentication header",
+            "zh-CN": "鉴权请求头"
+          },
+          "description": {
+            "en": "How the optional read-only token is sent to the quota endpoint.",
+            "zh-CN": "向额度接口发送可选只读令牌时使用的请求头格式。"
+          },
+          "options": [
+            {
+              "value": "bearer",
+              "title": {
+                "en": "Authorization: Bearer",
+                "zh-CN": "Authorization: Bearer"
+              }
+            },
+            {
+              "value": "x-api-key",
+              "title": {
+                "en": "x-api-key header",
+                "zh-CN": "x-api-key 请求头"
+              }
+            },
+            {
+              "value": "none",
+              "title": {
+                "en": "No auth header",
+                "zh-CN": "不发送鉴权头"
+              }
+            }
+          ]
+        },
+        {
+          "key": "token",
+          "type": "secret",
+          "required": false,
+          "title": {
+            "en": "Read-only token (optional)",
+            "zh-CN": "只读令牌（可选）"
+          },
+          "description": {
+            "en": "Optional bearer token or API key for your quota service, stored encrypted in this computer's keychain.",
+            "zh-CN": "额度服务所需的可选 Bearer Token 或 API Key，加密保存在本机钥匙串中。"
+          }
+        },
+        {
+          "key": "matchProvider",
+          "type": "boolean",
+          "default": true,
+          "title": {
+            "en": "Auto-link matching Model API",
+            "zh-CN": "自动关联同源模型 API"
+          },
+          "description": {
+            "en": "Match the endpoint origin against configured Kettu Model Providers so Composer limit notices bind automatically.",
+            "zh-CN": "按端点域名与端口自动匹配 Kettu 已配置的模型服务商，使会话输入框额度提示自动关联。"
+          }
+        },
+        {
+          "key": "hashEmails",
+          "type": "boolean",
+          "default": true,
+          "title": {
+            "en": "Hash account emails locally for deduplication",
+            "zh-CN": "本地哈希账号邮箱用于全局去重"
+          },
+          "description": {
+            "en": "Compute zero-PII SHA-256 identity hashes for cards containing accountEmail and strip the raw email before returning to Kettu.",
+            "zh-CN": "对包含 accountEmail 的单账号卡片在插件内计算零 PII SHA-256 指纹并剥离原始邮箱，便于与原生订阅自动去重合并。"
+          }
+        }
+      ],
+      "quotaSource": {
+        "id": "custom-quota",
+        "title": {
+          "en": "Custom Quota Source",
+          "zh-CN": "自定义额度源"
+        },
+        "description": {
+          "en": "Read-only plan quotas from any self-hosted or local HTTP endpoint returning Kettu v1 quota JSON.",
+          "zh-CN": "以只读方式读取任意本机或自建 HTTP 端点返回的 Kettu v1 套餐额度数据。"
+        },
+        "minRefreshSeconds": 60
+      },
+      "views": [
+        {
+          "id": "status",
+          "kind": "detail",
+          "title": {
+            "en": "Custom Quota Source",
+            "zh-CN": "自定义额度源状态"
+          },
+          "description": {
+            "en": "Inspect the resolved quota URL, linked Model API, and test connectivity.",
+            "zh-CN": "查看解析后的额度地址、关联的模型 API 并测试连通性。"
+          },
+          "icon": "activity",
+          "page": true
+        }
+      ],
+      "actions": [
+        {
+          "id": "test",
+          "title": {
+            "en": "Test quota endpoint",
+            "zh-CN": "测试额度接口"
+          },
+          "description": {
+            "en": "Fetch the configured quota URL now and validate its Kettu v1 JSON payload.",
+            "zh-CN": "立即请求已配置的额度接口并校验返回的 Kettu v1 JSON 数据。"
+          }
+        },
+        {
+          "id": "refresh",
+          "title": {
+            "en": "Refresh Plan quota now",
+            "zh-CN": "立即刷新套餐额度"
+          },
+          "description": {
+            "en": "Ask Kettu to invalidate cached external quotas for this source and fetch fresh readings.",
+            "zh-CN": "通知 Kettu 使当前外部额度缓存失效并立即重新读取。"
+          }
+        }
+      ]
+    }
+  }
+}
