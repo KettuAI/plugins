@@ -989,7 +989,7 @@ test('github-bot: 触发 429 限流时自动按 Retry-After 退避并恢复连�
   assert.equal(plugin.pendingTimers(), 0)
 })
 
-test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验登录态与 GitHub 绑定', async () => {
+test('github-bot (Cloud 模式): 非公开期隐藏不可用 OAuth 与 App 安装链接并引导本机 PAT，公开后按 appPublic 恢复', async () => {
   const signedOut = loadPlugin('github-bot', {
     credentials: { c1: { repos: 'KettuAI/Kettu' } },
     connectorSession: () => ({
@@ -1001,43 +1001,78 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
   })
   const outRes = await signedOut.hook('botChannel.test', { channel: 'github', connection: ref('c1'), draft: true })
   assert.equal(outRes.ok, false)
-  assert.match(outRes.error, /Sign in/)
+  assert.match(outRes.error, /Fine-grained PAT/)
+  assert.match(outRes.error, /sign in/i)
+  assert.ok(outRes.error.length < 300, '错误提示长度不超过 Kettu 300 字符上限')
 
   const signedOutView = await signedOut.hook('view.data', { view: 'status', params: {}, locale: 'en' })
   assert.match(signedOutView.body, /Fine-grained PAT/)
+  assert.ok(!signedOutView.body.includes('github.com/login/oauth/authorize'))
+  assert.ok(!signedOutView.body.includes('github.com/apps/kettu-bots/installations/new'))
   assert.ok(signedOutView.fields.some((f) => f.label === 'Connector API'))
 
-  const unlinked = loadPlugin('github-bot', {
+  // Default preview (appPublic omitted/false): hides both unavailable Cloud OAuth and GitHub App install links.
+  let previewOAuthCalled = false
+  const unlinkedPreview = loadPlugin('github-bot', {
     credentials: { c1: { repos: 'KettuAI/Kettu' } },
     fetch: (req) => {
       if (req.url.endsWith('/v1/github/state')) {
-        return { body: { accounts: [], installations: [] } }
+        return {
+          body: {
+            installUrl: 'https://github.com/apps/kettu-bots/installations/new',
+            accounts: [],
+            installations: [],
+          },
+        }
       }
-      if (req.url.endsWith('/v1/github/oauth/start') && req.method === 'GET') {
+      if (req.url.endsWith('/v1/github/oauth/start')) {
+        previewOAuthCalled = true
         return { body: { authorizeUrl: 'https://github.com/login/oauth/authorize?client_id=test&state=abc' } }
       }
       return { status: 405, body: { error: 'method_not_allowed' } }
     },
   })
-  const unlinkedRes = await unlinked.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
-  assert.equal(unlinkedRes.ok, false)
-  assert.match(unlinkedRes.error, /Link your GitHub account/)
-  assert.match(unlinkedRes.error, /GitHub PAT/)
-  assert.ok(unlinkedRes.error.length < 300, '错误提示长度不超过 Kettu 300 字符上限')
+  const unlinkedPreviewRes = await unlinkedPreview.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
+  assert.equal(unlinkedPreviewRes.ok, false)
+  assert.match(unlinkedPreviewRes.error, /not publicly available yet/i)
+  assert.match(unlinkedPreviewRes.error, /Fine-grained PAT/)
+  assert.ok(unlinkedPreviewRes.error.length < 300, '错误提示长度不超过 Kettu 300 字符上限')
 
-  // Status view fetches OAuth URL via GET /v1/github/oauth/start and exposes clickable links + PAT fallback.
-  const unlinkedView = await unlinked.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
-  assert.match(unlinkedView.body, /https:\/\/github\.com\/login\/oauth\/authorize\?client_id=test&state=abc/)
-  assert.match(unlinkedView.body, /https:\/\/github\.com\/apps\/kettu-bots\/installations\/new/)
-  assert.match(unlinkedView.body, /Fine-grained PAT/)
+  const unlinkedPreviewZh = await unlinkedPreview.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
+  assert.equal(previewOAuthCalled, false, '非公开期不应请求 /v1/github/oauth/start')
+  assert.ok(!unlinkedPreviewZh.body.includes('github.com/login/oauth/authorize'))
+  assert.ok(!unlinkedPreviewZh.body.includes('github.com/apps/kettu-bots/installations/new'))
+  assert.match(unlinkedPreviewZh.body, /Fine-grained PAT/)
   assert.ok(
-    unlinkedView.fields.some((f) => f.label === 'GitHub App 安装' && /0/.test(f.value)),
-    'status view should show GitHub App installation count',
+    unlinkedPreviewZh.fields.some((f) => f.label === '云端应用状态' && /未对外公开/.test(f.value)),
+    'status view should clearly show Cloud App private preview state',
   )
-  const refreshed = await unlinked.hook('view.action', { view: 'status', action: 'refresh', params: {}, locale: 'zh-CN' })
+  const unlinkedPreviewEn = await unlinkedPreview.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.ok(!unlinkedPreviewEn.body.includes('github.com/login/oauth/authorize'))
+  assert.ok(!unlinkedPreviewEn.body.includes('github.com/apps/kettu-bots/installations/new'))
+  assert.match(unlinkedPreviewEn.body, /Direct local PAT mode/)
+
+  const refreshed = await unlinkedPreview.hook('view.action', { view: 'status', action: 'refresh', params: {}, locale: 'zh-CN' })
   assert.match(refreshed.notice, /已刷新/)
 
-  const linkedNoInstall = loadPlugin('github-bot', {
+  // Active Direct PAT connection shows healthy check status even when unlinked from Cloud Connector.
+  const directActive = loadPlugin('github-bot', {
+    credentials: { c1: { token: 'ghp-ok', repos: 'KettuAI/Kettu' } },
+    fetch: (req) => {
+      if (req.url.endsWith('/v1/github/state')) {
+        return { body: { accounts: [], installations: [] } }
+      }
+      return fakeGitHub()(req)
+    },
+  })
+  await directActive.emit('botChannel.start', { channel: 'github', connection: ref('c1') })
+  const directActiveView = await directActive.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.equal(directActiveView.icon, 'check')
+  assert.match(directActiveView.title, /Direct local PAT active \(1 connection\)/)
+  await directActive.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
+
+  // Linked account with 0 installs while not public: still hides unavailable install link and guides to PAT.
+  const linkedNoInstallPreview = loadPlugin('github-bot', {
     credentials: { c1: { repos: 'KettuAI/Kettu' } },
     fetch: (req) => {
       if (req.url.endsWith('/v1/github/state')) {
@@ -1054,11 +1089,16 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
       return { status: 404, body: {} }
     },
   })
-  const linkedNoInstallView = await linkedNoInstall.hook('view.data', { view: 'status', params: {}, locale: 'en' })
-  assert.equal(linkedNoInstallView.title, 'Linked as @Amigoer')
-  assert.match(linkedNoInstallView.body, /Install the kettu-bots GitHub App/)
-  assert.match(linkedNoInstallView.body, /Fine-grained PAT/)
+  const linkedNoInstallPreviewView = await linkedNoInstallPreview.hook('view.data', {
+    view: 'status',
+    params: {},
+    locale: 'en',
+  })
+  assert.match(linkedNoInstallPreviewView.title, /@Amigoer/)
+  assert.ok(!linkedNoInstallPreviewView.body.includes('github.com/apps/kettu-bots/installations/new'))
+  assert.match(linkedNoInstallPreviewView.body, /Fine-grained PAT/)
 
+  // Linked preview account with active installations keeps full Cloud status & verification without /installations/new link.
   const custom = loadPlugin('github-bot', {
     credentials: {
       c1: { repos: 'KettuAI/Kettu, KettuAI/plugins' },
@@ -1090,6 +1130,8 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
     },
   })
   const linkedView = await custom.hook('view.data', { view: 'status', params: {}, locale: 'en' })
+  assert.equal(linkedView.icon, 'check')
+  assert.ok(!linkedView.body.includes('github.com/apps/kettu-bots/installations/new'))
   assert.ok(
     linkedView.fields.some((f) => f.label === 'GitHub App installs' && f.value.includes('@KettuAI (2 repos)')),
     'status view should summarize installed GitHub App repositories',
@@ -1102,6 +1144,60 @@ test('github-bot (Cloud 模式): 留空 Token 自动走 Cloud Connector，校验
       label: '@Amigoer · kettu-bots (KettuAI/Kettu +1)',
     },
   })
+
+  // When Connector API advertises appPublic: true, OAuth and App install links are re-enabled cleanly.
+  const unlinkedPublic = loadPlugin('github-bot', {
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
+    fetch: (req) => {
+      if (req.url.endsWith('/v1/github/state')) {
+        return { body: { appPublic: true, accounts: [], installations: [] } }
+      }
+      if (req.url.endsWith('/v1/github/oauth/start') && req.method === 'GET') {
+        return { body: { authorizeUrl: 'https://github.com/login/oauth/authorize?client_id=test&state=abc' } }
+      }
+      return { status: 405, body: { error: 'method_not_allowed' } }
+    },
+  })
+  const unlinkedPublicRes = await unlinkedPublic.hook('botChannel.test', { channel: 'github', connection: ref('c1') })
+  assert.equal(unlinkedPublicRes.ok, false)
+  assert.match(unlinkedPublicRes.error, /Link your GitHub account/)
+  assert.match(unlinkedPublicRes.error, /GitHub PAT/)
+
+  const unlinkedPublicView = await unlinkedPublic.hook('view.data', { view: 'status', params: {}, locale: 'zh-CN' })
+  assert.match(unlinkedPublicView.body, /https:\/\/github\.com\/login\/oauth\/authorize\?client_id=test&state=abc/)
+  assert.match(unlinkedPublicView.body, /https:\/\/github\.com\/apps\/kettu-bots\/installations\/new/)
+  assert.match(unlinkedPublicView.body, /Fine-grained PAT/)
+  assert.ok(
+    unlinkedPublicView.fields.some((f) => f.label === 'GitHub App 安装' && /0/.test(f.value)),
+    'public status view should show GitHub App installation count',
+  )
+
+  const linkedNoInstallPublic = loadPlugin('github-bot', {
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
+    fetch: (req) => {
+      if (req.url.endsWith('/v1/github/state')) {
+        return {
+          body: {
+            appPublic: true,
+            mention: '@kettu-bots',
+            installUrl: 'https://github.com/apps/kettu-bots/installations/new',
+            accounts: [{ githubUserId: '266790742', githubLogin: 'Amigoer' }],
+            installations: [],
+            onlineHostIds: [],
+          },
+        }
+      }
+      return { status: 404, body: {} }
+    },
+  })
+  const linkedNoInstallPublicView = await linkedNoInstallPublic.hook('view.data', {
+    view: 'status',
+    params: {},
+    locale: 'en',
+  })
+  assert.equal(linkedNoInstallPublicView.title, 'Linked as @Amigoer')
+  assert.match(linkedNoInstallPublicView.body, /Install the kettu-bots GitHub App/)
+  assert.match(linkedNoInstallPublicView.body, /Fine-grained PAT/)
 })
 
 test('github-bot (Cloud 模式): 多 Bot 共享单条出站 WS，按 botId 分发、ack、经 WS 回帖并优雅重连/停机', async () => {
