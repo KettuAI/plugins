@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-16%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="16 款官方插件（14 款 Tier 2 + 2 款 Tier 3）"></a>
+  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-17%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="17 款官方插件（15 款 Tier 2 + 2 款 Tier 3）"></a>
   <a href="#开发新插件"><img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm 沙箱与 Tier 3 原生扩展"></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="双许可：MIT（Tier 2）/ AGPL-3.0（Tier 3）"></a>
 </p>
@@ -42,7 +42,7 @@
 
 <a id="官方插件"></a>
 
-## 官方插件（14 款 Tier 2 · MIT）
+## 官方插件（15 款 Tier 2 · MIT）
 
 | 插件                                      | 分类          | 功能说明                                                                         |
 | :---------------------------------------- | :------------ | :------------------------------------------------------------------------------- |
@@ -56,6 +56,7 @@
 | [Discord Bot](discord-bot/README.md)      | Bots          | 通过本机直连 Discord 官方 Gateway 长连接接入 Kettu Bots 双向渠道，无需公网回调或云端中转 |
 | [GitHub Bot](github-bot/README.md)        | Bots          | 双向 GitHub Bot 渠道：推荐使用本机 PAT 直连条件轮询（零云端依赖），已关联内测账号亦支持 Cloud Connector |
 | [Custom Bridge](custom-bridge/README.md)  | Bots          | 使用 `network.custom` 权限连接任意自托管 HTTP/WebSocket 网关的 Bot 渠道参考实现  |
+| [Custom Quota Source](custom-quota/README.md) | Productivity | 使用 `network.custom` 与 `providers.read` 接入任意自建/本机 Kettu v1 外部额度源（含零 PII SHA-256 去重与模型 API 自动关联）的参考实现 |
 | [S3 Cloud Sync](sync-s3/README.md)        | Productivity  | 基于 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等 S3 兼容存储的零知识端到端加密云同步后端 |
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | 基于坚果云、Nextcloud、Alist / OpenList、群晖 NAS 等 WebDAV 服务的扁平零知识端到端加密云同步后端 |
 | [Mem0 记忆](memory-mem0/README.md)        | Productivity  | 基于 Mem0 Cloud 或自托管 Mem0 服务的可插拔跨应用语义记忆后端，支持全局、项目与 Bot 层隔离 |
