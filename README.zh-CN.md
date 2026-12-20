@@ -54,7 +54,7 @@
 | [Telegram Bot](telegram-bot/README.md)    | Bots          | 通过长轮询接入 Kettu Bots 双向 Telegram 渠道，无需公网 Webhook 或云端转发        |
 | [Feishu / Lark Bot](feishu-bot/README.md) | Bots          | 通过飞书 / Lark 官方 WebSocket 长连接与交互卡片 2.0 接入 Kettu Bots 双向渠道     |
 | [Discord Bot](discord-bot/README.md)      | Bots          | 通过本机直连 Discord 官方 Gateway 长连接接入 Kettu Bots 双向渠道，无需公网回调或云端中转 |
-| [GitHub Bot](github-bot/README.md)        | Bots          | 双模式 GitHub Bot 渠道：支持 Kettu Cloud Connector（`@kettu-bots` 实时推送）与本机 PAT 直连条件轮询 |
+| [GitHub Bot](github-bot/README.md)        | Bots          | 双向 GitHub Bot 渠道：推荐使用本机 PAT 直连条件轮询（零云端依赖），已关联内测账号亦支持 Cloud Connector |
 | [Custom Bridge](custom-bridge/README.md)  | Bots          | 使用 `network.custom` 权限连接任意自托管 HTTP/WebSocket 网关的 Bot 渠道参考实现  |
 | [S3 Cloud Sync](sync-s3/README.md)        | Productivity  | 基于 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等 S3 兼容存储的零知识端到端加密云同步后端 |
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | 基于坚果云、Nextcloud、Alist / OpenList、群晖 NAS 等 WebDAV 服务的扁平零知识端到端加密云同步后端 |

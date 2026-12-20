@@ -299,7 +299,7 @@ const CONNECTIONS = {
     required: ['botToken'],
   },
   'github-bot': {
-    version: '1.2.5',
+    version: '1.2.6',
     ownerIdentity: 'connection',
     fields: {
       repos: 'string',
