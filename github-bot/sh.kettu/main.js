@@ -145,7 +145,10 @@ function errorMessage(error) {
 
 /** @param {string} text @param {number} max */
 function clip(text, max) {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  if (text.length <= max) return text
+  // Never between the two halves of an emoji.
+  const end = /[\uD800-\uDBFF]/.test(text[max - 2]) ? max - 2 : max - 1
+  return `${text.slice(0, end)}…`
 }
 
 /** @param {string} url */

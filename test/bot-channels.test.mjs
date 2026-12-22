@@ -2145,6 +2145,32 @@ for (const [name, want] of Object.entries(LONG_REPLIES)) {
   })
 }
 
+test('feishu-bot: a long card title is cut before an emoji, not inside it', async () => {
+  const titleOf = async (title) => {
+    const plugin = loadPlugin('feishu-bot', {
+      credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } },
+      fetch: feishu(),
+    })
+    await plugin.emit(
+      'botChannel.reply',
+      replyEvent({ channel: 'feishu', connection: 'c1', chatId: '777', payload: { title, body: 'ok' } }),
+    )
+    const card = plugin.requests.find((r) => r.body?.msg_type === 'interactive')
+    return JSON.parse(card.body.content).header.title.content
+  }
+  for (const emoji of ['🦊', '👍🏽', '🇨🇳', '👨‍👩‍👧']) {
+    for (let before = 1; before < emoji.length; before++) {
+      const start = 'a'.repeat(120 - before)
+      assert.equal(await titleOf(`${start}${emoji}b`), start, `${emoji} cut after ${before}`)
+    }
+    const fits = `${'a'.repeat(120 - emoji.length)}${emoji}`
+    assert.equal(await titleOf(fits), fits)
+    assert.equal(await titleOf(`${fits}b`), fits)
+  }
+  assert.equal(await titleOf('a'.repeat(200)), 'a'.repeat(120))
+  assert.equal(await titleOf('Report 🦊'), 'Report 🦊')
+})
+
 test('discord-bot: a code block cut at an emoji still closes and reopens within the limit', async () => {
   const sendCode = async (body) => {
     const plugin = loadPlugin('discord-bot', { credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord() })
