@@ -75,13 +75,13 @@ Tier 3 native plugins are signed, platform-specific binaries distributed via ind
 
 ## Writing a Plugin
 
-1. Make a folder named for the plugin, in lowercase, with `plugin.json` at its top and a short `README.md` beside it. The listing page renders each plugin's `README.md` as plain text, so leave out Markdown syntax inside individual plugin READMEs.
+1. In a repository of your own, make a folder named for the plugin, in lowercase, with `plugin.json` at its top and a short `README.md` beside it. The listing page renders each plugin's `README.md` as plain text, so leave out Markdown syntax inside individual plugin READMEs.
 2. In `plugin.json`, use the Agent Plugins format and put Kettu's metadata under `extensions["sh.kettu"]`: `format: 1`, `category` (`bots`, `development`, `notifications`, etc.), the script (`./sh.kettu/main.js`), `api: 1`, the settings, tools, views, channels, `botChannels`, and `permissions`. Request only what the plugin uses, with the narrowest origins under `network:`, and provide every title and description in both `en` and `zh-CN`.
 3. Write the script as one JavaScript file (up to 256 KiB) that talks to Kettu through the global `kettu`. It runs in a QuickJS WebAssembly sandbox with no files, shell commands, or arbitrary network access — only the host APIs its permissions allow. The sandbox has no `URL`, `TextEncoder`, `btoa`, or `crypto` globals; use the zero-permission host calls `kettu.call('random.bytes', length)`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, and `encoding.base64Decode`. Start the file with `// @ts-check`.
-4. Type-check against the plugin API with `npm run typecheck`. `types/index.d.ts` mirrors [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api) (MIT licensed) from the Kettu repository.
-5. Add unit tests with `node:test` against the fake `kettu` harness in `test/`, and run `npm test`.
+4. Type-check against the plugin API: copy `types/index.d.ts` into your repository. It mirrors [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api) (MIT licensed) from the Kettu repository.
+5. Add unit tests with `node:test`. The fake `kettu` in this repository's `test-support/harness.mjs` is MIT licensed, so you can copy it.
 6. Verify inside Kettu: ask an agent to run `marketplace_check` on the folder, or test via **Marketplace › Installed › Plugins › Add plugin** (from folder).
-7. Open a pull request with the new plugin folder.
+7. Publish it from your own GitHub repository: in Kettu, open **Marketplace › Publish**, choose **GitHub repo** and enter the address. This repository does not take new plugins or outside pull requests; see [Contributing](./CONTRIBUTING.md).
 
 ## Open-Source Ecosystem
 
@@ -97,7 +97,7 @@ Tier 3 native plugins are signed, platform-specific binaries distributed via ind
 
 ## Community & Contributing
 
-- **Issues & PRs**: Open an [issue](https://github.com/KettuAI/plugins/issues/new) or pull request in any language.
+- **Issues**: Report a problem or suggest an idea in an [issue](https://github.com/KettuAI/plugins/issues/new), in any language. This repository does not take outside pull requests; see [Contributing](./CONTRIBUTING.md).
 - **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 
 <a id="license"></a>
