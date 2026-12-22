@@ -53,7 +53,10 @@ struct IslandTestRunner {
     testCompactWindowPremeasurement()
     testLimitNoticeMeterAndTrailingToneDecoding()
     testCutoutDetectionAndResolution()
+    testPillBandReachesMenuBar()
+    testScreenChoice()
     testPillSizingTopInsetAndShadowMargins()
+    testOpenShadowFadesInsideWindow()
     testPillHitAreaWarmZoneAndTransitions()
     testPillShapeAndStyleProtocol()
 
@@ -104,9 +107,9 @@ struct IslandTestRunner {
       "通知态窗口高度应紧贴通知胶囊")
     expect(openArea / (grownSize.width * grownSize.height) > 12, "通知态面积应远小于展开态")
 
-    expectApprox(openSize.width, Metrics.openWidth + 2 * Metrics.margin, "展开态宽度应保留阴影边距")
+    expectApprox(openSize.width, Metrics.openWidth + 2 * IslandPanelLayout.openHorizontalMargin, "展开态宽度应保留阴影边距")
     expectApprox(
-      openSize.height, plain4K.maxHeight + Metrics.margin, "展开态高度应保留最大面板与阴影边距")
+      openSize.height, plain4K.maxHeight + IslandPanelLayout.openBottomMargin, "展开态高度应保留最大面板与阴影边距")
   }
 
   /// 2. 验证顶部锚点像素级对齐：跨模式、奇偶宽、多屏负坐标、1x/2x 缩放均零跳动。
@@ -477,6 +480,84 @@ struct IslandTestRunner {
     expectApprox(pillFloating.geometry.topInset, 0, "floating 模式下顶隙应为 0")
   }
 
+  /// 验证内建药丸屏菜单栏高于安全区时，胶囊下沿延伸到菜单栏下沿（数值取自 16 寸 Mac17,12 实测）。
+  private static func testPillBandReachesMenuBar() {
+    func snapshot(visibleMaxY: CGFloat, isBuiltIn: Bool = true) -> ScreenCutoutSnapshot {
+      ScreenCutoutSnapshot(
+        frame: CGRect(x: 0, y: 0, width: 2064, height: 1347),
+        visibleFrame: CGRect(x: 0, y: 77, width: 2064, height: visibleMaxY - 77),
+        safeAreaTop: 47.5,
+        auxiliaryTopLeft: CGRect(x: 0, y: 1299.5, width: 997, height: 47.5),
+        auxiliaryTopRight: CGRect(x: 1067, y: 1299.5, width: 997, height: 47.5),
+        hasMultiTouch: true,
+        isBuiltIn: isBuiltIn,
+        hardwareModel: "Mac17,12")
+    }
+
+    let resolved = IslandGeometry.resolve(screen: snapshot(visibleMaxY: 1293))
+    let g = resolved.geometry
+    expect(g.cutout == .pill, "Mac17,12 内建屏应识别为 .pill")
+    expectApprox(g.cutoutWidth, 70, "挖孔宽度应为 2064 - 997 - 997 = 70pt")
+    expectApprox(g.topInset, 8, "菜单栏高度不应影响 8pt 顶隙")
+    expectApprox(g.bandHeight, 46, "胶囊高度应为 54 - 8 = 46pt")
+    let rect = IslandPanelLayout.islandRect(
+      anchorTop: resolved.anchorTop, geometry: g,
+      contentSize: CGSize(width: 160, height: g.bandHeight))
+    expectApprox(rect.minY, 1293, "胶囊下沿应与菜单栏下沿 visibleFrame.maxY 对齐")
+
+    let hidden = IslandGeometry.resolve(screen: snapshot(visibleMaxY: 1347)).geometry
+    expectApprox(hidden.topInset + hidden.bandHeight, 47.5, "菜单栏自动隐藏时下沿应保持在安全区下沿")
+
+    let external = IslandGeometry.resolve(
+      screen: snapshot(visibleMaxY: 1293, isBuiltIn: false)
+    ).geometry
+    expectApprox(external.topInset + external.bandHeight, 47.5, "非内建屏不应按菜单栏延伸")
+  }
+
+  /// 验证屏幕选择：内建挖孔屏在线时固定，合盖或没有内建挖孔屏时跟随活动屏幕。
+  private static func testScreenChoice() {
+    func screen(x: CGFloat, safeAreaTop: CGFloat = 0, isBuiltIn: Bool = false)
+      -> ScreenCutoutSnapshot
+    {
+      let frame = CGRect(x: x, y: 0, width: 1512, height: 982)
+      return ScreenCutoutSnapshot(
+        frame: frame, visibleFrame: frame, safeAreaTop: safeAreaTop,
+        auxiliaryTopLeft: nil, auxiliaryTopRight: nil, isBuiltIn: isBuiltIn)
+    }
+    let notched = screen(x: 0, safeAreaTop: 37, isBuiltIn: true)
+    let plainBuiltIn = screen(x: 0, isBuiltIn: true)
+    let externalA = screen(x: 1512)
+    let externalB = screen(x: 3024)
+
+    // 内建挖孔屏打开：无论它是否为主屏、活动屏幕在哪，都固定在它上面。
+    expect(
+      IslandScreenChoice.index(in: [notched, externalA], active: 1) == 0,
+      "外接屏处于活动状态时仍应固定在内建挖孔屏")
+    expect(
+      IslandScreenChoice.index(in: [externalA, notched], active: 0) == 1,
+      "外接屏为主屏时仍应固定在内建挖孔屏")
+    expect(
+      IslandScreenChoice.index(in: [externalA, notched], active: nil) == 1,
+      "各屏共用空间时仍应固定在内建挖孔屏")
+
+    // 合盖：内建屏离开屏幕列表，跟随活动屏幕；开盖后回到内建屏。
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB], active: 1) == 1,
+      "合盖后应跟随活动的外接屏")
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB, notched], active: 1) == 2,
+      "重新开盖后应回到内建挖孔屏")
+
+    // 没有内建挖孔屏：跟随活动屏幕，未知时取主屏。
+    expect(
+      IslandScreenChoice.index(in: [plainBuiltIn, externalA], active: 1) == 1,
+      "内建屏没有挖孔时应跟随活动屏幕")
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB], active: nil) == 0,
+      "活动屏幕未知时应取主屏")
+    expect(IslandScreenChoice.index(in: [], active: nil) == nil, "没有屏幕时应返回 nil")
+  }
+
   /// 10. 验证药丸屏窗口尺寸、顶部留白、展开态阴影边距与圆角/内边距计算。
   private static func testPillSizingTopInsetAndShadowMargins() {
     let pill = IslandGeometry(
@@ -512,11 +593,91 @@ struct IslandTestRunner {
     let openTarget = IslandPanelLayout.targetSize(
       mode: .open, geometry: pill, contentSize: openContent)
     expectApprox(
-      openTarget.width, Metrics.openWidth + 2 * Metrics.margin,
+      openTarget.width, Metrics.openWidth + 2 * IslandPanelLayout.openHorizontalMargin,
       "药丸屏展开态窗口宽度应保留完整水平阴影边距")
     expectApprox(
-      openTarget.height, pill.topInset + pill.maxHeight + Metrics.margin,
+      openTarget.height, pill.topInset + pill.maxHeight + IslandPanelLayout.openBottomMargin,
       "药丸屏展开态窗口高度应包含 topInset、最大内容高度与底部阴影边距，避免上下阴影裁切")
+  }
+
+  /// 验证展开态阴影在窗口左右与底边之前完全淡出：按最大高度实际渲染，量出阴影扩散（含向下偏移）后与留白比较。
+  private static func testOpenShadowFadesInsideWindow() {
+    // 上限取展开态的最小高度，内容重新测量后岛体仍恰好顶满窗口高度，底部留白最紧。
+    let maxHeight: CGFloat = 97
+    let geometries: [(String, IslandGeometry)] = [
+      (
+        "刘海屏",
+        IslandGeometry(cutout: .notch, cutoutWidth: 196, bandHeight: 37, topInset: 0, maxHeight: maxHeight)
+      ),
+      (
+        "无刘海屏",
+        IslandGeometry(cutout: .none, cutoutWidth: 0, bandHeight: 32, topInset: 0, maxHeight: maxHeight)
+      ),
+      (
+        "药丸屏",
+        IslandGeometry(cutout: .pill, cutoutWidth: 64, bandHeight: 34, topInset: 6, maxHeight: maxHeight)
+      ),
+    ]
+    // 渲染画布四周留足空间，量到的扩散不受画布裁切影响。
+    let room: CGFloat = 120
+
+    for (name, geometry) in geometries {
+      let model = IslandModel(store: Store(), send: { _ in })
+      model.geometry = geometry
+      model.measuring = true
+      model.expand(byClick: false)
+      let island = model.frameSize()
+      expect(model.mode == .open, "\(name)应已展开")
+      expectApprox(island.height, geometry.maxHeight, "\(name)应按最大高度渲染")
+
+      let canvas = CGSize(
+        width: island.width + 2 * room, height: geometry.topInset + island.height + room)
+      let image = MainActor.assumeIsolated {
+        ImageRenderer(
+          content: IslandRoot(model: model).frame(width: canvas.width, height: canvas.height)
+        ).cgImage
+      }
+      guard let image, let painted = paintedBounds(of: image) else {
+        expect(false, "\(name)展开态应能离屏渲染")
+        continue
+      }
+      let left = room - painted.minX
+      let right = painted.maxX - (room + island.width)
+      let bottom = painted.maxY - (geometry.topInset + island.height)
+      expect(min(left, right, bottom) > Metrics.shoulder, "\(name)应渲染出阴影")
+      expect(max(left, right, bottom) < room, "\(name)渲染画布应容得下整个阴影")
+      expect(
+        IslandPanelLayout.openHorizontalMargin > max(left, right),
+        "\(name)左右留白 \(IslandPanelLayout.openHorizontalMargin) 应大于阴影扩散 \(max(left, right))")
+      expect(
+        IslandPanelLayout.openBottomMargin > bottom,
+        "\(name)底部留白 \(IslandPanelLayout.openBottomMargin) 应大于阴影扩散 \(bottom)")
+    }
+  }
+
+  /// 图像中非全透明像素的包围矩形（左上角为原点）。
+  private static func paintedBounds(of image: CGImage) -> CGRect? {
+    let width = image.width
+    let height = image.height
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    guard
+      let context = CGContext(
+        data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    var minX = width, minY = height, maxX = -1, maxY = -1
+    for y in 0..<height {
+      for x in 0..<width where pixels[(y * width + x) * 4 + 3] > 0 {
+        minX = min(minX, x)
+        maxX = max(maxX, x)
+        minY = min(minY, y)
+        maxY = max(maxY, y)
+      }
+    }
+    guard maxX >= 0 else { return nil }
+    return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
   }
 
   /// 11. 验证药丸屏命中矩形、预热区、跨模式过渡规划与像素对齐零跳动。

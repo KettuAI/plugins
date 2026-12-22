@@ -1,53 +1,28 @@
-# 参与 Kettu Official Plugins 贡献
+# 参与 Kettu 官方插件
 
 [English](./CONTRIBUTING.md)
 
-感谢你帮助打磨 Kettu Official Plugins。
+这个仓库只放 Kettu 团队自己维护的官方插件（`@kettu-labs`），**不接收团队以外的 Pull Request**。
 
-## 如何参与
+你做的插件请放在自己的仓库里：代码归你管，什么时候发新版本由你定，并用你自己的 `@handle` 发布到 Kettu 市场。
 
-从 v0.2 起，本仓库正式欢迎社区提交 Pull Request、Bug 反馈与功能建议。**所有 Pull Request 均须经过维护者（`@Amigoer`）Code Review 批准且通过检查后才能合并。**
+## 发布你自己的插件
 
-- **Bug 反馈与功能建议**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/plugins/issues)。
-- **安全漏洞**：请通过 GitHub Security Advisories 私下报告，切勿在公开 Issue 或 PR 中披露。
-- **社区行为准则**：请遵守 [KettuAI 行为准则](https://github.com/KettuAI/.github/blob/main/CODE_OF_CONDUCT.md)。
+1. 为它建一个 GitHub 仓库。一个仓库可以放几个，每个各占一个文件夹。
+2. 按[开发新插件](./README.zh-CN.md#开发新插件)制作。
+3. 在 Kettu 里登录，打开**市场 › 发布**，选 **GitHub 仓库**，填仓库地址，比如 `owner/repo`，也可以是仓库里某个文件夹的链接。目前仓库需要是公开的；用电脑上的文件夹或 `.zip` 发布也可以。
+4. Kettu 会先检查文件，并让你看到条目页的样子，你确认后才会提交。带脚本的插件审核通过后才会上架。
 
-### 哪些 PR 受欢迎
+体积上限和检查内容见[发布指南](https://www.kettu.sh/zh-CN/docs/marketplace/publishing/)。
 
-- **Bug 修复与文档改进**：欢迎直接提 PR（如有对应 Issue 请关联）。
-- **新功能、UI 改动、协议/架构调整或引入新依赖**：**请先在 Issue 中讨论确认**（或认领带 `good first issue` / `help wanted` 标签的 Issue），获得维护者确认后再开始开发。未经讨论的大体量功能 PR 或无端重构可能会被礼貌关闭。
+原生插件（像灵动岛和远程桌面那样自带程序的）目前还不能由社区发布到市场，但你可以先在自己的仓库里开发。
 
-### Pull Request 提交流程
+## 在官方插件的基础上改
 
-1. Fork 本仓库，并从 **`dev`** 分支切出开发分支（切勿基于 `main`）。
-2. 保持改动聚焦于单个问题。
-3. 提交 PR 前在本地运行检查：
+你可以复制官方插件，在它的基础上改。沙箱插件用 [MIT 许可证](./LICENSE)；`dynamic-island/` 和 `remote-desktop/` 用 AGPL-3.0，基于它们做的东西也要用这个许可证。请保留许可证和版权声明，并换上你自己的名字和图标：Kettu 的名称和标志归 KettuAI 所有。
 
-   ```bash
-   npm run typecheck
-   npm test
-   ```
-4. 将 Pull Request 的目标分支设为 **`dev`**（不要向 `main` 提 PR；`main` 仅用于 `dev → main` 发版晋升）。PR 标题请使用英文 Conventional Commits 1.0.0（例如 `fix: handle empty payload gracefully`）。
-5. **签署 CLA**：首次提交 PR 时，机器人会在 PR 下贴出 [KettuAI 贡献者许可协议（CLA）](https://github.com/KettuAI/.github/blob/main/CLA.md) 链接。按评论指引回复那句英文确认语即可完成电子签署（同一仓库只需签一次）。
-6. **维护者审核合并**：外部 Fork 的 CI 需维护者批准后运行；所有 PR 均须通过必需检查并获得 `@Amigoer` 的 Approve 后才会以 Squash Merge 合入 `dev`。审批后若再次推送新提交，旧的 Approve 会自动失效并重新审核。
+## 反馈问题和建议
 
-### PR 评审硬性要求（社区 PR 必填）
-
-所有社区及外部 PR 在合并到 `dev` 或 `main` 之前，均须经过维护者（`@Amigoer`）评审同意。为方便直接按端到端效果高效评审，提交 PR 时必须满足以下两点：
-
-1. **涉及 UI 改动：必须附上修改前后的对比截图（或短录屏）**（如适用，需包含浅色与深色主题）。未提供前后对比视觉材料的 UI PR 无法进行评审。
-2. **涉及逻辑或行为改动：必须写清楚具体是怎么做的**——说明问题根因或需求背景、**核心实现思路**、影响范围以及**端到端实际验证结果**。
-
-### AI 辅助开发规范
-
-欢迎使用 Kettu 或任意编程助手辅助开发，但必须遵守以下底线：
-
-- 提交前必须亲自阅读、理解并在本地验证 diff 中的每一行改动。
-- 忽视仓库规范、未经实测的批量生成式低质 PR 会被直接关闭。
-- Commit 信息、PR 描述和代码注释保持简洁客观，不附带工具自动生成的署名尾巴。
-
-### 许可证、依赖与商标边界
-
-- **开源协议与 CLA**：本仓库采用 [MIT](./LICENSE) 许可。签署 [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) 后，你仍保留自己代码的著作权，同时向项目方授予开源及商业再授权所需的许可。
-- **第三方依赖与代码复用**：未经维护者在 Issue 中提前同意，禁止新增第三方依赖；新依赖与复用代码仅限 MIT / Apache-2.0 / BSD / ISC 等宽松商业友好协议，严禁搬运外部 GPL/AGPL 或无许可证代码。
-- **商标声明**：Kettu 名称、Logo 及官方品牌资产归 KettuAI 所有，修改后的衍生分发不得冒用官方名义。
+- **问题和建议**：用任意语言提 [Issue](https://github.com/KettuAI/plugins/issues)。报问题时请写清做了什么、出现了什么，以及 Kettu 版本和系统。
+- **安全问题**：请通过 GitHub Security Advisories 私下报告，不要写在公开的 Issue 里。
+- **行为准则**：请遵守 [KettuAI 行为准则](https://github.com/KettuAI/.github/blob/main/CODE_OF_CONDUCT.md)。

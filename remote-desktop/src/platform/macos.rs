@@ -423,15 +423,27 @@ impl VideoToolboxH264Encoder {
 
 impl Drop for VideoToolboxH264Encoder {
     fn drop(&mut self) {
-        // Destroy VTCompressionSession FIRST (`VTCompressionSessionInvalidate` drains all active
-        // callbacks before returning), THEN drop `ctx_ptr`.
+        // Fence callbacks and invalidate VTCompressionSession FIRST (while VTH264Encoder is still
+        // strongly retained outside `deinit`), guaranteeing no further callbacks can access
+        // `ctx_ptr`, THEN reclaim `ctx_ptr` and release any un-emitted async in-flight slots.
         if !self.handle.is_null() {
             unsafe { kettu_rd_macos_vt_destroy(self.handle) };
             self.handle = std::ptr::null_mut();
         }
         if !self.ctx_ptr.is_null() {
-            unsafe { drop(Box::from_raw(self.ctx_ptr)) };
+            let ctx = unsafe { Box::from_raw(self.ctx_ptr) };
             self.ctx_ptr = std::ptr::null_mut();
+            if let VtOutputSink::Async { tx, pending_meta } = &ctx.sink {
+                let mut guard = pending_meta.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                for (_, meta) in guard.drain() {
+                    let _ = tx.send(AsyncEncodedOutput {
+                        frame: None,
+                        meta,
+                        encoded_at: now,
+                    });
+                }
+            }
         }
     }
 }
@@ -1258,5 +1270,203 @@ mod tests {
         assert!(jpg.len() > 200);
         assert_eq!(&jpg[0..2], &[0xFF, 0xD8]);
         assert_eq!(&jpg[jpg.len() - 2..], &[0xFF, 0xD9]);
+    }
+
+    #[test]
+    fn macos_videotoolbox_rapid_async_encode_and_immediate_drop_never_crashes() {
+        use std::collections::HashSet;
+
+        // Null-handle teardown must always be a safe no-op.
+        unsafe {
+            kettu_rd_macos_vt_destroy(std::ptr::null_mut());
+            kettu_rd_macos_capture_destroy(std::ptr::null_mut());
+        }
+
+        // Stress-tests tearing down VTH264Encoder while async VideoToolbox frames are actively
+        // in-flight on com.apple.coremedia.sharedRootQueue (reproduces KettuAI/plugins#70).
+        let resolutions = [(640u32, 360u32), (1280u32, 720u32), (320u32, 180u32)];
+        let frames_by_res: Vec<Vec<Arc<CapturedFrame>>> = resolutions
+            .iter()
+            .map(|&(w, h)| {
+                let stride = (w as usize) * 4;
+                (0..6u32)
+                    .map(|tick| {
+                        CapturedFrame::from_bgra(
+                            synthetic_bgra(w, h, tick + 1),
+                            w,
+                            h,
+                            stride,
+                            (tick as u64 + 1) * 33_333,
+                            false,
+                            Some(true),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // 1. Sequential rapid create -> burst async submit -> immediate drop across resolutions.
+        for cycle in 0..40usize {
+            let res_idx = cycle % resolutions.len();
+            let (w, h) = resolutions[res_idx];
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let Some(mut vt) = VideoToolboxH264Encoder::new(w, h, 60, 2_000_000, Some(tx)) else {
+                continue;
+            };
+
+            let mut submitted_ts = HashSet::new();
+            for (i, frame) in frames_by_res[res_idx].iter().enumerate() {
+                if i == 2 {
+                    vt.update_bitrate(1_000_000 + (cycle as u32 % 4) * 500_000);
+                }
+                let meta = FrameEncodeMeta {
+                    width: w,
+                    height: h,
+                    display_index: 0,
+                    timestamp_us: frame.timestamp_us,
+                    cursor_included: false,
+                    emit_config: i == 0,
+                    is_refinement: false,
+                    captured_at: Instant::now(),
+                    encode_started_at: Instant::now(),
+                };
+                if vt
+                    .submit_captured(
+                        frame,
+                        EncodeOptions {
+                            force_keyframe: i == 0,
+                            quality_refine: i == 4,
+                        },
+                        meta,
+                    )
+                    .is_ok()
+                {
+                    submitted_ts.insert(frame.timestamp_us);
+                }
+            }
+
+            // Drop immediately without awaiting callbacks so VTCompressionSessionInvalidate races
+            // directly against in-flight VideoToolbox background encoding threads.
+            drop(vt);
+
+            let mut received_ts = HashSet::new();
+            let mut received_count = 0usize;
+            while let Ok(out) = rx.try_recv() {
+                received_count += 1;
+                assert!(
+                    received_ts.insert(out.meta.timestamp_us),
+                    "cycle {cycle}: duplicate AsyncEncodedOutput for timestamp {}",
+                    out.meta.timestamp_us
+                );
+            }
+            assert_eq!(
+                received_count,
+                submitted_ts.len(),
+                "cycle {cycle}: every submitted async frame must emit exactly one AsyncEncodedOutput so in_flight never leaks"
+            );
+            assert_eq!(received_ts, submitted_ts);
+        }
+
+        // 2. Concurrent multi-threaded create/encode/drop stress across shared CoreMedia queues.
+        let mut handles = Vec::new();
+        for worker in 0..4usize {
+            let w = 640u32;
+            let h = 360u32;
+            let stride = (w as usize) * 4;
+            let frames: Vec<Arc<CapturedFrame>> = (0..5u32)
+                .map(|tick| {
+                    CapturedFrame::from_bgra(
+                        synthetic_bgra(w, h, tick + worker as u32 * 10 + 1),
+                        w,
+                        h,
+                        stride,
+                        (tick as u64 + 1) * 33_333,
+                        false,
+                        Some(true),
+                    )
+                })
+                .collect();
+            handles.push(std::thread::spawn(move || {
+                for cycle in 0..15usize {
+                    let (tx, mut rx) = mpsc::unbounded_channel();
+                    let Some(mut vt) =
+                        VideoToolboxH264Encoder::new(w, h, 60, 1_500_000, Some(tx))
+                    else {
+                        continue;
+                    };
+                    let mut submitted_ts = HashSet::new();
+                    for (i, frame) in frames.iter().enumerate() {
+                        let meta = FrameEncodeMeta {
+                            width: w,
+                            height: h,
+                            display_index: 0,
+                            timestamp_us: frame.timestamp_us,
+                            cursor_included: false,
+                            emit_config: i == 0,
+                            is_refinement: false,
+                            captured_at: Instant::now(),
+                            encode_started_at: Instant::now(),
+                        };
+                        if vt
+                            .submit_captured(
+                                frame,
+                                EncodeOptions {
+                                    force_keyframe: i == 0,
+                                    quality_refine: false,
+                                },
+                                meta,
+                            )
+                            .is_ok()
+                        {
+                            submitted_ts.insert(frame.timestamp_us);
+                        }
+                    }
+                    drop(vt);
+
+                    let mut received_ts = HashSet::new();
+                    let mut received_count = 0usize;
+                    while let Ok(out) = rx.try_recv() {
+                        received_count += 1;
+                        assert!(
+                            received_ts.insert(out.meta.timestamp_us),
+                            "worker {worker} cycle {cycle}: duplicate AsyncEncodedOutput"
+                        );
+                    }
+                    assert_eq!(
+                        received_count,
+                        submitted_ts.len(),
+                        "worker {worker} cycle {cycle}: every submitted async frame must be accounted for on drop"
+                    );
+                    assert_eq!(received_ts, submitted_ts);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("concurrent VT teardown worker panicked");
+        }
+
+        // 3. Rapid sync-mode resolution recreate cycles (mimics display switch / ABR reconfigure).
+        for &(w, h) in &resolutions {
+            let stride = (w as usize) * 4;
+            let f1 = synthetic_bgra(w, h, 1);
+            let f2 = synthetic_bgra(w, h, 2);
+            if let Some(mut vt) = VideoToolboxH264Encoder::new(w, h, 30, 1_200_000, None) {
+                let key = vt
+                    .encode_bgra(&f1, w, h, stride, 1_000, true)
+                    .expect("sync keyframe")
+                    .expect("sync keyframe output");
+                assert!(key.is_keyframe);
+                vt.update_bitrate(800_000);
+                let delta = vt
+                    .encode_bgra(&f2, w, h, stride, 34_333, false)
+                    .expect("sync delta")
+                    .expect("sync delta output");
+                assert!(!delta.is_keyframe);
+                drop(vt);
+            }
+        }
+
+        // Brief settle window ensuring no stray async callback accesses freed Rust contexts.
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

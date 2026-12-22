@@ -75,13 +75,13 @@ Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过�
 
 ## 开发新插件
 
-1. 在仓库根目录创建小写命名的插件文件夹，内含 `plugin.json` 与简短的纯文本 `README.md`（商店详情页按纯文本渲染，插件目录内的 README 请不要使用 Markdown 语法）。
+1. 在你自己的仓库里创建小写命名的插件文件夹，内含 `plugin.json` 与简短的纯文本 `README.md`（商店详情页按纯文本渲染，插件目录内的 README 请不要使用 Markdown 语法）。
 2. 在 `plugin.json` 中遵循 Agent Plugins 规范，并在 `extensions["sh.kettu"]` 下声明 `format: 1`、`category`（`bots` / `development` / `notifications` 等）、入口脚本（`./sh.kettu/main.js`）、`api: 1`、配置项、工具、面板、通知渠道、`botChannels` 与最小权限集（`network:` 仅填写必要域名），所有标题与描述均需同时提供 `en` 与 `zh-CN`。
 3. 在单个 JavaScript 文件（不超过 256 KiB）中通过全局 `kettu` 对象编写逻辑，文件顶部添加 `// @ts-check`。脚本运行在 QuickJS WebAssembly 沙箱中，无本地文件、Shell 与任意网络访问权限，也没有 `URL`、`TextEncoder`、`btoa`、`crypto` 等全局对象；可直接调用零权限宿主原语 `kettu.call('random.bytes', length)`、`crypto.sha256`、`crypto.hmacSha256`、`encoding.base64Encode` 与 `encoding.base64Decode`。
-4. 运行 `npm run typecheck` 核对类型定义；`types/index.d.ts` 同步自 Kettu 主仓库的 [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api)（MIT 许可）。
-5. 在 `test/` 下使用 `node:test` 配合假 `kettu` 测试框架编写单测，运行 `npm test` 验证。
+4. 把 `types/index.d.ts` 复制到你的仓库里，用它核对类型；它同步自 Kettu 主仓库的 [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api)（MIT 许可）。
+5. 用 `node:test` 编写单测。本仓库 `test-support/harness.mjs` 里的假 `kettu` 是 MIT 许可，可以直接复制过去用。
 6. 在 Kettu 应用内验证：让 Agent 对目录运行 `marketplace_check`，或通过 **Marketplace › Installed › Plugins › Add plugin** 从本地文件夹加载试跑。
-7. 提交 Pull Request。
+7. 从你自己的 GitHub 仓库发布：在 Kettu 里打开**市场 › 发布**，选 **GitHub 仓库**，填上地址。本仓库不接收新插件，也不接收外部 Pull Request，详见[参与说明](./CONTRIBUTING.zh-CN.md)。
 
 ## 开源生态
 
@@ -97,7 +97,7 @@ Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过�
 
 ## 社区与参与贡献
 
-- **问题与投稿**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/plugins/issues/new) 或 Pull Request。
+- **问题与建议**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/plugins/issues/new)。本仓库不接收外部 Pull Request，详见[参与说明](./CONTRIBUTING.zh-CN.md)。
 - **用户交流群**：加入 [Discord（`kettu.sh/discord`）](https://kettu.sh/discord)、[Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
 
 <a id="许可证"></a>
