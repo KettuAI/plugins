@@ -2053,3 +2053,109 @@ test('discord-bot: resumes after heartbeat timeout and stops cleanly on disallow
   assert.match(last.detail, /Message Content Intent/)
   assert.equal(plugin.pendingTimers(), 0, 'fatal close code schedules no reconnect')
 })
+
+// --- Long replies ---------------------------------------------------------------------------
+
+const LONG_REPLIES = {
+  'telegram-bot': {
+    channel: 'telegram',
+    max: 3900,
+    cut: 3900,
+    credentials: { botToken: 'tok-a' },
+    fetch: telegram,
+    sent: (r) => (r.url.endsWith('/sendMessage') ? r.body.text : null),
+  },
+  'feishu-bot': {
+    channel: 'feishu',
+    max: 3600,
+    cut: 3600,
+    credentials: { appId: 'cli_dev', appSecret: 'sec_dev' },
+    fetch: feishu,
+    sent: (r) => (r.body?.msg_type === 'interactive' ? JSON.parse(r.body.content).body.elements[0].content : null),
+  },
+  'discord-bot': {
+    channel: 'discord',
+    max: 1900,
+    cut: 1892,
+    credentials: { botToken: 'dc-tok-a' },
+    fetch: discord,
+    sent: (r) => (r.method === 'POST' && r.url.endsWith('/messages') ? r.body.content : null),
+  },
+}
+
+for (const [name, want] of Object.entries(LONG_REPLIES)) {
+  const sendLong = async (body) => {
+    const plugin = loadPlugin(name, { credentials: { c1: want.credentials }, fetch: want.fetch() })
+    await plugin.emit('botChannel.reply', replyEvent({ channel: want.channel, connection: 'c1', chatId: '777', payload: { body } }))
+    const parts = plugin.requests.map(want.sent).filter((part) => part !== null)
+    for (const part of parts) {
+      assert.ok(part.length > 0 && part.length <= want.max, `a part has ${part.length} characters`)
+      assert.ok(part.isWellFormed(), 'a part holds half an emoji')
+    }
+    return parts
+  }
+
+  test(`${name}: long replies are never cut inside an emoji`, async () => {
+    for (const emoji of ['🦊', '👍🏽', '❤️', '1️⃣', '🇨🇳', '👨‍👩‍👧']) {
+      for (let before = 1; before < emoji.length; before++) {
+        const start = 'a'.repeat(want.cut - before)
+        const body = `${start}${emoji}${'b'.repeat(30)}`
+        assert.deepEqual(await sendLong(body), [start, body.slice(start.length)], `${emoji} cut after ${before}`)
+      }
+    }
+    // Flags in a row: the cut falls between two flags, not between the halves of one.
+    const flags = `a${'🇨🇳'.repeat(1500)}`
+    const parts = await sendLong(flags)
+    assert.equal(parts.join(''), flags)
+    for (const part of parts) assert.match(part, /^a?(?:🇨🇳)+$/u)
+  })
+
+  test(`${name}: the parts of a long reply join back into it, whatever it holds`, async () => {
+    const bodies = [
+      `👨${'\u200d👩'.repeat(3000)}`, // one sequence longer than a whole message
+      `a${'\u0301'.repeat(9000)}`,
+      `a${'🦊'.repeat(4000)}`,
+      'word '.repeat(2000).trim(),
+      `${'x'.repeat(want.cut)}\n\n${'y'.repeat(40)}`,
+      Array.from({ length: 400 }, (_, i) => `${i}. 🦊 line${i % 7 === 0 ? '\n' : ''}\n    indented`).join('\n'),
+    ]
+    for (const body of bodies) {
+      const parts = await sendLong(body)
+      assert.ok(parts.length > 1)
+      assert.equal(parts.join(''), body)
+    }
+    // The platforms refuse a message of only whitespace, so none is sent.
+    const blank = await sendLong(`a${' '.repeat(want.max * 3)}b`)
+    assert.ok(blank.every((part) => part.trim() !== ''))
+    assert.equal(blank.join('').replaceAll(' ', ''), 'ab')
+  })
+}
+
+test('discord-bot: a code block cut at an emoji still closes and reopens within the limit', async () => {
+  const sendCode = async (body) => {
+    const plugin = loadPlugin('discord-bot', { credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord() })
+    await plugin.emit('botChannel.reply', replyEvent({ channel: 'discord', connection: 'c1', chatId: '777', payload: { body } }))
+    const parts = plugin.requests.map(LONG_REPLIES['discord-bot'].sent).filter((part) => part !== null)
+    for (const part of parts) {
+      assert.ok(part.length <= 1900 && part.isWellFormed())
+      assert.ok(part.startsWith('```') && part.endsWith('\n```'))
+    }
+    return parts
+  }
+  for (const pad of ['', 'x']) {
+    const code = `${pad}${'🦊'.repeat(2500)}`
+    const parts = await sendCode(`\`\`\`ts\n${code}\n\`\`\``)
+    assert.ok(parts.length > 2)
+    assert.equal(parts.map((part) => part.slice('```ts\n'.length, -'\n```'.length)).join(''), code)
+  }
+  // Indentation at a cut stays, and a language name of any length leaves room for the code.
+  const lines = '    indented 🦊\n'.repeat(300)
+  const parts = await sendCode(`\`\`\`py\n${lines}\`\`\``)
+  assert.equal(parts.map((part) => part.slice('```py\n'.length, -'```'.length)).join(''), lines)
+  const plugin = loadPlugin('discord-bot', { credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord() })
+  const body = `\`\`\`${'l'.repeat(1850)}\n${'x'.repeat(5000)}\n\`\`\``
+  await plugin.emit('botChannel.reply', replyEvent({ channel: 'discord', connection: 'c1', chatId: '777', payload: { body } }))
+  const long = plugin.requests.map(LONG_REPLIES['discord-bot'].sent).filter((part) => part !== null)
+  assert.ok(long.every((part) => part.length <= 1900))
+  assert.equal(long.join('').replaceAll(/[^x]/g, '').length, 5000)
+})

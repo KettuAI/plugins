@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import {
   buildAndSignChannelManifest,
   CHANNEL_MANIFEST_SIGNING_DOMAIN,
@@ -111,6 +112,48 @@ test('remote-desktop native-plugin.json and Cargo.toml metadata stay in sync', (
   assert.ok(protoMatch, 'stdio.rs must define PLUGIN_PROTOCOL_VERSION')
   const proto = Number(protoMatch[1])
   assert.ok(proto >= meta.minProtocolVersion && proto <= meta.maxProtocolVersion)
+})
+
+test('remote-desktop build script runs when started directly, on Node with and without import.meta.main', () => {
+  // Takes `import.meta.main` away from the script, as on Node before 22.18.
+  const hook = `export async function load(url, context, next) {
+    const loaded = await next(url, context)
+    if (!url.endsWith('/build.mjs')) return loaded
+    return { ...loaded, source: 'import.meta.main = undefined;' + Buffer.from(loaded.source).toString('utf8') }
+  }`
+  const asUrl = (code) => `data:text/javascript,${encodeURIComponent(code)}`
+  const register = asUrl(`import { register } from 'node:module'; register(${JSON.stringify(asUrl(hook))})`)
+  const run = (flags, ...args) => spawnSync(process.execPath, [...flags, ...args], { encoding: 'utf8' })
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'kettu-rd-build-'))
+  try {
+    const script = path.join(RD_DIR, 'build.mjs')
+    const linkedDir = path.join(dir, 'linked dir')
+    symlinkSync(RD_DIR, linkedDir, 'junction')
+    const entries = [script, path.join(linkedDir, 'build.mjs')]
+    if (process.platform !== 'win32') {
+      const linkedFile = path.join(dir, 'linked-build.mjs')
+      symlinkSync(script, linkedFile)
+      entries.push(linkedFile)
+    }
+    const importer = path.join(dir, 'importer.mjs')
+    writeFileSync(importer, `await import(${JSON.stringify(pathToFileURL(script).href)})\nconsole.log('imported')\n`)
+
+    for (const flags of [[], ['--import', register]]) {
+      const node = flags.length > 0 ? 'without import.meta.main' : 'as is'
+      for (const entry of entries) {
+        const res = run(flags, entry)
+        assert.equal(res.status, 2, `${node}: ${entry}\n${res.stderr}`)
+        assert.match(res.stderr, /^usage: node build\.mjs /m)
+      }
+      const imported = run(flags, importer)
+      assert.equal(imported.status, 0, imported.stderr)
+      assert.equal(imported.stdout.trim(), 'imported')
+      assert.equal(imported.stderr, '', `${node}: importing the script must not run it`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('remote-desktop channel manifest builder signs multi-platform darwin + win32 entries with Ed25519', () => {
