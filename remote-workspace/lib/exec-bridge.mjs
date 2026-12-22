@@ -93,6 +93,26 @@ function splitSafeArgs(command) {
   return args
 }
 
+/**
+ * How to hand a full shell command to the system shell.
+ *
+ * On Windows the command goes to `cmd.exe` untouched: Node would otherwise escape its quotes as
+ * `\"`, which `cmd.exe` does not understand. `/s` makes `cmd.exe` remove only the outer pair of
+ * quotes added here, so quoted program paths and arguments keep their own.
+ * @param {string} command
+ * @param {NodeJS.Platform} platform
+ */
+export function shellInvocation(command, platform) {
+  if (platform === 'win32') {
+    return {
+      file: 'cmd.exe',
+      args: ['/s', '/c', `"${command}"`],
+      options: { windowsVerbatimArguments: true },
+    }
+  }
+  return { file: '/bin/sh', args: ['-lc', command], options: {} }
+}
+
 export class LocalExecBridge {
   /**
    * @param {{
@@ -149,8 +169,9 @@ export class LocalExecBridge {
             shell: false,
           })
         } else {
-          const isWin = process.platform === 'win32'
-          child = spawn(isWin ? 'cmd.exe' : '/bin/sh', isWin ? ['/c', command] : ['-lc', command], {
+          const { file, args, options } = shellInvocation(command, process.platform)
+          child = spawn(file, args, {
+            ...options,
             cwd: targetCwd,
             stdio: ['ignore', 'pipe', 'pipe'],
           })

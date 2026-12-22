@@ -353,6 +353,77 @@ function commandAfterMention(text, botName) {
   return CONTROL_COMMAND.test(rest) ? rest : text
 }
 
+/**
+ * Whether a character only continues the one before it: a joiner, a variation selector, a skin
+ * tone, a combining mark or a tag. Spelled out because the sandbox has no `Intl.Segmenter`.
+ * @param {number} code
+ */
+function continuesCharacter(code) {
+  return (
+    code === 0x200d ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    (code >= 0x1f3fb && code <= 0x1f3ff) ||
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xe0020 && code <= 0xe007f)
+  )
+}
+
+/** @param {string} text @param {number} at */
+function splitsSurrogatePair(text, at) {
+  const before = text.charCodeAt(at - 1)
+  const after = text.charCodeAt(at)
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+}
+
+/** Whether a cut at `at` would go through an emoji. @param {string} text @param {number} at */
+function splitsEmoji(text, at) {
+  if (splitsSurrogatePair(text, at)) return true
+  if (text.charCodeAt(at - 1) === 0x200d) return true
+  const next = text.codePointAt(at) ?? 0
+  if (continuesCharacter(next)) return true
+  if (next < 0x1f1e6 || next > 0x1f1ff) return false
+  // Two regional indicators make a flag, so a cut may only follow an even number of them.
+  let indicators = 0
+  for (let i = at - 2; i >= 0; i -= 2) {
+    const code = text.codePointAt(i) ?? 0
+    if (code < 0x1f1e6 || code > 0x1f1ff) break
+    indicators++
+  }
+  return indicators % 2 === 1
+}
+
+/**
+ * The last place at or before `max` to cut a longer text without splitting an emoji. A sequence
+ * that does not fit by itself is cut between its code points. Always more than 0.
+ * @param {string} text @param {number} max
+ */
+function hardCut(text, max) {
+  let cut = max
+  while (cut > 0 && splitsEmoji(text, cut)) cut--
+  if (cut > 0) return cut
+  return splitsSurrogatePair(text, max) ? max - 1 : max
+}
+
+/**
+ * Where to cut a text longer than `max`: after a blank line, else after a line, else anywhere. The
+ * newline stays with the part before it, so the parts join back into the text.
+ * @param {string} text @param {number} max
+ */
+function cutPoint(text, max) {
+  const paragraph = text.lastIndexOf('\n\n', max - 2) + 2
+  if (paragraph >= max * 0.4) return paragraph
+  const line = text.lastIndexOf('\n', max - 1) + 1
+  if (line >= max * 0.4) return line
+  return hardCut(text, max)
+}
+
+/** Drops parts of only whitespace, which the platform refuses. @param {string[]} chunks */
+function sendable(chunks) {
+  const parts = chunks.filter((chunk) => chunk.trim() !== '')
+  return parts.length > 0 ? parts : ['']
+}
+
 /** @param {string} text @param {number} maxChars */
 function splitChunks(text, maxChars) {
   if (text.length <= maxChars) return [text]
@@ -360,14 +431,12 @@ function splitChunks(text, maxChars) {
   const chunks = []
   let rest = text
   while (rest.length > maxChars) {
-    let cut = rest.lastIndexOf('\n\n', maxChars)
-    if (cut < maxChars * 0.4) cut = rest.lastIndexOf('\n', maxChars)
-    if (cut < maxChars * 0.4) cut = maxChars
-    chunks.push(rest.slice(0, cut).trimEnd())
-    rest = rest.slice(cut).trimStart()
+    const cut = cutPoint(rest, maxChars)
+    chunks.push(rest.slice(0, cut))
+    rest = rest.slice(cut)
   }
-  if (rest.length > 0) chunks.push(rest)
-  return chunks
+  chunks.push(rest)
+  return sendable(chunks)
 }
 
 /** @param {unknown} error */
