@@ -26,6 +26,9 @@ struct ScreenCutoutSnapshot: Equatable {
   let isBuiltIn: Bool
   let hardwareModel: String?
 
+  /// 菜单栏占用的高度；菜单栏自动隐藏或不在此屏时为 0。
+  var menuBarHeight: CGFloat { max(0, frame.maxY - visibleFrame.maxY) }
+
   init(
     frame: CGRect,
     visibleFrame: CGRect,
@@ -44,6 +47,19 @@ struct ScreenCutoutSnapshot: Equatable {
     self.hasMultiTouch = hasMultiTouch
     self.isBuiltIn = isBuiltIn
     self.hardwareModel = hardwareModel
+  }
+}
+
+/// 选择灵动岛所在屏幕（纯逻辑，便于独立单测）。
+enum IslandScreenChoice {
+  /// 只要带挖孔的内建屏在线就固定在它上面；合盖后系统会把内建屏移出屏幕列表，此时与没有内建挖孔屏一样
+  /// 跟随活动屏幕，活动屏幕未知时取菜单栏主屏（列表首个）。
+  static func index(in screens: [ScreenCutoutSnapshot], active: Int?) -> Int? {
+    if let builtIn = screens.firstIndex(where: { $0.isBuiltIn && $0.safeAreaTop > 0 }) {
+      return builtIn
+    }
+    if let active, screens.indices.contains(active) { return active }
+    return screens.indices.first
   }
 }
 
@@ -99,10 +115,12 @@ struct IslandGeometry: Equatable {
 
   /// 根据 `safeAreaTop` 与可选辅助区顶隙，推算药丸胶囊的顶部悬空间隙与胶囊高度，
   /// 确保胶囊完整覆盖 `[topInset, safeAreaTop]` 物理摄像头区域且高度不低于 `Metrics.pillMinHeight`。
+  /// 内建屏菜单栏高于安全区时，胶囊下沿延伸到菜单栏下沿，避免露出系统灵动岛的下边缘；顶隙不受影响。
   static func pillBandMetrics(
-    safeAreaTop: CGFloat,
+    screen: ScreenCutoutSnapshot,
     auxTopGap: CGFloat
   ) -> (topInset: CGFloat, bandHeight: CGFloat) {
+    let safeAreaTop = screen.safeAreaTop
     let maxAllowedInset = max(0, safeAreaTop - Metrics.pillMinHeight)
     let topInset: CGFloat
     if auxTopGap >= 2 {
@@ -112,7 +130,8 @@ struct IslandGeometry: Equatable {
       let clamped = max(Metrics.pillMinTopInset, min(Metrics.pillMaxTopInset, ideal))
       topInset = min(maxAllowedInset, clamped)
     }
-    let bandHeight = max(Metrics.pillMinHeight, safeAreaTop - topInset)
+    let bottom = screen.isBuiltIn ? max(safeAreaTop, screen.menuBarHeight) : safeAreaTop
+    let bandHeight = max(Metrics.pillMinHeight, bottom - topInset)
     return (topInset, bandHeight)
   }
 
@@ -124,7 +143,7 @@ struct IslandGeometry: Equatable {
     pillPreview: Bool = false
   ) -> (geometry: IslandGeometry, anchorTop: CGPoint) {
     let frame = screen.frame
-    let menuBar = max(0, frame.maxY - screen.visibleFrame.maxY)
+    let menuBar = screen.menuBarHeight
     let rawPhysicalCutout: (width: CGFloat, centerX: CGFloat, auxTopGap: CGFloat)? = {
       guard screen.safeAreaTop > 0,
         let left = screen.auxiliaryTopLeft,
@@ -141,7 +160,7 @@ struct IslandGeometry: Equatable {
     if pillPreview {
       if let phys = rawPhysicalCutout {
         let (topInset, bandHeight) = pillBandMetrics(
-          safeAreaTop: screen.safeAreaTop, auxTopGap: phys.auxTopGap)
+          screen: screen, auxTopGap: phys.auxTopGap)
         let maxHeight = max(120, (frame.height * Metrics.maxHeightShare - topInset).rounded())
         let geometry = IslandGeometry(
           cutout: .pill, cutoutWidth: phys.width, bandHeight: bandHeight, topInset: topInset,
@@ -180,7 +199,7 @@ struct IslandGeometry: Equatable {
       }
       if isPill {
         let (topInset, bandHeight) = pillBandMetrics(
-          safeAreaTop: screen.safeAreaTop, auxTopGap: phys.auxTopGap)
+          screen: screen, auxTopGap: phys.auxTopGap)
         let maxHeight = max(120, (frame.height * Metrics.maxHeightShare - topInset).rounded())
         let geometry = IslandGeometry(
           cutout: .pill, cutoutWidth: phys.width, bandHeight: bandHeight, topInset: topInset,
