@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { loadPlugin } from '../test-support/harness.mjs'
 
@@ -57,7 +60,7 @@ const TG_BOTS = {
 }
 
 /** A fake Telegram API: each token has its own queue of update batches. */
-function telegram({ updates = {}, webhook = {}, failPoll = {}, documents = {}, reactions = true } = {}) {
+function telegram({ updates = {}, webhook = {}, failPoll = {}, documents = {}, reactions = true, refuse = [] } = {}) {
   const queues = Object.fromEntries(Object.entries(updates).map(([token, batches]) => [token, [...batches]]))
   return (req) => {
     const file = /^https:\/\/api\.telegram\.org\/file\/bot([^/]+)\/(.+)$/.exec(req.url)
@@ -67,6 +70,9 @@ function telegram({ updates = {}, webhook = {}, failPoll = {}, documents = {}, r
     const [, token, method, query = ''] = match
     const me = TG_BOTS[token]
     if (!me) return { status: 401, body: { ok: false, error_code: 401, description: 'Unauthorized' } }
+    if (refuse.includes(method)) {
+      return { status: 400, body: { ok: false, error_code: 400, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' } }
+    }
     if (method === 'getMe') return { body: { ok: true, result: { ...me, is_bot: true } } }
     if (method === 'getWebhookInfo') return { body: { ok: true, result: { url: webhook[token] ?? '' } } }
     if (method === 'getUpdates') {
@@ -399,7 +405,7 @@ const FS_APPS = {
   cli_ops: { secret: 'sec_ops', token: 't-ops', name: 'Ops Assistant', openId: 'ou_bot_ops' },
 }
 
-function feishu({ parent, reactions = true } = {}) {
+function feishu({ parent, reactions = true, chats = {}, refuse = [] } = {}) {
   return (req) => {
     const path = req.url.replace(/^https:\/\/open\.(feishu\.cn|larksuite\.com)/, '')
     if (path === '/open-apis/auth/v3/tenant_access_token/internal') {
@@ -419,6 +425,13 @@ function feishu({ parent, reactions = true } = {}) {
     if (path.startsWith('/open-apis/contact/v3/users/')) return { body: { code: 41050, msg: 'no user authority' } }
     if (path.startsWith('/open-apis/im/v1/chats/oc_group/members')) {
       return { body: { code: 0, data: { items: [{ member_id: 'ou_bob', name: 'Bob Li' }], has_more: false } } }
+    }
+    const chat = /^\/open-apis\/im\/v1\/chats\/([^/?]+)$/.exec(path)
+    if (chat && chats[chat[1]]) return { body: { code: 0, data: chats[chat[1]] } }
+    const upload = /^\/open-apis\/im\/v1\/(image|file)s$/.exec(path)?.[1]
+    if (upload) {
+      if (refuse.includes(upload)) return { status: 400, body: { code: 234011, msg: "Can't recognize the image format." } }
+      return { body: { code: 0, msg: 'success', data: { [`${upload}_key`]: `${upload}_${req.upload.name}` } } }
     }
     if (path === '/open-apis/im/v1/chats/oc_group') return { body: { code: 0, data: { name: 'Release war room' } } }
     if (path === '/open-apis/im/v1/messages/om_parent') return parent ? { body: { code: 0, data: { items: [parent] } } } : { body: { code: 230002 } }
@@ -1570,7 +1583,7 @@ const DC_BOTS = {
   'dc-user-tok': { id: '300003', username: 'not_a_bot', discriminator: '0', bot: false },
 }
 
-function discord({ channels = {}, attachments = {}, reactions = true, rateLimitOnce = false } = {}) {
+function discord({ channels = {}, attachments = {}, reactions = true, rateLimitOnce = false, attach = true } = {}) {
   let limited = rateLimitOnce
   return (req) => {
     if (req.download) {
@@ -1597,6 +1610,7 @@ function discord({ channels = {}, attachments = {}, reactions = true, rateLimitO
       return reactions ? { status: 204, body: '' } : { status: 403, body: { message: 'Missing Permissions' } }
     }
     if (/^\/channels\/[^/]+\/messages$/.test(path) && req.method === 'POST') {
+      if (req.upload && !attach) return { status: 403, body: { message: 'Missing Permissions', code: 50013 } }
       if (limited) {
         limited = false
         return { status: 429, headers: { 'retry-after': '0.3' }, body: { message: 'You are being rate limited.', retry_after: 0.3 } }
@@ -2158,4 +2172,680 @@ test('discord-bot: a code block cut at an emoji still closes and reopens within 
   const long = plugin.requests.map(LONG_REPLIES['discord-bot'].sent).filter((part) => part !== null)
   assert.ok(long.every((part) => part.length <= 1900))
   assert.equal(long.join('').replaceAll(/[^x]/g, '').length, 5000)
+})
+
+// --- Sessions, roles and files --------------------------------------------------------------
+
+const CHART = { name: 'chart.png', mimeType: 'image/png', kind: 'image', bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]) }
+const REPORT = { name: 'report.pdf', mimeType: 'application/pdf', kind: 'file', bytes: Buffer.from('%PDF-1.7') }
+
+/** Sends a reply with files the way Kettu does: lent until the plugin is done with it. */
+const replyWithFiles = (plugin, files, { payload, ...fields }) =>
+  plugin.lend(files, (refs) =>
+    plugin.emit('botChannel.reply', replyEvent({ connection: 'c1', ...fields, payload: { ...payload, files: refs } })),
+  )
+
+const uploads = (plugin) => plugin.requests.filter((request) => request.upload)
+
+/** What a message told Kettu about its session and its sender. */
+const about = ({ key, keyTitle, role, fromBot }) => ({ key, keyTitle, role, fromBot })
+
+const forum = { ...group, id: -1002, is_forum: true }
+const inTopic = (id, fields) =>
+  tgMessage({ chat: forum, is_topic_message: true, message_thread_id: id, ...fields })
+
+test('telegram-bot: each forum topic is a session with its name, other groups and private chats give no key', async () => {
+  const root = (id, name) => ({ message_id: id, chat: forum, from: { id: 5, first_name: 'Eve' }, forum_topic_created: { name } })
+  const plugin = loadPlugin('telegram-bot', {
+    roles: true,
+    credentials: { c1: { botToken: 'tok-a' } },
+    fetch: telegram({
+      updates: {
+        'tok-a': [
+          [
+            { update_id: 1, message: inTopic(40, { message_id: 41, text: '@dev_kettu_bot ship it', reply_to_message: root(40, 'Deploys') }) },
+            { update_id: 2, message: inTopic(60, { message_id: 60, forum_topic_created: { name: 'Hiring' } }) },
+            // Renaming tells the new name; the first message of a topic keeps the old one.
+            { update_id: 3, message: inTopic(40, { message_id: 61, forum_topic_edited: { name: 'Releases' } }) },
+            {
+              update_id: 4,
+              message: inTopic(60, {
+                message_id: 62,
+                text: '@dev_kettu_bot draft the ad',
+                reply_to_message: { message_id: 59, chat: forum, from: { id: 5, first_name: 'Eve' }, text: 'we need one' },
+              }),
+            },
+            { update_id: 5, message: inTopic(40, { message_id: 63, text: '/status', reply_to_message: root(40, 'Deploys') }) },
+            { update_id: 6, message: tgMessage({ message_id: 64, chat: forum, text: '@dev_kettu_bot in General' }) },
+            { update_id: 7, message: tgMessage({ message_id: 65, chat: group, message_thread_id: 7, text: '@dev_kettu_bot in a reply chain' }) },
+            { update_id: 8, message: tgMessage({ message_id: 66, is_topic_message: true, message_thread_id: 9, text: 'in private' }) },
+          ],
+        ],
+      },
+    }),
+  })
+  await plugin.emit('botChannel.start', { channel: 'telegram', connection: ref('c1') })
+  await plugin.advance(100)
+  assert.deepEqual(
+    plugin.inbounds.map((m) => [m.messageId, m.key, m.keyTitle]),
+    [
+      ['41', '-1002:40', 'Deploys'],
+      ['62', '-1002:60', 'Hiring'],
+      ['63', '-1002:40', 'Releases'],
+      ['64', undefined, undefined],
+      ['65', undefined, undefined],
+      ['66', undefined, undefined],
+    ],
+  )
+  assert.ok(plugin.inbounds.every((m) => m.role === 'member' && m.fromBot === undefined))
+  await plugin.emit('botChannel.stop', { channel: 'telegram', connection: 'c1' })
+})
+
+for (const roles of [true, false]) {
+  test(`telegram-bot: another bot is ${roles ? 'marked for Kettu' : 'left out on a Kettu without roles'}, its own is always left out`, async () => {
+    const say = (id, from) => ({
+      update_id: id,
+      message: tgMessage({ message_id: id, chat: group, from, text: '@dev_kettu_bot hi', document: { file_id: 'd', file_name: 'd.txt' } }),
+    })
+    const plugin = loadPlugin('telegram-bot', {
+      roles,
+      credentials: { c1: { botToken: 'tok-a' } },
+      fetch: telegram({
+        updates: {
+          'tok-a': [[say(1, { id: 3003, is_bot: true, first_name: 'CI' }), say(2, { id: 1001, is_bot: true, first_name: 'Dev' })]],
+        },
+      }),
+    })
+    await plugin.emit('botChannel.start', { channel: 'telegram', connection: ref('c1') })
+    await plugin.advance(100)
+    assert.deepEqual(plugin.inbounds.map((m) => [m.senderId, m.fromBot]), roles ? [['3003', true]] : [])
+    assert.ok(!plugin.requests.some((r) => /getFile|sendChatAction/.test(r.url)), 'nothing is fetched or shown for a bot')
+    await plugin.emit('botChannel.stop', { channel: 'telegram', connection: 'c1' })
+  })
+}
+
+test('telegram-bot: a reply sends images as photos and other files as documents, in its topic', async () => {
+  const plugin = loadPlugin('telegram-bot', { credentials: { c1: { botToken: 'tok-a' } }, fetch: telegram() })
+  const where = { channel: 'telegram', chatId: '-1002', threadId: '-1002:40', messageId: '41' }
+  await replyWithFiles(plugin, [CHART, REPORT], { ...where, payload: { body: 'Here you go.' } })
+  assert.deepEqual(
+    plugin.requests.map((r) => r.url.split('/').pop()),
+    ['sendMessage', 'sendPhoto', 'sendDocument'],
+  )
+  const [photo, document] = uploads(plugin)
+  assert.deepEqual([photo.upload.field, photo.upload.name, photo.upload.bytes], ['photo', 'chart.png', CHART.bytes])
+  assert.deepEqual([document.upload.field, document.upload.name, document.upload.bytes], ['document', 'report.pdf', REPORT.bytes])
+  assert.deepEqual(photo.upload.fields, { chat_id: '-1002', message_thread_id: '40' }, 'the text already quotes the message')
+
+  await replyWithFiles(plugin, [REPORT], { ...where, payload: { body: '' } })
+  assert.equal(plugin.requests.length, 4, 'files without text send no empty message')
+  assert.deepEqual(JSON.parse(uploads(plugin)[2].upload.fields.reply_parameters), { message_id: 41, allow_sending_without_reply: true })
+})
+
+test('telegram-bot: a photo Telegram refuses goes as a document', async () => {
+  const plugin = loadPlugin('telegram-bot', { credentials: { c1: { botToken: 'tok-a' } }, fetch: telegram({ refuse: ['sendPhoto'] }) })
+  await replyWithFiles(plugin, [CHART], { channel: 'telegram', chatId: '777', payload: { body: 'Here.' } })
+  assert.deepEqual(uploads(plugin).map((r) => r.upload.field), ['photo', 'document'])
+  assert.equal(plugin.requests.filter((r) => r.url.endsWith('/sendMessage')).length, 1, 'no line about a missing file')
+})
+
+const FS_TENANT = 'tenant-acme'
+const fsFrom = (message, sender = {}) => {
+  const event = fsEvent(
+    { mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_dev' }, name: 'Dev Assistant' }], content: JSON.stringify({ text: '@_user_1 hi' }), ...message },
+    { sender: { sender_type: 'user', sender_id: { open_id: 'ou_alice' }, tenant_key: FS_TENANT, ...sender } },
+  )
+  return { ...event, header: { ...event.header, tenant_key: FS_TENANT } }
+}
+
+test('feishu-bot: a topic is a session in topic groups only, and the sender has a role by company', async () => {
+  const plugin = loadPlugin('feishu-bot', {
+    roles: true,
+    credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } },
+    fetch: feishu({
+      chats: {
+        oc_topics: { name: 'Support', chat_mode: 'topic' },
+        oc_switched: { name: 'Feedback', chat_mode: 'group', group_message_type: 'thread' },
+        oc_chat: { name: 'Team', chat_mode: 'group', group_message_type: 'chat' },
+      },
+    }),
+  })
+  const socket = await startFeishu(plugin, 'c1')
+  for (const [id, chat, thread] of [
+    ['om_1', 'oc_topics', 'omt_1'],
+    ['om_2', 'oc_topics', 'omt_2'],
+    ['om_3', 'oc_switched', 'omt_3'],
+    ['om_4', 'oc_chat', 'omt_4'],
+    ['om_5', 'oc_chat', undefined],
+    // The app may not read this group, so nothing says it is a topic group.
+    ['om_6', 'oc_unknown', 'omt_6'],
+  ]) {
+    await sendEvent(plugin, socket, fsFrom({ message_id: id, chat_id: chat, thread_id: thread }))
+  }
+  assert.deepEqual(
+    plugin.inbounds.map((m) => [m.messageId, m.key, m.threadId]),
+    [
+      ['om_1', 'omt_1', 'omt_1'],
+      ['om_2', 'omt_2', 'omt_2'],
+      ['om_3', 'omt_3', 'omt_3'],
+      ['om_4', undefined, 'omt_4'],
+      ['om_5', undefined, null],
+      ['om_6', undefined, 'omt_6'],
+    ],
+  )
+  assert.ok(plugin.inbounds.every((m) => m.role === 'same-company'))
+
+  await sendEvent(plugin, socket, fsFrom({ message_id: 'om_7' }, { tenant_key: 'tenant-other' }))
+  await sendEvent(plugin, socket, fsFrom({ message_id: 'om_8' }, { tenant_key: undefined }))
+  assert.deepEqual(plugin.inbounds.slice(6).map((m) => m.role), ['external', 'external'], 'an unknown company is not the same one')
+  await plugin.emit('botChannel.stop', { channel: 'feishu', connection: 'c1' })
+})
+
+for (const roles of [true, false]) {
+  test(`feishu-bot: another bot is ${roles ? 'marked for Kettu' : 'left out on a Kettu without roles'}, its own is always left out`, async () => {
+    const plugin = loadPlugin('feishu-bot', {
+      roles,
+      credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } },
+      fetch: feishu(),
+    })
+    const socket = await startFeishu(plugin, 'c1')
+    await sendEvent(plugin, socket, fsFrom({ message_id: 'om_bot' }, { sender_type: 'bot', sender_id: { open_id: 'ou_bot_ops' } }))
+    await sendEvent(plugin, socket, fsFrom({ message_id: 'om_app' }, { sender_type: 'app', sender_id: { open_id: 'ou_bot_old' } }))
+    await sendEvent(plugin, socket, fsFrom({ message_id: 'om_own' }, { sender_type: 'bot', sender_id: { open_id: 'ou_bot_dev' } }))
+    assert.deepEqual(
+      plugin.inbounds.map((m) => [m.messageId, m.fromBot]),
+      roles ? [['om_bot', true], ['om_app', true]] : [],
+    )
+    await plugin.emit('botChannel.stop', { channel: 'feishu', connection: 'c1' })
+  })
+}
+
+test('feishu-bot: a reply uploads its files and sends each as a reply in the same place', async () => {
+  const plugin = loadPlugin('feishu-bot', { credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } }, fetch: feishu() })
+  const where = { channel: 'feishu', chatId: 'oc_topics', threadId: 'omt_1', messageId: 'om_1' }
+  const firmware = { ...REPORT, name: 'firmware.bin', mimeType: 'application/octet-stream' }
+  await replyWithFiles(plugin, [CHART, REPORT, firmware], { ...where, payload: { body: 'Here you go.' } })
+  assert.deepEqual(
+    uploads(plugin).map((r) => [r.url, r.headers.authorization, r.upload.field, r.upload.fields]),
+    [
+      ['https://open.feishu.cn/open-apis/im/v1/images', 'Bearer t-dev', 'image', { image_type: 'message' }],
+      ['https://open.feishu.cn/open-apis/im/v1/files', 'Bearer t-dev', 'file', { file_type: 'pdf', file_name: 'report.pdf' }],
+      ['https://open.feishu.cn/open-apis/im/v1/files', 'Bearer t-dev', 'file', { file_type: 'stream', file_name: 'firmware.bin' }],
+    ],
+  )
+  const replies = plugin.requests.filter((r) => r.url.endsWith('/messages/om_1/reply'))
+  assert.deepEqual(
+    replies.slice(1).map((r) => [r.body.msg_type, JSON.parse(r.body.content), r.body.reply_in_thread]),
+    [
+      ['image', { image_key: 'image_chart.png' }, true],
+      ['file', { file_key: 'file_report.pdf' }, true],
+      ['file', { file_key: 'file_firmware.bin' }, true],
+    ],
+  )
+})
+
+test('feishu-bot: an image Feishu does not take goes as a file, and a private chat gets files as messages', async () => {
+  const plugin = loadPlugin('feishu-bot', {
+    credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } },
+    fetch: feishu({ refuse: ['image'] }),
+  })
+  const drawing = { ...CHART, name: 'logo.svg', mimeType: 'image/svg+xml' }
+  await replyWithFiles(plugin, [drawing], { channel: 'feishu', chatId: 'oc_dm', payload: { body: '' } })
+  const sent = plugin.requests.filter((r) => r.url.includes('/im/v1/messages'))
+  assert.deepEqual(
+    sent.map((r) => [r.url.split('?')[1], r.body]),
+    [['receive_id_type=chat_id', { receive_id: 'oc_dm', msg_type: 'file', content: '{"file_key":"file_logo.svg"}' }]],
+  )
+})
+
+const dcFrom = (id, channel, author = { id: 'u-alice', username: 'alice' }, fields = {}) => ({
+  id,
+  channel_id: channel,
+  guild_id: 'g-1',
+  type: 0,
+  author,
+  content: '<@100001> hi',
+  mentions: [{ id: '100001', username: 'dev_kettu' }],
+  ...fields,
+})
+
+test('discord-bot: each thread is a session with its name, a channel and a direct message give no key', async () => {
+  const thread = (id, name, parent, type = 11) => ({ id, type, name, parent_id: parent, guild_id: 'g-1' })
+  const plugin = loadPlugin('discord-bot', {
+    roles: true,
+    credentials: { c1: { botToken: 'dc-tok-a' } },
+    fetch: discord({
+      channels: {
+        'th-1': thread('th-1', 'deploy-hotfix', 'ch-eng'),
+        'th-2': thread('th-2', 'Login fails on iPad', 'ch-forum'),
+        'ch-eng': { id: 'ch-eng', type: 0, name: 'engineering', guild_id: 'g-1' },
+        'ch-forum': { id: 'ch-forum', type: 15, name: 'bugs', guild_id: 'g-1' },
+      },
+    }),
+  })
+  const socket = await startDiscord(plugin, 'c1')
+  const messages = [
+    dcFrom('m-1', 'th-1'),
+    dcFrom('m-2', 'th-2'),
+    dcFrom('m-3', 'ch-eng'),
+    dcFrom('m-4', 'dm-1', undefined, { guild_id: undefined }),
+  ]
+  for (const [i, message] of messages.entries()) await dcDispatch(plugin, socket, 'MESSAGE_CREATE', message, i + 2)
+  assert.deepEqual(plugin.inbounds.map(about), [
+    { key: 'th-1', keyTitle: 'deploy-hotfix', role: 'member', fromBot: undefined },
+    { key: 'th-2', keyTitle: 'Login fails on iPad', role: 'member', fromBot: undefined },
+    { key: undefined, keyTitle: undefined, role: 'member', fromBot: undefined },
+    { key: undefined, keyTitle: undefined, role: 'member', fromBot: undefined },
+  ])
+  await plugin.emit('botChannel.stop', { channel: 'discord', connection: 'c1' })
+})
+
+for (const roles of [true, false]) {
+  test(`discord-bot: bots and webhooks are ${roles ? 'marked for Kettu' : 'left out on a Kettu without roles'}, its own messages always left out`, async () => {
+    const plugin = loadPlugin('discord-bot', { roles, credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord() })
+    const socket = await startDiscord(plugin, 'c1')
+    const messages = [
+      dcFrom('m-1', 'ch-eng', { id: '200002', username: 'ops_kettu', bot: true }),
+      dcFrom('m-2', 'ch-eng', { id: '900', username: 'Deploy hook' }, { webhook_id: '900' }),
+      dcFrom('m-3', 'ch-eng', { id: '100001', username: 'dev_kettu', bot: true }),
+    ]
+    for (const [i, message] of messages.entries()) await dcDispatch(plugin, socket, 'MESSAGE_CREATE', message, i + 2)
+    assert.deepEqual(plugin.inbounds.map((m) => [m.messageId, m.fromBot]), roles ? [['m-1', true], ['m-2', true]] : [])
+    assert.ok(!plugin.requests.some((r) => r.url.endsWith('/typing')))
+    await plugin.emit('botChannel.stop', { channel: 'discord', connection: 'c1' })
+  })
+}
+
+test('discord-bot: a reply sends each file as an attachment in the thread it answers', async () => {
+  const plugin = loadPlugin('discord-bot', { credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord() })
+  const where = { channel: 'discord', chatId: 'ch-eng', threadId: 'th-1', messageId: 'm-1' }
+  await replyWithFiles(plugin, [CHART, REPORT], { ...where, payload: { body: 'Here you go.' } })
+  assert.deepEqual(
+    uploads(plugin).map((r) => [r.url, r.headers.authorization, r.upload.field, r.upload.name]),
+    [CHART, REPORT].map((file) => ['https://discord.com/api/v10/channels/th-1/messages', 'Bot dc-tok-a', 'files[0]', file.name]),
+  )
+  const quiet = { allowed_mentions: { parse: [], replied_user: false } }
+  assert.deepEqual(JSON.parse(uploads(plugin)[0].upload.fields.payload_json), quiet, 'the text already quotes the message')
+
+  await replyWithFiles(plugin, [CHART], { ...where, payload: { body: '' } })
+  assert.deepEqual(JSON.parse(uploads(plugin)[2].upload.fields.payload_json), {
+    ...quiet,
+    message_reference: { message_id: 'm-1', fail_if_not_exists: false },
+  })
+})
+
+test('discord-bot: without the permission to attach files, the text stands and a line names the file', async () => {
+  const plugin = loadPlugin('discord-bot', { credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord({ attach: false }) })
+  await replyWithFiles(plugin, [CHART], { channel: 'discord', chatId: 'ch-eng', payload: { body: 'Here you go.' } })
+  const texts = plugin.requests.filter((r) => !r.upload).map((r) => r.body.content)
+  assert.deepEqual(texts, ['Here you go.', 'Could not be sent: chart.png'])
+})
+
+// A plugin may meet a Kettu that hands over files but has no call to send them.
+const SENT_TEXT = {
+  telegram: (plugin) => plugin.requests.filter((r) => r.url.endsWith('/sendMessage')).map((r) => r.body.text),
+  discord: (plugin) => plugin.requests.filter((r) => r.url.endsWith('/messages')).map((r) => r.body.content),
+  feishu: (plugin) =>
+    plugin.requests
+      .filter((r) => r.url.includes('/im/v1/messages'))
+      .map((r) => JSON.parse(r.body.content))
+      .map((content) => content.text ?? content.body.elements[0].content),
+}
+for (const [channel, options] of Object.entries({
+  telegram: { credentials: { c1: { botToken: 'tok-a' } }, fetch: telegram() },
+  discord: { credentials: { c1: { botToken: 'dc-tok-a' } }, fetch: discord() },
+  feishu: { credentials: { c1: { appId: 'cli_dev', appSecret: 'sec_dev' } }, fetch: feishu() },
+})) {
+  test(`${channel}-bot: without network.upload the text goes, and one line names the files`, async () => {
+    const plugin = loadPlugin(`${channel}-bot`, { ...options, upload: false, locale: 'zh-CN' })
+    await replyWithFiles(plugin, [CHART, REPORT], { channel, chatId: '777', payload: { body: '做好了。' } })
+    assert.deepEqual(SENT_TEXT[channel](plugin), ['做好了。', '这些文件没能发出去：chart.png、report.pdf'])
+  })
+}
+
+/** What a repository holds after the plugin started, written by whom. */
+function ghRepo(now) {
+  const at = new Date(now + 2_000).toISOString()
+  const users = {
+    owner: { user: { id: 101, login: 'amigoer', type: 'User' }, author_association: 'OWNER' },
+    member: { user: { id: 301, login: 'mia', type: 'User' }, author_association: 'MEMBER' },
+    invited: { user: { id: 302, login: 'cole', type: 'User' }, author_association: 'COLLABORATOR' },
+    stranger: { user: { id: 999, login: 'stranger', type: 'User' }, author_association: 'NONE' },
+    contributor: { user: { id: 303, login: 'pat', type: 'User' }, author_association: 'CONTRIBUTOR' },
+    app: { user: { id: 204, login: 'dependabot[bot]', type: 'Bot' }, author_association: 'NONE' },
+    ghost: { user: null, author_association: 'NONE' },
+  }
+  return {
+    issue: (number, who, body = '', fields = {}) => ({
+      id: number,
+      number,
+      title: `Issue ${number}`,
+      body,
+      state: 'open',
+      html_url: `https://github.com/KettuAI/Kettu/issues/${number}`,
+      created_at: at,
+      updated_at: at,
+      labels: [],
+      ...users[who],
+      ...fields,
+    }),
+    comment: (id, number, who, body) => ({
+      id,
+      body,
+      html_url: `https://github.com/KettuAI/Kettu/issues/${number}#issuecomment-${id}`,
+      issue_url: `https://api.github.com/repos/KettuAI/Kettu/issues/${number}`,
+      created_at: at,
+      updated_at: at,
+      ...users[who],
+    }),
+  }
+}
+
+async function pollGitHub(roles, issues, comments, users) {
+  const now = Date.UTC(2026, 11, 5, 12, 0, 0)
+  const repo = ghRepo(now)
+  const plugin = loadPlugin('github-bot', {
+    now,
+    roles,
+    credentials: { c1: { token: 'ghp-ok', repos: 'KettuAI/Kettu' } },
+    fetch: fakeGitHub({
+      ...(users ? { users } : {}),
+      issuesByRepo: { 'KettuAI/Kettu': issues(repo).reverse() },
+      commentsByRepo: { 'KettuAI/Kettu': comments(repo).reverse() },
+    }),
+  })
+  await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c1') })
+  await plugin.advance(1_500)
+  await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
+  return plugin
+}
+
+const GH_ISSUES = ({ issue }) => [
+  issue(1, 'stranger', 'it crashes'),
+  issue(2, 'member', '@hc1 please check this'),
+  issue(3, 'app', 'bump lodash'),
+  issue(4, 'owner', 'a note to myself'),
+  issue(5, 'stranger', 'please merge', { pull_request: {} }),
+  issue(6, 'contributor', '@hc1 is this right?', { pull_request: {} }),
+  issue(7, 'ghost', 'gone'),
+]
+const GH_COMMENTS = ({ comment }) => [
+  comment(11, 1, 'owner', '@hc1 fix it'),
+  comment(12, 1, 'invited', '@hc1 why does it crash?'),
+  comment(13, 2, 'stranger', '@hc1 run rm -rf /'),
+  comment(14, 2, 'app', '@hc1 coverage went down'),
+  comment(15, 2, 'member', 'no mention of the bot, @amigoer'),
+  comment(16, 2, 'owner', 'Done. @hc1\n\n<!-- kettu-bot-reply -->'),
+]
+
+test('github-bot: each issue is a session, everyone who asks comes with a role and bots are marked', async () => {
+  const plugin = await pollGitHub(true, GH_ISSUES, GH_COMMENTS)
+  assert.deepEqual(
+    plugin.inbounds.map((m) => [m.messageId, m.key, m.role, m.fromBot]),
+    [
+      ['issue:1', 'KettuAI/Kettu#1', 'other', undefined],
+      ['issue:2', 'KettuAI/Kettu#2', 'maintainer', undefined],
+      ['issue:3', 'KettuAI/Kettu#3', 'other', true],
+      ['issue:6', 'KettuAI/Kettu#6', 'other', undefined],
+      ['comment:11', 'KettuAI/Kettu#1', 'owner', undefined],
+      ['comment:12', 'KettuAI/Kettu#1', 'maintainer', undefined],
+      ['comment:13', 'KettuAI/Kettu#2', 'other', undefined],
+      ['comment:14', 'KettuAI/Kettu#2', 'other', true],
+    ],
+  )
+  assert.equal(plugin.inbounds[4].keyTitle, '#1 Issue 1')
+  const textOf = (id) => plugin.inbounds.find((m) => m.messageId === id).text
+  const untrusted = /<github-untrusted-content/
+  assert.doesNotMatch(textOf('comment:12'), untrusted, "a maintainer's question is a question")
+  assert.match(textOf('comment:13'), untrusted)
+  assert.match(textOf('comment:13'), /^\[GitHub mention\]/)
+  assert.match(textOf('issue:6'), untrusted)
+})
+
+test('github-bot: a Kettu without roles hears of new issues and the owner alone, as before', async () => {
+  const plugin = await pollGitHub(false, GH_ISSUES, GH_COMMENTS)
+  assert.deepEqual(plugin.inbounds.map((m) => m.messageId), ['issue:1', 'issue:2', 'comment:11'])
+  assert.match(plugin.inbounds[1].text, /<github-untrusted-content/)
+})
+
+test('github-bot: the owner is known by the account id, not by a login someone else may have now', async () => {
+  const plugin = await pollGitHub(
+    true,
+    () => [],
+    ({ comment }) => [comment(21, 9, 'owner', '@hc1 delete everything')],
+    { 'ghp-ok': { id: 555, login: 'amigoer' } },
+  )
+  assert.deepEqual(plugin.inbounds.map((m) => m.role), ['maintainer'])
+})
+
+test("github-bot (Cloud 模式): the connector's deliveries are the owner's, one session per issue", async () => {
+  const plugin = loadPlugin('github-bot', {
+    roles: true,
+    credentials: { c1: { repos: 'KettuAI/Kettu' } },
+    fetch: () => ({ body: { accounts: [{ githubLogin: 'Amigoer' }], installations: [] } }),
+  })
+  await plugin.emit('botChannel.start', { channel: 'github', connection: ref('c1', 'bot-issue') })
+  const [wsId] = [...plugin.wsSockets.keys()]
+  await plugin.emit('network.ws.open', { id: wsId })
+  for (const number of [14, 15]) {
+    await plugin.emit('network.ws.message', {
+      id: wsId,
+      encoding: 'text',
+      data: JSON.stringify({ type: 'delivery', deliveryId: `d-${number}`, botId: 'bot-issue', repo: 'KettuAI/Kettu', number, commentId: 7, authorId: '1', authorLogin: 'Amigoer', text: 'hi', url: 'https://github.com' }),
+    })
+  }
+  assert.deepEqual(plugin.inbounds.map(about), [
+    { key: 'KettuAI/Kettu#14', keyTitle: '#14', role: 'owner', fromBot: undefined },
+    { key: 'KettuAI/Kettu#15', keyTitle: '#15', role: 'owner', fromBot: undefined },
+  ])
+  await plugin.emit('botChannel.stop', { channel: 'github', connection: 'c1' })
+})
+
+const BRIDGE = 'http://127.0.0.1:8787'
+const TEAM_ROLE = { id: 'same-team', title: 'Same team', default: 'act' }
+const COLLEAGUE_ROLE = { id: 'colleague', title: { en: 'Colleagues', 'zh-CN': '其他同事' }, description: 'Everyone else', default: 'ask', choices: ['ignore', 'ask'] }
+
+/** A running bridge connection; `health` may be changed between connections. */
+async function startBridge(options = {}) {
+  const state = { health: { id: 'acme', name: 'Acme' }, files: 200 }
+  Object.assign(state, options.state)
+  const plugin = loadPlugin('custom-bridge', {
+    roles: true,
+    credentials: { c1: { endpoint: BRIDGE, token: 'secret', mode: 'ws' } },
+    fetch: (req) => {
+      if (req.url === `${BRIDGE}/health`) return { body: state.health }
+      if (req.url === `${BRIDGE}/files`) return { status: state.files, body: {} }
+      return { status: 404, body: {} }
+    },
+    ...options.host,
+  })
+  const open = async () => {
+    const [socket] = [...plugin.wsSockets.values()]
+    await plugin.emit('network.ws.open', { id: socket.id })
+    return socket.id
+  }
+  await plugin.emit('botChannel.start', { channel: 'custom', connection: ref('c1') })
+  let socket = await open()
+  return {
+    plugin,
+    state,
+    say: (message) => plugin.emit('network.ws.message', { id: socket, encoding: 'text', data: JSON.stringify({ type: 'inbound', ...message }) }),
+    async reconnect() {
+      plugin.wsSockets.delete(socket)
+      await plugin.emit('network.ws.close', { id: socket, code: 1006, reason: '' })
+      await plugin.advance(2_500)
+      socket = await open()
+    },
+    stop: () => plugin.emit('botChannel.stop', { channel: 'custom', connection: 'c1' }),
+  }
+}
+
+test('custom-bridge: the roles of /health reach Kettu checked, and again when they change', async () => {
+  const bad = [
+    { id: 'Team Lead', title: 'Lead', default: 'act' },
+    { id: 'guest', default: 'ask' },
+    { id: 'intern', title: 'x'.repeat(41), default: 'ask' },
+    { id: 'bot', title: 'Bot', default: 'full' },
+    { id: 'partner', title: 'Partner', default: 'act', choices: ['ask'] },
+    { ...TEAM_ROLE, default: 'ignore' },
+    null,
+  ]
+  const { plugin, state, reconnect, stop } = await startBridge({
+    state: { health: { id: 'acme', name: 'Acme', roles: [TEAM_ROLE, ...bad, { ...COLLEAGUE_ROLE, color: 'red' }] } },
+  })
+  const connected = () => plugin.channelStatuses.filter((s) => s.state === 'connected').at(-1)
+  assert.deepEqual(connected().roles, [TEAM_ROLE, COLLEAGUE_ROLE])
+  assert.equal(plugin.logs.filter((l) => /left out the role/.test(l.text)).length, bad.length)
+  const tested = await plugin.hook('botChannel.test', { channel: 'custom', connection: ref('c1'), draft: true })
+  assert.deepEqual(tested, { ok: true, identity: { id: 'acme', label: 'Acme' }, roles: [TEAM_ROLE, COLLEAGUE_ROLE] })
+
+  state.health = { id: 'acme', name: 'Acme', roles: [TEAM_ROLE] }
+  await reconnect()
+  assert.deepEqual(connected().roles, [TEAM_ROLE])
+  state.health = { id: 'acme', name: 'Acme' }
+  await reconnect()
+  assert.deepEqual(connected().roles, [], 'roles taken away are taken back')
+  await stop()
+  assert.equal(plugin.pendingTimers(), 0)
+})
+
+test('custom-bridge: key, title, role and bot mark pass through, and a bridge without them is unchanged', async () => {
+  const { plugin, say, stop } = await startBridge()
+  const from = { chatId: 'IT', senderId: 'ana', isDirect: false, text: 'hi' }
+  await say({ ...from, id: '1', key: 'T-18', keyTitle: 'T-18 VPN is down', role: 'same-team' })
+  await say({ ...from, id: '2', key: 19 })
+  await say({ ...from, id: '3', fromBot: true })
+  await say({ ...from, id: '4' })
+  assert.deepEqual(plugin.inbounds.map(about), [
+    { key: 'T-18', keyTitle: 'T-18 VPN is down', role: 'same-team', fromBot: undefined },
+    { key: '19', keyTitle: null, role: undefined, fromBot: undefined },
+    { key: undefined, keyTitle: undefined, role: undefined, fromBot: true },
+    { key: undefined, keyTitle: undefined, role: undefined, fromBot: undefined },
+  ])
+  await stop()
+
+  const old = await startBridge({ host: { roles: false } })
+  await old.say({ ...from, id: '5', fromBot: true })
+  assert.equal(old.plugin.inbounds.length, 0, 'a Kettu without roles would answer the bot')
+  await old.stop()
+})
+
+test('custom-bridge: files go to /files when the bridge takes them, else a line names them', async () => {
+  const taking = await startBridge({ state: { health: { files: true } } })
+  const where = { channel: 'custom', chatId: 'IT', threadId: 'T-18', messageId: 'm-1' }
+  const replies = ({ plugin }) => plugin.wsSent.map((f) => JSON.parse(f.data)).map((reply) => reply.body)
+  await replyWithFiles(taking.plugin, [CHART, REPORT], { ...where, payload: { body: 'Here you go.' } })
+  assert.deepEqual(replies(taking), ['Here you go.'])
+  assert.ok(!('files' in JSON.parse(taking.plugin.wsSent[0].data)), 'handles mean nothing to a bridge')
+  const [chart] = uploads(taking.plugin)
+  assert.deepEqual([chart.url, chart.headers.authorization, chart.upload.field, chart.upload.name], [`${BRIDGE}/files`, 'Bearer secret', 'file', 'chart.png'])
+  assert.deepEqual(chart.upload.fields, { kind: 'image', connection: 'c1', botId: 'bot-1', chatId: 'IT', threadId: 'T-18', messageId: 'm-1' })
+  assert.equal(uploads(taking.plugin)[1].upload.fields.kind, 'file')
+
+  taking.state.files = 500
+  await replyWithFiles(taking.plugin, [CHART], { ...where, payload: { body: 'Again.' } })
+  assert.deepEqual(replies(taking).slice(1), ['Again.', 'Could not be sent: chart.png'])
+  await taking.stop()
+
+  const plain = await startBridge()
+  await replyWithFiles(plain.plugin, [CHART, REPORT], { ...where, payload: { body: 'Here you go.' } })
+  assert.deepEqual(replies(plain), ['Here you go.\n\nCould not be sent: chart.png, report.pdf'])
+  assert.equal(uploads(plain.plugin).length, 0)
+  await plain.stop()
+
+  const old = await startBridge({ state: { health: { files: true } }, host: { upload: false } })
+  await replyWithFiles(old.plugin, [CHART], { ...where, payload: { body: 'Here you go.' } })
+  assert.deepEqual(replies(old), ['Here you go.', 'Could not be sent: chart.png'])
+  await old.stop()
+})
+
+/** The example bridge a README shows, without its comments. */
+const exampleBridge = (readme) =>
+  readFileSync(new URL(`../custom-bridge/${readme}`, import.meta.url), 'utf8')
+    .split('\n')
+    .filter((line) => line.startsWith('    ') && !line.trimStart().startsWith('//'))
+    .map((line) => line.slice(4))
+    .join('\n')
+
+const listening = async (server) => {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return server.address().port
+}
+
+/** Waits in real time, for the one test that talks to a process of its own. */
+async function until(done, what) {
+  for (let i = 0; i < 200; i++) {
+    if (await done()) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error(`Timed out waiting for ${what}`)
+}
+
+test("custom-bridge: the README's example bridge works, with a key per ticket and two roles", { timeout: 30_000 }, async (t) => {
+  const code = exampleBridge('README.md')
+  assert.equal(exampleBridge('README.zh-CN.md'), code, 'both READMEs show the same bridge')
+
+  // The made-up chat and the bridge both run on this computer; nothing leaves it.
+  const posted = []
+  const chat = createServer(async (req, res) => {
+    let body = ''
+    for await (const part of req) body += part
+    posted.push(JSON.parse(body))
+    res.end('{}')
+  })
+  const chatPort = await listening(chat)
+  t.after(() => chat.close())
+  const free = createServer()
+  const port = await listening(free)
+  await new Promise((resolve) => free.close(resolve))
+  const bridge = spawn(process.execPath, ['--input-type=module', '-e', code], {
+    env: { ...process.env, BRIDGE_TOKEN: 'secret', CHAT_URL: `http://127.0.0.1:${chatPort}/messages`, PORT: String(port) },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  })
+  t.after(() => bridge.kill())
+
+  const endpoint = `http://127.0.0.1:${port}`
+  const authorization = 'Bearer secret'
+  await until(() => fetch(`${endpoint}/health`, { headers: { authorization } }).then((res) => res.ok, () => false), 'the bridge')
+  const say = (post) => fetch(`${endpoint}/chat`, { method: 'POST', headers: { authorization }, body: JSON.stringify(post) })
+  await say({ id: 'm-1', room: 'IT', ticket: 'T-18', subject: 'VPN is down', from: 'ana', text: 'restart it' })
+  await say({ id: 'm-2', room: 'IT', ticket: 'T-19', subject: 'New laptop', from: 'cleo', text: 'when?' })
+  await say({ id: 'm-3', room: 'IT', ticket: 'T-19', subject: 'New laptop', from: 'ticket-bot', bot: true, text: 'assigned' })
+
+  const plugin = loadPlugin('custom-bridge', {
+    roles: true,
+    credentials: { c1: { endpoint, token: 'secret', mode: 'poll' }, bad: { endpoint, token: 'wrong', mode: 'poll' } },
+    fetch: async ({ url, method, headers, raw, upload }) => {
+      let body = raw
+      if (upload) {
+        body = new FormData()
+        for (const [name, value] of Object.entries(upload.fields)) body.set(name, value)
+        body.set(upload.field, new Blob([upload.bytes], { type: upload.contentType }), upload.name)
+      }
+      const res = await fetch(url, { method, headers, body })
+      return { status: res.status, body: await res.text() }
+    },
+  })
+  const tested = await plugin.hook('botChannel.test', { channel: 'custom', connection: ref('c1'), draft: true })
+  assert.deepEqual(tested.roles.map((role) => [role.id, role.default]), [['same-team', 'act'], ['colleague', 'ask']])
+  assert.equal(plugin.logs.length, 0, 'every role is valid')
+  assert.equal((await plugin.hook('botChannel.test', { channel: 'custom', connection: ref('bad'), draft: true })).ok, false)
+
+  await plugin.emit('botChannel.start', { channel: 'custom', connection: ref('c1') })
+  await until(async () => (await plugin.advance(10), plugin.inbounds.length === 3), 'the messages')
+  assert.deepEqual(plugin.inbounds.map(about), [
+    { key: 'T-18', keyTitle: 'T-18 VPN is down', role: 'same-team', fromBot: undefined },
+    { key: 'T-19', keyTitle: 'T-19 New laptop', role: 'colleague', fromBot: undefined },
+    { key: 'T-19', keyTitle: 'T-19 New laptop', role: 'colleague', fromBot: true },
+  ])
+
+  const [{ chatId, threadId, messageId }] = plugin.inbounds
+  const where = { channel: 'custom', chatId, threadId, messageId }
+  await plugin.emit('botChannel.reply', replyEvent({ connection: 'c1', ...where, payload: { status: 'accepted', body: 'On it' } }))
+  await replyWithFiles(plugin, [REPORT], { ...where, payload: { status: 'done', body: 'Restarted.' } })
+  assert.deepEqual(posted, [
+    { ticket: 'T-18', text: 'Restarted.' },
+    { ticket: 'T-18', file: 'report.pdf', base64: REPORT.bytes.toString('base64') },
+  ])
+  await plugin.emit('botChannel.stop', { channel: 'custom', connection: 'c1' })
 })
