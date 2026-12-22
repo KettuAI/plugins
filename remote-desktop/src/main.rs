@@ -9,7 +9,9 @@ mod encoder;
 mod frame_transform;
 mod keymap;
 mod platform;
+mod screen_saver;
 mod session;
+mod uipi;
 mod win_input;
 
 use platform::create_backend;

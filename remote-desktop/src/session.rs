@@ -13,6 +13,8 @@ use crate::encoder::{
     EncodeSubmitResult, EncodedFrame, FrameEncodeMeta, OpenH264Encoder, VideoEncoder,
 };
 use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
+use crate::screen_saver::{ScreenSaverAction, ScreenSaverGuard, ScreenSaverState};
+use crate::uipi::UipiNoticeTracker;
 use rd_abr::{
     compute_target_dimensions_for_profile, AbrController, AckSample, FrameDecision, FrameDelta,
     FrameDirtyDetector, IdrReason,
@@ -85,6 +87,8 @@ impl InputRoutingState {
 enum InputTaskCommand {
     Inject(RemoteDesktopInputEvent),
     ReleaseAll,
+    /// Checks whether a reported UIPI restriction is over while no input arrives.
+    CheckRestriction,
     Stop,
 }
 
@@ -573,7 +577,7 @@ impl SessionManager {
         let _ = std::thread::Builder::new()
             .name("kettu-rd-input".into())
             .spawn(move || {
-                let mut last_uipi_notice: Option<Instant> = None;
+                let mut uipi = UipiNoticeTracker::default();
                 let mut last_perm_notice: Option<Instant> = None;
                 let mut had_control_input = false;
 
@@ -627,12 +631,7 @@ impl SessionManager {
                                 }
                                 InputResult::Ok(None) => {}
                                 InputResult::UipiBlocked(msg) => {
-                                    let now = Instant::now();
-                                    let should_send = last_uipi_notice
-                                        .map(|t| now.duration_since(t) >= NOTICE_RATE_LIMIT)
-                                        .unwrap_or(true);
-                                    if should_send {
-                                        last_uipi_notice = Some(now);
+                                    if uipi.on_blocked(Instant::now(), NOTICE_RATE_LIMIT) {
                                         let _ = ctrl_for_input.try_send(
                                             PluginControlMessage::Notice {
                                                 code: NoticeCode::UipiBlocked,
@@ -658,6 +657,18 @@ impl SessionManager {
                                 }
                             }
                         }
+                        InputTaskCommand::CheckRestriction => {}
+                    }
+                    if uipi.is_blocked()
+                        && uipi.ends_with(backend_for_input.foreground_access())
+                        && ctrl_for_input
+                            .try_send(PluginControlMessage::Notice {
+                                code: NoticeCode::UipiCleared,
+                                message: String::new(),
+                            })
+                            .is_ok()
+                    {
+                        uipi.on_cleared_sent();
                     }
                 }
                 if had_control_input {
@@ -670,6 +681,7 @@ impl SessionManager {
         let backend = Arc::clone(&self.backend);
         let bus = self.bus.clone();
         let input_tx_for_loop = input_tx.clone();
+        let input_state_for_loop = Arc::clone(&input_state);
 
         tokio::spawn(async move {
             run_viewer_loop(
@@ -683,6 +695,7 @@ impl SessionManager {
                 ack_rx,
                 ctrl_out_tx,
                 input_tx_for_loop,
+                input_state_for_loop,
             )
             .await;
         });
@@ -1507,6 +1520,24 @@ impl ViewerPipeline {
         }
     }
 
+    /// The message is for clients that show unknown notices as they are.
+    fn notify_screen_saver(&self, code: NoticeCode) {
+        let message = match code {
+            NoticeCode::ScreenSaverViewOnly => {
+                "A screen saver is running. A view-only connection does not close it."
+            }
+            NoticeCode::ScreenSaverProtected => {
+                "A screen saver is running and asks for a sign-in on the computer."
+            }
+            NoticeCode::ScreenSaverActive => "A screen saver is running and could not be closed.",
+            _ => "",
+        };
+        let _ = self.ctrl_out_tx.try_send(PluginControlMessage::Notice {
+            code,
+            message: message.into(),
+        });
+    }
+
     fn emit_stats(&mut self) {
         let now = Instant::now();
         let abr_stats = self.abr.stats_at(now);
@@ -1545,6 +1576,7 @@ async fn run_viewer_loop(
     mut ack_rx: mpsc::Receiver<AckSample>,
     ctrl_out_tx: mpsc::Sender<PluginControlMessage>,
     input_tx: mpsc::Sender<InputTaskCommand>,
+    input_state: Arc<Mutex<InputRoutingState>>,
 ) {
     let abr = AbrController::new_with_transport(start.quality, start.transport_hint);
     let initial_display = displays
@@ -1643,6 +1675,8 @@ async fn run_viewer_loop(
     let mut stats_interval = tokio::time::interval(STATS_REPORT_INTERVAL);
     stats_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_cursor_key: Option<(i32, i32, bool, CursorShape)> = None;
+    let mut paused = false;
+    let mut screen_saver = ScreenSaverGuard::default();
 
     loop {
         let tail_deadline = pipeline.tail_timer_deadline;
@@ -1709,7 +1743,8 @@ async fn run_viewer_loop(
                                 }
                             }
                         }
-                        HostControlMessage::VideoPause { paused } => {
+                        HostControlMessage::VideoPause { paused: next } => {
+                            paused = next;
                             pipeline.abr.set_paused(paused);
                             if paused {
                                 pipeline.pending_frame = None;
@@ -1796,7 +1831,34 @@ async fn run_viewer_loop(
             } => {
                 match ev {
                     Some(CaptureEvent::Frame(frame)) => {
+                        if let ScreenSaverAction::Notify(code) = screen_saver.on_captured() {
+                            pipeline.notify_screen_saver(code);
+                        }
                         pipeline.on_captured_frame(frame, false);
+                    }
+                    // Nobody watches a paused viewer, so its screen saver is left alone.
+                    Some(CaptureEvent::Blocked) if paused => {}
+                    Some(CaptureEvent::Blocked) => {
+                        let probe = Arc::clone(&backend);
+                        let state = tokio::task::spawn_blocking(move || probe.screen_saver_state())
+                            .await
+                            .unwrap_or(ScreenSaverState::Unknown);
+                        let controls = input_state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .mode
+                            == SessionMode::Control;
+                        match screen_saver.on_capture_blocked(state, controls, Instant::now()) {
+                            ScreenSaverAction::None => {}
+                            ScreenSaverAction::Notify(code) => pipeline.notify_screen_saver(code),
+                            ScreenSaverAction::Close => {
+                                let closer = Arc::clone(&backend);
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    closer.close_screen_saver()
+                                })
+                                .await;
+                            }
+                        }
                     }
                     Some(CaptureEvent::CursorState { x, y, visible, shape }) => {
                         let key = (
@@ -1832,6 +1894,7 @@ async fn run_viewer_loop(
             // Priority 7: Periodic diagnostics HUD telemetry.
             _ = stats_interval.tick() => {
                 pipeline.emit_stats();
+                let _ = input_tx.try_send(InputTaskCommand::CheckRestriction);
             }
         }
     }
@@ -2028,6 +2091,264 @@ mod tests {
         assert!(
             saw_video_after_credit,
             "expected H264_KEY after video credit resumed following CreditTimeout"
+        );
+
+        drop(server_io);
+        let _ = tokio::time::timeout(Duration::from_secs(2), mgr_task).await;
+    }
+
+    /// A Windows-like host with an elevated window or an unprotected screen saver.
+    #[derive(Default)]
+    struct RestrictedBackend {
+        elevated: std::sync::atomic::AtomicBool,
+        saver: std::sync::atomic::AtomicBool,
+        closed: AtomicU32,
+        capture: Mutex<Option<mpsc::Sender<CaptureEvent>>>,
+    }
+
+    impl RestrictedBackend {
+        fn capture(&self, event: CaptureEvent) {
+            let capture = self.capture.lock().unwrap();
+            capture.as_ref().unwrap().try_send(event).unwrap();
+        }
+    }
+
+    impl PlatformBackend for RestrictedBackend {
+        fn platform_name(&self) -> &'static str {
+            "test"
+        }
+        fn hardware_encoder_available(&self) -> bool {
+            false
+        }
+        fn probe_permissions(&self) -> rd_protocol::PermissionsState {
+            rd_protocol::PermissionsState {
+                screen_recording: true,
+                accessibility: true,
+            }
+        }
+        fn request_permission(
+            &self,
+            _permission: rd_protocol::PermissionKind,
+        ) -> (bool, rd_protocol::PermissionsState) {
+            (true, self.probe_permissions())
+        }
+        fn list_displays(&self) -> Vec<DisplayInfo> {
+            Vec::new()
+        }
+        fn start_capture(
+            &self,
+            _display_id: u32,
+            _width: u32,
+            _height: u32,
+            _fps: u32,
+            _local_cursor: bool,
+        ) -> Result<(Box<dyn CaptureStream>, mpsc::Receiver<CaptureEvent>), String> {
+            let (tx, rx) = mpsc::channel(4);
+            *self.capture.lock().unwrap() = Some(tx);
+            Ok((Box::new(ControlledCaptureStream), rx))
+        }
+        fn cursor_state(&self, _display_id: u32) -> Option<(f64, f64, bool, CursorShape)> {
+            None
+        }
+        fn inject_input(
+            &self,
+            _display_id: u32,
+            event: &RemoteDesktopInputEvent,
+            _map_primary_modifier: bool,
+        ) -> InputResult {
+            let release = matches!(
+                event,
+                RemoteDesktopInputEvent::Key {
+                    action: rd_protocol::KeyAction::Up,
+                    ..
+                }
+            );
+            if self.elevated.load(Ordering::SeqCst) && !release {
+                return InputResult::UipiBlocked("blocked".into());
+            }
+            InputResult::Ok(None)
+        }
+        fn foreground_access(&self) -> crate::uipi::ForegroundAccess {
+            crate::uipi::classify_foreground(
+                false,
+                false,
+                Some(self.elevated.load(Ordering::SeqCst)),
+            )
+        }
+        fn screen_saver_state(&self) -> ScreenSaverState {
+            if self.saver.load(Ordering::SeqCst) {
+                ScreenSaverState::Unprotected
+            } else {
+                ScreenSaverState::NotRunning
+            }
+        }
+        fn close_screen_saver(&self) {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            self.saver.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn restriction_notices_end_on_the_same_connection() {
+        let (client_io, mut server_io) = tokio::io::duplex(1024 * 1024);
+        let mut client = StreamBusClient::from_async_stream(client_io);
+        let backend = Arc::new(RestrictedBackend::default());
+        let mut mgr = SessionManager::new(backend.clone(), client.handle.clone());
+        let mgr_task = tokio::spawn(async move {
+            while let Some(ev) = client.events.recv().await {
+                let done = matches!(ev, BusEvent::Disconnected { .. });
+                mgr.handle_bus_event(ev).await;
+                if done {
+                    break;
+                }
+            }
+        });
+
+        for (stream_id, channel) in [(2, "rd/control"), (4, "rd/video")] {
+            let payload = encode_open_payload(&OpenPayload {
+                host_id: None,
+                plugin_id: None,
+                channel: channel.into(),
+                init_window: Some(1_048_576),
+                meta: Some(BTreeMap::from([(
+                    "viewerId".into(),
+                    serde_json::Value::String("v-test".into()),
+                )])),
+                peer_device_id: None,
+                peer_device_name: None,
+                via: None,
+            })
+            .unwrap();
+            let open = BusFrame {
+                frame_type: BusFrameType::Open,
+                stream_id,
+                payload: Bytes::from(payload),
+            };
+            server_io.write_all(&encode_bus_frame(&open).unwrap()).await.unwrap();
+        }
+
+        async fn send(io: &mut tokio::io::DuplexStream, msg: HostControlMessage) {
+            let data = BusFrame {
+                frame_type: BusFrameType::Data,
+                stream_id: 2,
+                payload: Bytes::from(encode_control_message(&msg).unwrap()),
+            };
+            io.write_all(&encode_bus_frame(&data).unwrap()).await.unwrap();
+        }
+        fn key(action: rd_protocol::KeyAction) -> HostControlMessage {
+            HostControlMessage::Input {
+                event: RemoteDesktopInputEvent::Key {
+                    code: "KeyA".into(),
+                    action,
+                    modifiers: Vec::new(),
+                },
+            }
+        }
+
+        struct Notices {
+            bus: BusFrameDecoder,
+            control: ControlMessageDecoder,
+        }
+        impl Notices {
+            /// Reads for `ms`, or until a notice came when `first` is set.
+            async fn read(
+                &mut self,
+                io: &mut tokio::io::DuplexStream,
+                ms: u64,
+                first: bool,
+            ) -> Vec<NoticeCode> {
+                let mut codes = Vec::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+                while let Ok(read) = tokio::time::timeout_at(end, io.read(&mut buf)).await {
+                    for frame in self.bus.push(&buf[..read.unwrap()]).unwrap() {
+                        assert_ne!(frame.frame_type, BusFrameType::End);
+                        if frame.frame_type != BusFrameType::Data || frame.stream_id != 2 {
+                            continue;
+                        }
+                        let messages =
+                            self.control.push::<PluginControlMessage>(&frame.payload).unwrap();
+                        codes.extend(messages.into_iter().filter_map(|m| match m {
+                            PluginControlMessage::Notice { code, .. } => Some(code),
+                            _ => None,
+                        }));
+                    }
+                    if first && !codes.is_empty() {
+                        break;
+                    }
+                }
+                codes
+            }
+        }
+        let mut notices = Notices {
+            bus: BusFrameDecoder::new(),
+            control: ControlMessageDecoder::new(),
+        };
+
+        send(
+            &mut server_io,
+            HostControlMessage::SessionStart {
+                viewer_id: "v-test".into(),
+                mode: SessionMode::View,
+                quality: QualityPreset::Smooth,
+                codec: VideoCodec::Jpeg,
+                display_index: 0,
+                map_primary_modifier: true,
+                local_cursor: true,
+                transport_hint: None,
+            },
+        )
+        .await;
+        while backend.capture.lock().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // A view-only viewer is told about the saver, and taking control closes it.
+        backend.saver.store(true, Ordering::SeqCst);
+        backend.capture(CaptureEvent::Blocked);
+        assert_eq!(
+            notices.read(&mut server_io, 5_000, true).await,
+            [NoticeCode::ScreenSaverViewOnly]
+        );
+        assert_eq!(backend.closed.load(Ordering::SeqCst), 0);
+        send(&mut server_io, HostControlMessage::SessionSetMode { mode: SessionMode::Control })
+            .await;
+        assert_eq!(notices.read(&mut server_io, 200, false).await, []);
+        backend.capture(CaptureEvent::Blocked);
+        backend.capture(CaptureEvent::Frame(CapturedFrame::from_bgra(
+            vec![0x40; 64 * 64 * 4],
+            64,
+            64,
+            64 * 4,
+            1,
+            false,
+            Some(true),
+        )));
+        assert_eq!(
+            notices.read(&mut server_io, 5_000, true).await,
+            [NoticeCode::ScreenSaverCleared]
+        );
+        assert_eq!(backend.closed.load(Ordering::SeqCst), 1);
+
+        // A key release still goes through to an elevated window and proves nothing.
+        backend.elevated.store(true, Ordering::SeqCst);
+        send(&mut server_io, key(rd_protocol::KeyAction::Down)).await;
+        send(&mut server_io, key(rd_protocol::KeyAction::Up)).await;
+        assert_eq!(
+            notices.read(&mut server_io, 1_500, false).await,
+            [NoticeCode::UipiBlocked]
+        );
+        // It ends without new input, once, and is reported again at once when it is back.
+        backend.elevated.store(false, Ordering::SeqCst);
+        assert_eq!(
+            notices.read(&mut server_io, 2_500, false).await,
+            [NoticeCode::UipiCleared]
+        );
+        backend.elevated.store(true, Ordering::SeqCst);
+        send(&mut server_io, key(rd_protocol::KeyAction::Down)).await;
+        assert_eq!(
+            notices.read(&mut server_io, 5_000, true).await,
+            [NoticeCode::UipiBlocked]
         );
 
         drop(server_io);
