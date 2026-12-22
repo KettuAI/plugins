@@ -10,6 +10,10 @@ const RETRY_MAX_MS = 30_000
 // The largest file Kettu holds for a plugin that downloads it.
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 60_000
+const UPLOAD_TIMEOUT_MS = 60_000
+const MAX_TOPIC_NAMES = 500
+// The topic every forum starts with, which Telegram counts as the group itself.
+const GENERAL_TOPIC = 1
 const ACK_REACTION = '👌'
 const CONTROL_COMMANDS = new Set(['pair', 'status', 'stop', 'new'])
 
@@ -43,7 +47,8 @@ const CONTROL_COMMANDS = new Set(['pair', 'status', 'stop', 'new'])
  *   document?: TelegramDocument
  *   photo?: TelegramPhotoSize[]
  *   quote?: { text?: string }
- *   forum_topic_created?: unknown
+ *   forum_topic_created?: { name?: string }
+ *   forum_topic_edited?: { name?: string }
  *   reply_to_message?: TelegramMessage
  * }} TelegramMessage
  * @typedef {{ update_id: number; message?: TelegramMessage }} TelegramUpdate
@@ -57,7 +62,10 @@ const CONTROL_COMMANDS = new Set(['pair', 'status', 'stop', 'new'])
  *   healthy: boolean
  *   retryDelayMs: number
  *   timerId: number | null
+ *   knowsRoles: boolean
+ *   topicNames: Map<string, string>
  * }} Connection
+ * @typedef {import('../../types/index').BotOutboundFile} OutboundFile
  */
 
 /** @type {Map<string, Connection>} Running connections by id, one per Bot's own Telegram bot. */
@@ -180,21 +188,60 @@ async function readToken(connectionId) {
 }
 
 /**
+ * Whether this Kettu sorts out bots' messages itself. An older one answers everyone who is not the
+ * owner, another bot too, so two bots there could answer each other without end.
+ * @param {string} connectionId
+ */
+async function hostKnowsRoles(connectionId) {
+  try {
+    const answer = await kettu.call('bots.list', { channel: CHANNEL, connection: connectionId })
+    return answer.roles === true
+  } catch {
+    return false
+  }
+}
+
+/**
  * @param {string} token
  * @param {string} method
  * @param {Record<string, unknown> | null} body
  * @param {number} [timeoutMs]
  */
-async function tgRequest(token, method, body, timeoutMs) {
-  /** @type {import('../../types/index').FetchResponse} */
-  let response
-  try {
-    response = await kettu.call('network.fetch', `${TELEGRAM_API}/bot${token}/${method}`, {
+function tgRequest(token, method, body, timeoutMs) {
+  return tgAnswer(token, () =>
+    kettu.call('network.fetch', `${TELEGRAM_API}/bot${token}/${method}`, {
       method: body === null ? 'GET' : 'POST',
       headers: body === null ? undefined : { 'content-type': 'application/json' },
       body: body === null ? undefined : JSON.stringify(body),
       timeoutMs: timeoutMs ?? 15_000,
-    })
+    }),
+  )
+}
+
+/**
+ * @param {string} token @param {string} method @param {'photo' | 'document'} field
+ * @param {OutboundFile} file @param {Record<string, string>} fields
+ */
+function tgUpload(token, method, field, file, fields) {
+  return tgAnswer(token, () =>
+    kettu.call('network.upload', {
+      url: `${TELEGRAM_API}/bot${token}/${method}`,
+      timeoutMs: UPLOAD_TIMEOUT_MS,
+      file: { handle: file.handle, field },
+      fields,
+    }),
+  )
+}
+
+/**
+ * What Telegram answered a request with, or its error.
+ * @param {string} token @param {() => Promise<import('../../types/index').FetchResponse>} send
+ */
+async function tgAnswer(token, send) {
+  /** @type {import('../../types/index').FetchResponse} */
+  let response
+  try {
+    response = await send()
   } catch (error) {
     // Never let the token reach a status line or a log.
     throw new TelegramError(errorMessage(error).split(token).join('<token>'), 0)
@@ -372,9 +419,40 @@ async function filesOf(token, msg) {
   return files
 }
 
+/**
+ * The topic a message is in. `message_thread_id` alone also marks reply chains outside forums, where
+ * Telegram refuses it back.
+ * @param {TelegramMessage} msg
+ */
+function forumTopicOf(msg) {
+  return msg.is_topic_message && typeof msg.message_thread_id === 'number' ? msg.message_thread_id : null
+}
+
+/**
+ * Keeps the name of a topic, which Telegram tells only in the messages that create or rename it and
+ * in replies to the first of them.
+ * @param {Connection} conn @param {TelegramMessage} msg
+ */
+function learnTopicName(conn, msg) {
+  if (typeof msg.message_thread_id !== 'number') return
+  const id = `${msg.chat.id}:${msg.message_thread_id}`
+  // The creating message keeps the first name, so a name already known is the newer one.
+  const first = conn.topicNames.has(id) ? undefined : msg.reply_to_message?.forum_topic_created?.name
+  const name = msg.forum_topic_edited?.name ?? msg.forum_topic_created?.name ?? first
+  if (!name) return
+  conn.topicNames.delete(id)
+  conn.topicNames.set(id, name)
+  if (conn.topicNames.size > MAX_TOPIC_NAMES) {
+    conn.topicNames.delete(/** @type {string} */ (conn.topicNames.keys().next().value))
+  }
+}
+
 /** @param {Connection} conn @param {TelegramMessage} msg */
 async function handleMessage(conn, msg) {
-  if (!msg.from || msg.from.is_bot) return
+  learnTopicName(conn, msg)
+  if (!msg.from || msg.from.id === conn.botUserId) return
+  const fromBot = msg.from.is_bot === true
+  if (fromBot && !conn.knowsRoles) return
   const isDirect = msg.chat.type === 'private'
   const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup'
   if (!isDirect && !isGroup) return
@@ -382,26 +460,30 @@ async function handleMessage(conn, msg) {
   const text = (msg.text ?? msg.caption ?? '').trim()
   if (isGroup && !addressedToBot(conn, msg, text)) return
 
-  const files = await filesOf(conn.token, msg)
+  // Kettu drops a bot's message, so its files are not worth fetching.
+  const files = fromBot ? [] : await filesOf(conn.token, msg)
   if (!text && files.length === 0) return
 
-  // message_thread_id also marks reply chains outside forums, where Telegram refuses it back.
-  const topic = msg.is_topic_message && typeof msg.message_thread_id === 'number' ? msg.message_thread_id : null
+  const topic = forumTopicOf(msg)
   const chatId = String(msg.chat.id)
+  const threadId = topic !== null ? `${chatId}:${topic}` : null
+  const key = isGroup && topic !== GENERAL_TOPIC ? threadId : null
 
-  void tgRequest(
-    conn.token,
-    'sendChatAction',
-    { chat_id: chatId, action: 'typing', ...(topic !== null ? { message_thread_id: topic } : {}) },
-    8_000,
-  ).catch(() => {})
+  if (!fromBot) {
+    void tgRequest(
+      conn.token,
+      'sendChatAction',
+      { chat_id: chatId, action: 'typing', ...(topic !== null ? { message_thread_id: topic } : {}) },
+      8_000,
+    ).catch(() => {})
+  }
 
   await kettu.call('bots.inbound', {
     channel: CHANNEL,
     connection: conn.id,
     dedupId: `telegram:${chatId}:${msg.message_id}`,
     chatId,
-    threadId: topic !== null ? `${chatId}:${topic}` : null,
+    threadId,
     messageId: String(msg.message_id),
     senderId: String(msg.from.id),
     senderLabel: displayName(msg.from),
@@ -409,6 +491,10 @@ async function handleMessage(conn, msg) {
     text,
     chatTitle: isGroup ? (msg.chat.title ?? null) : null,
     quoted: quotedOf(conn, msg),
+    // Kettu knows its owner by pairing; to Telegram everyone else is the same.
+    role: 'member',
+    ...(key ? { key, keyTitle: conn.topicNames.get(key) ?? null } : {}),
+    ...(fromBot ? { fromBot: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   })
 }
@@ -428,6 +514,7 @@ async function pollOnce(conn, gen) {
     conn.retryDelayMs = RETRY_MIN_MS
     if (!conn.healthy) {
       conn.healthy = true
+      conn.knowsRoles = await hostKnowsRoles(conn.id)
       await reportStatus(conn.id, 'connected', conn.username ? `@${conn.username}` : null, {
         identity: identityOf(conn),
       })
@@ -493,6 +580,8 @@ async function startConnection(ref) {
     healthy: false,
     retryDelayMs: RETRY_MIN_MS,
     timerId: null,
+    knowsRoles: false,
+    topicNames: new Map(),
   }
   connections.set(conn.id, conn)
   await reportStatus(conn.id, 'connecting', null)
@@ -510,6 +599,7 @@ async function connectOnce(conn, gen) {
     if (!isCurrent(conn, gen)) return
     conn.botUserId = me.userId
     conn.username = me.username
+    conn.knowsRoles = await hostKnowsRoles(conn.id)
 
     const stored = await kettu.call('storage.get', `offset:${conn.id}`).catch(() => null)
     if (typeof stored === 'number' && Number.isFinite(stored) && stored > 0) {
@@ -563,6 +653,32 @@ function stopConnection(connectionId) {
 function topicOf(threadId, chatId) {
   const match = typeof threadId === 'string' ? /^(-?\d+):(\d+)$/.exec(threadId) : null
   return match && match[1] === chatId ? Number(match[2]) : undefined
+}
+
+/**
+ * Sends one file, an image as a photo. What Telegram does not take as a photo, such as one of too
+ * many pixels, goes as a document.
+ * @param {string} token @param {OutboundFile} file @param {Record<string, string>} fields
+ */
+async function sendFile(token, file, fields) {
+  if (file.kind === 'image') {
+    try {
+      await tgUpload(token, 'sendPhoto', 'photo', file, fields)
+      return
+    } catch (error) {
+      const code = error instanceof TelegramError ? error.code : 0
+      if (code !== 400 && code !== 413) throw error
+    }
+  }
+  await tgUpload(token, 'sendDocument', 'document', file, fields)
+}
+
+/** The line that tells the chat which files are missing. @param {string[]} names */
+async function unsentLine(names) {
+  const locale = await kettu.call('app.locale').catch(() => 'en')
+  return locale.toLowerCase().startsWith('zh')
+    ? `这些文件没能发出去：${names.join('、')}`
+    : `Could not be sent: ${names.join(', ')}`
 }
 
 kettu.on('botChannel.start', async ({ channel, connection }) => {
@@ -627,20 +743,52 @@ kettu.on('botChannel.reply', async (event) => {
   const header = event.payload.title ? `${event.payload.title}\n` : ''
   const footer = event.payload.meta ? `\n\n${event.payload.meta}` : ''
   const full = `${header}${event.payload.body}${footer}`.trim()
-  if (!full) return
+  const files = event.payload.files ?? []
+  const quote = replyTo !== undefined ? { message_id: replyTo, allow_sending_without_reply: true } : null
 
-  const chunks = splitChunks(full, TELEGRAM_MAX_CHARS)
-  for (let i = 0; i < chunks.length; i++) {
-    /** @type {Record<string, unknown>} */
-    const body = {
-      chat_id: event.chatId,
-      text: chunks[i],
-      link_preview_options: { is_disabled: true },
+  /** @param {string} text @param {boolean} quotes */
+  const sendText = (text, quotes) =>
+    tgRequest(
+      token,
+      'sendMessage',
+      {
+        chat_id: event.chatId,
+        text,
+        link_preview_options: { is_disabled: true },
+        ...(quotes ? { reply_parameters: quote } : {}),
+        ...(topic !== undefined ? { message_thread_id: topic } : {}),
+      },
+      15_000,
+    )
+
+  // The first message quotes the one it answers.
+  let quotes = quote !== null
+  for (const chunk of full ? splitChunks(full, TELEGRAM_MAX_CHARS) : []) {
+    await sendText(chunk, quotes)
+    quotes = false
+  }
+
+  /** @type {string[]} */
+  const unsent = []
+  for (const file of files) {
+    try {
+      await sendFile(token, file, {
+        chat_id: event.chatId,
+        ...(quotes ? { reply_parameters: JSON.stringify(quote) } : {}),
+        ...(topic !== undefined ? { message_thread_id: String(topic) } : {}),
+      })
+      quotes = false
+    } catch (error) {
+      console.warn(`Could not send ${file.name} to Telegram: ${errorMessage(error)}`)
+      unsent.push(file.name)
     }
-    if (i === 0 && replyTo !== undefined) {
-      body.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true }
-    }
-    if (topic !== undefined) body.message_thread_id = topic
-    await tgRequest(token, 'sendMessage', body, 15_000)
+  }
+  if (unsent.length === 0) return
+  try {
+    await sendText(await unsentLine(unsent), quotes)
+  } catch (error) {
+    // The answer itself is there, so the reply did not fail.
+    if (!full) throw error
+    console.warn(`Could not say which files are missing: ${errorMessage(error)}`)
   }
 })

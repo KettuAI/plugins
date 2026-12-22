@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "feishu-bot",
-  "version": "1.1.3",
-  "description": "Bidirectional Feishu / Lark Bot channel for Kettu Bots over the official WebSocket long connection with Interactive Card 2.0 replies.",
+  "version": "1.2.0",
+  "description": "Chat with your Kettu Bots in Feishu or Lark",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/feishu-bot",
   "repository": "https://github.com/KettuAI/plugins",
@@ -15,8 +15,8 @@
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Feishu / Lark Bot", "zh-CN": "飞书 / Lark Bot 渠道" },
       "description": {
-        "en": "Bidirectional Feishu / Lark Bot channel over the official WebSocket long connection directly from this computer.",
-        "zh-CN": "通过飞书 / Lark 官方长连接，把飞书接入 Kettu Bots 并以互动卡片双向交互。"
+        "en": "Chat with your Kettu Bots in Feishu or Lark",
+        "zh-CN": "在飞书或 Lark 里和 Kettu Bots 对话，无需公网服务器"
       },
       "script": "./sh.kettu/main.js",
       "api": 1,
@@ -39,8 +39,29 @@
             "direct": true,
             "group": true,
             "pairing": true,
-            "replyModes": ["summary", "full"]
+            "replyModes": ["summary", "full"],
+            "outboundFiles": true
           },
+          "roles": [
+            {
+              "id": "same-company",
+              "title": { "en": "Same company", "zh-CN": "同公司的人" },
+              "description": {
+                "en": "People in the company the app belongs to.",
+                "zh-CN": "应用所在公司里的人。"
+              },
+              "default": "ask"
+            },
+            {
+              "id": "external",
+              "title": { "en": "Outside the company", "zh-CN": "公司外的人" },
+              "description": {
+                "en": "People from other companies, in groups shared with them.",
+                "zh-CN": "外部群里其他公司的人。"
+              },
+              "default": "ignore"
+            }
+          ],
           "connection": {
             "noun": { "en": "app", "zh-CN": "应用" },
             "help": {

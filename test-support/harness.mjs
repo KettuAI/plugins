@@ -169,8 +169,9 @@ function customOrigin(raw) {
  * options.settings and options.secrets are the user's values by key, options.credentials holds
  * each Bot channel connection's credentials by connection id, options.fetch answers
  * `network.fetch` and `network.download` with `{ status, headers?, body }` (an object body is sent
- * as JSON, a Buffer as its bytes; a download's request has `download: true`), and options.answer
- * answers `requests.answer`.
+ * as JSON, a Buffer as its bytes; a download's request has `download: true`, an upload's `upload`),
+ * and options.answer answers `requests.answer`. options.roles makes it a Kettu that reads a
+ * message's key and role, and `upload: false` one that has no `network.upload`.
  */
 export function loadPlugin(name, options = {}) {
   const dir = path.join(ROOT, name)
@@ -196,6 +197,8 @@ export function loadPlugin(name, options = {}) {
   // What `network.download` holds by handle, as the host does: once, for this plugin, up to 10 MB.
   const downloads = new Map()
   const used = new Map()
+  // What a reply lends by handle, as often as it is asked for until the reply is done.
+  const lent = new Map()
   let nextDownload = 1
   const channelStatuses = []
   const wsSockets = new Map()
@@ -328,6 +331,33 @@ export function loadPlugin(name, options = {}) {
       downloads.set(handle, { url: target, bytes })
       return json({ ...result, file: { handle, size: bytes.length } })
     },
+    'network.upload': async (input = {}) => {
+      assertAllowedUrl(input.url, false)
+      const method = (input.method ?? 'POST').toUpperCase()
+      if (method !== 'POST' && method !== 'PUT') throw new Error('The method must be one of POST, PUT')
+      const headers = Object.fromEntries(
+        Object.entries(input.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+      )
+      const { handle, field, name, contentType } = input.file ?? {}
+      const fields = input.fields ?? {}
+      if (!Object.values(fields).every((value) => typeof value === 'string')) throw new Error('fields must be strings')
+      if (field === undefined && Object.keys(fields).length > 0) throw new Error('fields go only with a form')
+      if (field !== undefined && headers['content-type']) throw new Error('The header "content-type" of a form is set by Kettu')
+      const file = lent.get(handle)
+      if (!file) throw new Error('The file handle is unknown, or the event it came with is already done')
+      const sent = {
+        url: input.url,
+        method,
+        headers,
+        timeoutMs: input.timeoutMs,
+        upload: { field, fields, name: name ?? file.name, contentType: contentType ?? file.mimeType, bytes: file.bytes },
+      }
+      requests.push(sent)
+      const reply = await options.fetch?.(sent)
+      if (!reply) throw new Error(`No fake answer for ${method} ${input.url}`)
+      const text = typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body ?? {})
+      return json({ status: reply.status ?? 200, headers: reply.headers ?? {}, body: text })
+    },
     'network.ws.open': async (opts = {}) => {
       assertAllowedUrl(opts.url, true)
       const id = `ws-${nextSocketId++}`
@@ -358,6 +388,8 @@ export function loadPlugin(name, options = {}) {
         options.botsList?.(opts) ?? {
           bots: [{ id: 'bot-1', handle: 'dev', name: 'Dev Bot', paused: false, isDefault: true, replyMode: null, scope: [] }],
           defaultBotId: 'bot-1',
+          // Only a Kettu that reads keys and roles says so; one from before is the default here.
+          ...(options.roles ? { roles: true } : {}),
         },
       )
     },
@@ -451,6 +483,9 @@ export function loadPlugin(name, options = {}) {
     },
   }
 
+  // A Kettu from before files went out has no such call.
+  if (options.upload === false) delete calls['network.upload']
+
   const sandbox = vm.createContext({})
   const kettu = {
     call: async (call, ...args) => {
@@ -508,6 +543,19 @@ export function loadPlugin(name, options = {}) {
     setSetting: (key, value) => void (settings[key] = value),
     setSecret: (key, value) => void (secrets[key] = value),
     setCredentials: (connection, values) => void (credentials[connection] = values),
+    /** Lends files for the time of `send`, as Kettu does with a reply; it gets what the payload holds. */
+    async lend(files, send) {
+      const refs = files.map(({ name, mimeType, kind, bytes }) => {
+        const handle = `pf_lent${nextDownload++}`
+        lent.set(handle, { name, mimeType, bytes })
+        return { handle, name, size: bytes.length, mimeType, kind }
+      })
+      try {
+        return await send(refs)
+      } finally {
+        for (const { handle } of refs) lent.delete(handle)
+      }
+    },
     /** The listeners' answers for an event, in the order they were added. */
     async emit(event, payload) {
       const out = []

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.2.6",
-  "description": "Bidirectional GitHub Bot channel for Kettu Bots using direct local PAT conditional polling (with optional Cloud Connector preview for linked accounts).",
+  "version": "1.3.0",
+  "description": "Let Kettu Bots answer in GitHub issues and pull requests",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
   "repository": "https://github.com/KettuAI/plugins",
@@ -15,8 +15,8 @@
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot 渠道" },
       "description": {
-        "en": "Connect Kettu Bots to GitHub Issues and PRs via direct local PAT polling with ETag caching (plus Cloud Connector preview for linked accounts).",
-        "zh-CN": "将 Kettu Bots 接入 GitHub Issue 与 PR：推荐使用本机 PAT 直连条件轮询（零云端依赖，ETag 缓存），已关联内测账号亦支持 Cloud Connector。"
+        "en": "Let Kettu Bots answer in GitHub issues and pull requests",
+        "zh-CN": "让 Kettu Bots 在 GitHub 的 Issue 和 PR 里回应"
       },
       "script": "./sh.kettu/main.js",
       "api": 1,
@@ -43,6 +43,27 @@
             "scopes": true,
             "replyModes": ["summary", "full"]
           },
+          "roles": [
+            {
+              "id": "maintainer",
+              "title": { "en": "Maintainers", "zh-CN": "维护者" },
+              "description": {
+                "en": "The repository's owner, members of its organization and invited collaborators.",
+                "zh-CN": "仓库所有者、所在组织的成员和受邀的协作者。"
+              },
+              "default": "ask"
+            },
+            {
+              "id": "other",
+              "title": { "en": "Everyone else", "zh-CN": "其他人" },
+              "description": {
+                "en": "Anyone can write in a public repository, so they can ask at most.",
+                "zh-CN": "公开仓库里谁都能发言，所以最多只能提问。"
+              },
+              "default": "ignore",
+              "choices": ["ignore", "ask"]
+            }
+          ],
           "connection": {
             "noun": { "en": "GitHub bot", "zh-CN": "GitHub 机器人" },
             "help": {

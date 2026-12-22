@@ -13,18 +13,22 @@
 const GITHUB_API = 'https://api.github.com'
 const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.2.6'
+const USER_AGENT = 'kettu-github-bot/1.3.0'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
 const MAX_REPLY_CHARS = 64_000
+const MIN_BACKOFF_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
+const MAX_KEY_TITLE_CHARS = 120
 const POLL_INTERVAL_MS = 30_000
 const CLOUD_PING_MS = 30_000
 const CLOUD_MAX_RETRY_MS = 30_000
 const REPLY_MARKER = '<!-- kettu-bot-reply -->'
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
+/** What GitHub calls the people who run a repository, in a message's `author_association`. */
+const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
 
 /**
  * @typedef {'cloud' | 'direct'} ConnectionMode
@@ -53,6 +57,7 @@ const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
  *   created_at: string
  *   updated_at: string
  *   user?: GitHubUser | null
+ *   author_association?: string
  *   labels?: GitHubLabel[]
  *   pull_request?: unknown
  * }} GitHubIssue
@@ -65,7 +70,10 @@ const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
  *   created_at: string
  *   updated_at: string
  *   user?: GitHubUser | null
+ *   author_association?: string
  * }} GitHubComment
+ *
+ * @typedef {{ id: string; login: string; role: 'owner' | 'maintainer' | 'other'; fromBot: boolean }} Author
  *
  * @typedef {{
  *   type: 'delivery'
@@ -93,6 +101,7 @@ const THREAD_PATTERN = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
  *   backoffMs: number
  *   selfId: string
  *   selfLogin: string
+ *   knowsRoles: boolean
  *   cursor: string
  *   seen: string[]
  *   seenSet: Set<string>
@@ -136,7 +145,10 @@ function errorMessage(error) {
 
 /** @param {string} text @param {number} max */
 function clip(text, max) {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  if (text.length <= max) return text
+  // Never between the two halves of an emoji.
+  const end = /[\uD800-\uDBFF]/.test(text[max - 2]) ? max - 2 : max - 1
+  return `${text.slice(0, end)}…`
 }
 
 /** @param {string} url */
@@ -225,6 +237,29 @@ function parseConfig(creds) {
 /** @param {string} connectionId */
 async function readCredentials(connectionId) {
   return kettu.call('bots.credentials', { channel: 'github', connection: connectionId })
+}
+
+/**
+ * Whether this Kettu decides by role who may ask and sorts out bots itself. An older one works on
+ * whatever it is given as if the owner had asked, so there the plugin leaves out what bots write and
+ * everyone else's mentions.
+ * @param {string} connectionId
+ */
+async function hostKnowsRoles(connectionId) {
+  try {
+    const answer = await kettu.call('bots.list', { channel: 'github', connection: connectionId })
+    return answer.roles === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * One session per issue or pull request, named after it.
+ * @param {string} repo @param {number} number @param {string} [title]
+ */
+function sessionOf(repo, number, title = '') {
+  return { key: `${repo}#${number}`, keyTitle: clip(`#${number} ${title}`.trim(), MAX_KEY_TITLE_CHARS) }
 }
 
 /**
@@ -619,6 +654,9 @@ kettu.on('network.ws.message', async ({ id, data }) => {
       text,
       externalUrl: delivery.url,
       scope: delivery.repo,
+      ...sessionOf(delivery.repo, delivery.number),
+      // The connector forwards only what the GitHub accounts linked to this Kettu account write.
+      role: 'owner',
     })
     // 首次接入新仓库时 Kettu 会暂存消息等待主人点“允许”后自动重放，此时须先 ack:accepted，
     // 否则放行后的首条回帖会被 connectors.kettu.sh 拒收（delivery_not_accepted）。
@@ -791,16 +829,31 @@ function hasBotMention(text, handles) {
   return false
 }
 
-/** @param {GitHubUser | null | undefined} user */
-function isAutomatedAccount(user) {
-  if (!user || !user.login) return true
-  if (user.type === 'Bot') return true
-  return user.login.toLowerCase().endsWith('[bot]')
+/**
+ * Who wrote an issue or a comment; null when the account is gone. The owner is the account the token
+ * belongs to, known by its id: a login can be given up and taken by someone else.
+ * @param {DirectRuntime} rt @param {GitHubIssue | GitHubComment} item @returns {Author | null}
+ */
+function authorOf(rt, item) {
+  const { user } = item
+  if (!user?.login) return null
+  const id = String(user.id ?? user.login.toLowerCase())
+  const maintains = MAINTAINER_ASSOCIATIONS.has(item.author_association ?? '')
+  return {
+    id,
+    login: user.login,
+    role: id === rt.selfId ? 'owner' : maintains ? 'maintainer' : 'other',
+    fromBot: user.type === 'Bot' || user.login.toLowerCase().endsWith('[bot]'),
+  }
 }
 
-/** @param {DirectRuntime} rt @param {string} authorLoginLower */
-function isMaintainer(rt, authorLoginLower) {
-  return authorLoginLower === rt.selfLogin
+/**
+ * Whether someone's mention is a request in their own words. Where Kettu knows no roles, only the
+ * owner's is.
+ * @param {DirectRuntime} rt @param {Author} author
+ */
+function mayInstruct(rt, author) {
+  return author.role === 'owner' || (rt.knowsRoles && author.role === 'maintainer')
 }
 
 /** @param {{ repo: string, number: number, author: string, kind: string, body: string }} info @param {boolean} isZh */
@@ -874,11 +927,9 @@ async function saveCheckpoint(rt) {
   await kettu.call('storage.set', `seen:${rt.ref.id}`, rt.seen)
 }
 
-/** @param {DirectRuntime} rt @param {boolean} isSelfAuthor */
-function mentionHandlesFor(rt, isSelfAuthor) {
-  const list = [rt.ref.botHandle, 'kettu-bot', 'kettu-bots']
-  if (!isSelfAuthor && rt.selfLogin) list.push(rt.selfLogin)
-  return list
+/** @param {DirectRuntime} rt @param {string} text */
+function mentionsBot(rt, text) {
+  return hasBotMention(text, [rt.ref.botHandle, 'kettu-bot', 'kettu-bots'])
 }
 
 /**
@@ -891,27 +942,23 @@ function mentionHandlesFor(rt, isSelfAuthor) {
  *   kind: 'issue_opened' | 'issue_comment' | 'pr_comment'
  *   eventId: string
  *   messageId: string
- *   authorId: string
- *   authorLogin: string
+ *   author: Author
  *   title: string
  *   state: string
  *   labels: string[]
  *   body: string
  *   url: string
  *   trustedCommand: boolean
- *   triggerKind: 'maintainer_mention' | 'issue_opened'
+ *   triggerKind: 'maintainer_mention' | 'mention' | 'issue_opened'
  * }} item
  */
 async function deliverDirectInbound(rt, item) {
   const isZh = await isAppChinese()
-  const triggerNote =
-    item.triggerKind === 'maintainer_mention'
-      ? isZh
-        ? 'GitHub 维护者提及'
-        : 'GitHub maintainer mention'
-      : isZh
-        ? 'GitHub 新建 Issue'
-        : 'New GitHub issue'
+  const triggerNote = {
+    maintainer_mention: isZh ? 'GitHub 维护者提及' : 'GitHub maintainer mention',
+    mention: isZh ? 'GitHub 提及' : 'GitHub mention',
+    issue_opened: isZh ? 'GitHub 新建 Issue' : 'New GitHub issue',
+  }[item.triggerKind]
   const labelsLine =
     item.labels.length > 0
       ? isZh
@@ -922,20 +969,20 @@ async function deliverDirectInbound(rt, item) {
     `[${triggerNote}] ${item.repo}#${item.number}`,
     item.title ? (isZh ? `标题：${item.title}` : `Title: ${item.title}`) : '',
     isZh
-      ? `作者：@${item.authorLogin} · 状态：${item.state}${labelsLine}`
-      : `Author: @${item.authorLogin} · State: ${item.state}${labelsLine}`,
+      ? `作者：@${item.author.login} · 状态：${item.state}${labelsLine}`
+      : `Author: @${item.author.login} · State: ${item.state}${labelsLine}`,
     isZh ? `链接：${item.url}` : `URL: ${item.url}`,
   ]
     .filter(Boolean)
     .join('\n')
 
   const content = item.trustedCommand
-    ? `${header}\n\n@${item.authorLogin}${isZh ? '：' : ':'}\n${clip(item.body.trim(), MAX_BODY_CHARS)}`
+    ? `${header}\n\n@${item.author.login}${isZh ? '：' : ':'}\n${clip(item.body.trim(), MAX_BODY_CHARS)}`
     : `${header}\n\n${wrapUntrustedBody(
         {
           repo: item.repo,
           number: item.number,
-          author: item.authorLogin,
+          author: item.author.login,
           kind: item.kind,
           body: item.body,
         },
@@ -951,12 +998,15 @@ async function deliverDirectInbound(rt, item) {
     threadId: `${item.repo}#${item.number}`,
     messageId: item.messageId,
     deliveryId: `${item.repo}#${item.number}:${item.kind}:${item.eventId}`,
-    senderId: item.authorId,
-    senderLabel: `@${item.authorLogin} · ${item.repo}#${item.number}`,
+    senderId: item.author.id,
+    senderLabel: `@${item.author.login} · ${item.repo}#${item.number}`,
     isDirect: false,
     text: content,
     externalUrl: item.url,
     scope: item.repo,
+    ...sessionOf(item.repo, item.number, item.title),
+    role: item.author.role,
+    ...(item.author.fromBot ? { fromBot: true } : {}),
   })
 }
 
@@ -1014,21 +1064,19 @@ async function pollRepo(rt, repo, gen) {
 
       const body = String(issue.body ?? '')
       if (body.includes(REPLY_MARKER)) continue
-      if (isAutomatedAccount(issue.user)) continue
+      const author = authorOf(rt, issue)
+      if (!author || (author.fromBot && !rt.knowsRoles)) continue
 
-      const authorLogin = String(issue.user?.login ?? '')
-      const authorLower = authorLogin.toLowerCase()
-      const authorId = String(issue.user?.id ?? authorLower)
-      const isSelf = authorLower === rt.selfLogin
-      const trusted = isMaintainer(rt, authorLower)
-      const mentioned = hasBotMention(body, mentionHandlesFor(rt, isSelf))
+      const isOwner = author.role === 'owner'
+      const mentioned = mentionsBot(rt, body)
+      const trusted = mentioned && mayInstruct(rt, author)
       const createdMs = Date.parse(issue.created_at)
       const isNewIssue = Number.isFinite(createdMs) && createdMs >= cursorMs
       const isPr = issue.pull_request !== undefined && issue.pull_request !== null
 
       const issueSeenId = `issue:${repo}#${issue.number}`
       if (!rt.seenSet.has(issueSeenId) && isNewIssue) {
-        const shouldTakeNew = (mentioned && trusted) || (!isPr && !isSelf)
+        const shouldTakeNew = (mentioned && (isOwner || rt.knowsRoles)) || (!isPr && !isOwner)
 
         if (shouldTakeNew) {
           rememberSeen(rt, issueSeenId)
@@ -1039,15 +1087,14 @@ async function pollRepo(rt, repo, gen) {
             kind: 'issue_opened',
             eventId: String(issue.id),
             messageId: `issue:${issue.number}`,
-            authorId,
-            authorLogin,
+            author,
             title: issue.title ?? '',
             state: issue.state ?? 'open',
             labels: labelNames,
             body,
             url: issue.html_url,
-            trustedCommand: mentioned && trusted,
-            triggerKind: mentioned && trusted ? 'maintainer_mention' : 'issue_opened',
+            trustedCommand: trusted,
+            triggerKind: trusted ? 'maintainer_mention' : isPr ? 'mention' : 'issue_opened',
           })
           continue
         }
@@ -1085,7 +1132,8 @@ async function pollRepo(rt, repo, gen) {
 
       const body = String(comment.body ?? '')
       if (!body.trim() || body.includes(REPLY_MARKER)) continue
-      if (isAutomatedAccount(comment.user)) continue
+      const author = authorOf(rt, comment)
+      if (!author || (author.fromBot && !rt.knowsRoles)) continue
 
       const createdMs = Date.parse(comment.created_at)
       if (!Number.isFinite(createdMs) || createdMs < cursorMs) continue
@@ -1096,15 +1144,8 @@ async function pollRepo(rt, repo, gen) {
       const number = commentIssueNumber(comment)
       if (number === null) continue
 
-      const authorLogin = String(comment.user?.login ?? '')
-      const authorLower = authorLogin.toLowerCase()
-      const authorId = String(comment.user?.id ?? authorLower)
-      const isSelf = authorLower === rt.selfLogin
-      const trusted = isMaintainer(rt, authorLower)
-      const mentioned = hasBotMention(body, mentionHandlesFor(rt, isSelf))
-
-      const shouldTakeComment = mentioned && trusted
-      if (!shouldTakeComment) continue
+      if (!mentionsBot(rt, body) || !(author.role === 'owner' || rt.knowsRoles)) continue
+      const trusted = mayInstruct(rt, author)
 
       rememberSeen(rt, commentSeenId)
       const cached = rt.issueCache.get(`${repo}#${number}`)
@@ -1116,15 +1157,14 @@ async function pollRepo(rt, repo, gen) {
         kind: isPrComment ? 'pr_comment' : 'issue_comment',
         eventId: String(comment.id),
         messageId: `comment:${comment.id}`,
-        authorId,
-        authorLogin,
+        author,
         title: cached?.title ?? '',
         state: cached?.state ?? 'open',
         labels: cached?.labels ?? [],
         body,
         url: comment.html_url,
-        trustedCommand: true,
-        triggerKind: 'maintainer_mention',
+        trustedCommand: trusted,
+        triggerKind: trusted ? 'maintainer_mention' : 'mention',
       })
     }
   } else if (commentsRes.status !== 304) {
@@ -1153,6 +1193,8 @@ async function pollOnce(rt, gen) {
   if (!rt.running || rt.generation !== gen || rt.polling) return
   rt.polling = true
   try {
+    // Kettu may have been updated while GitHub could not be reached.
+    if (rt.backoffMs > MIN_BACKOFF_MS) rt.knowsRoles = await hostKnowsRoles(rt.ref.id)
     /** @type {string | null} */
     let newestTs = null
     /** @type {number | null} */
@@ -1188,7 +1230,7 @@ async function pollOnce(rt, gen) {
       return
     }
 
-    rt.backoffMs = 5_000
+    rt.backoffMs = MIN_BACKOFF_MS
     await reportStatus(
       rt.ref.id,
       'connected',
@@ -1367,9 +1409,10 @@ kettu.on('botChannel.start', async ({ channel, connection }) => {
     running: true,
     polling: false,
     timer: null,
-    backoffMs: 5_000,
+    backoffMs: MIN_BACKOFF_MS,
     selfId: verified.userId,
     selfLogin: verified.login.toLowerCase(),
+    knowsRoles: await hostKnowsRoles(connection.id),
     cursor: checkpoint.cursor,
     seen: checkpoint.seen,
     seenSet: new Set(checkpoint.seen),
