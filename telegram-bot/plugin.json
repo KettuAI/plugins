@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "telegram-bot",
   "version": "1.2.0",
-  "description": "Bidirectional Telegram Bot channel for Kettu Bots over direct long polling. No public domain, webhook, or cloud relay required.",
+  "description": "Chat with your Kettu Bots in Telegram, no public server",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/telegram-bot",
   "repository": "https://github.com/KettuAI/plugins",
@@ -15,8 +15,8 @@
       "kettu": ">=0.1.50 || 0.0.0",
       "title": { "en": "Telegram Bot", "zh-CN": "Telegram Bot 渠道" },
       "description": {
-        "en": "Bidirectional Telegram Bot channel for Kettu Bots over direct long polling from this computer.",
-        "zh-CN": "通过本机直连长轮询，把 Telegram 接入 Kettu Bots 进行双向对话与任务分派。"
+        "en": "Chat with your Kettu Bots in Telegram, no public server",
+        "zh-CN": "在 Telegram 里和 Kettu Bots 对话，无需公网服务器"
       },
       "script": "./sh.kettu/main.js",
       "api": 1,
