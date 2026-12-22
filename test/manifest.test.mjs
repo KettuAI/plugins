@@ -327,7 +327,7 @@ const CONNECTIONS = {
     required: ['botToken'],
   },
   'feishu-bot': {
-    version: '1.1.2',
+    version: '1.1.3',
     ownerIdentity: 'connection',
     fields: { domain: 'select', appId: 'string', appSecret: 'secret' },
     required: ['appId', 'appSecret'],
