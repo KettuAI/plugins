@@ -17,7 +17,7 @@ final class IslandPanel: NSPanel {
   }
 }
 
-/// 将灵动岛锚定在当前菜单栏屏幕顶部并处理指针、点击与键盘交互。
+/// 将灵动岛锚定在内建挖孔屏（没有时为活动屏幕）顶部并处理指针、点击与键盘交互。
 /// 收起与通知态下动态将 NSPanel 紧贴可见胶囊尺寸，仅在展开态扩展至完整大窗，避免常驻超大透明合成层。
 final class IslandController {
   private let model: IslandModel
@@ -135,10 +135,13 @@ final class IslandController {
     return (raw & 0x1) != 0
   }
 
+  private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+    (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+  }
+
   private static func screenIsBuiltIn(_ screen: NSScreen) -> Bool {
-    guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-    else { return false }
-    return CGDisplayIsBuiltin(CGDirectDisplayID(number.uint32Value)) != 0
+    guard let id = displayID(of: screen) else { return false }
+    return CGDisplayIsBuiltin(id) != 0
   }
 
   private static func snapshot(of screen: NSScreen) -> ScreenCutoutSnapshot {
@@ -153,20 +156,28 @@ final class IslandController {
       hardwareModel: hardwareModel)
   }
 
-  /// The screen with the menu bar; with a menu bar on every display, the one in use.
-  private func screen() -> NSScreen? {
-    if notchScreen, let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
-      return notched
+  /// The built-in screen with a cutout while it is on; without one, the screen with the menu bar,
+  /// or the one in use when every display has a menu bar.
+  private func screen() -> (screen: NSScreen, snapshot: ScreenCutoutSnapshot)? {
+    let screens = NSScreen.screens
+    let snapshots = screens.map(Self.snapshot(of:))
+    if notchScreen, let notched = snapshots.firstIndex(where: { $0.safeAreaTop > 0 }) {
+      return (screens[notched], snapshots[notched])
     }
-    if NSScreen.screensHaveSeparateSpaces, let main = NSScreen.main { return main }
-    return NSScreen.screens.first
+    var active: Int?
+    if NSScreen.screensHaveSeparateSpaces, let main = NSScreen.main {
+      let id = Self.displayID(of: main)
+      active = screens.firstIndex { Self.displayID(of: $0) == id }
+    }
+    guard let index = IslandScreenChoice.index(in: snapshots, active: active) else { return nil }
+    return (screens[index], snapshots[index])
   }
 
   func place(for modeOverride: Mode? = nil) {
-    guard let screen = screen() else { return }
+    guard let (screen, snapshot) = screen() else { return }
     let nextScale = max(screen.backingScaleFactor, 1)
     let resolved = IslandGeometry.resolve(
-      screen: Self.snapshot(of: screen),
+      screen: snapshot,
       preference: stylePreference,
       floatingPreview: floating,
       pillPreview: pillPreview)
@@ -267,8 +278,10 @@ final class IslandController {
         ) { [weak self] _ in self?.place() }
       ))
     // With a menu bar on every display, the one in use changes with the active app and Space.
+    // Waking checks again, for a display that came or went during sleep.
     for name in [
       NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
+      NSWorkspace.screensDidWakeNotification,
     ] {
       observers.append(
         (

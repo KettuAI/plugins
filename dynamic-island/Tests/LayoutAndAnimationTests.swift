@@ -53,6 +53,8 @@ struct IslandTestRunner {
     testCompactWindowPremeasurement()
     testLimitNoticeMeterAndTrailingToneDecoding()
     testCutoutDetectionAndResolution()
+    testPillBandReachesMenuBar()
+    testScreenChoice()
     testPillSizingTopInsetAndShadowMargins()
     testPillHitAreaWarmZoneAndTransitions()
     testPillShapeAndStyleProtocol()
@@ -475,6 +477,84 @@ struct IslandTestRunner {
     let pillFloating = IslandGeometry.resolve(screen: mbp14Pill, floatingPreview: true)
     expect(pillFloating.geometry.cutout == .none, "KETTU_ISLAND_DEBUG=floating 应继续回归为无挖孔模式")
     expectApprox(pillFloating.geometry.topInset, 0, "floating 模式下顶隙应为 0")
+  }
+
+  /// 验证内建药丸屏菜单栏高于安全区时，胶囊下沿延伸到菜单栏下沿（数值取自 16 寸 Mac17,12 实测）。
+  private static func testPillBandReachesMenuBar() {
+    func snapshot(visibleMaxY: CGFloat, isBuiltIn: Bool = true) -> ScreenCutoutSnapshot {
+      ScreenCutoutSnapshot(
+        frame: CGRect(x: 0, y: 0, width: 2064, height: 1347),
+        visibleFrame: CGRect(x: 0, y: 77, width: 2064, height: visibleMaxY - 77),
+        safeAreaTop: 47.5,
+        auxiliaryTopLeft: CGRect(x: 0, y: 1299.5, width: 997, height: 47.5),
+        auxiliaryTopRight: CGRect(x: 1067, y: 1299.5, width: 997, height: 47.5),
+        hasMultiTouch: true,
+        isBuiltIn: isBuiltIn,
+        hardwareModel: "Mac17,12")
+    }
+
+    let resolved = IslandGeometry.resolve(screen: snapshot(visibleMaxY: 1293))
+    let g = resolved.geometry
+    expect(g.cutout == .pill, "Mac17,12 内建屏应识别为 .pill")
+    expectApprox(g.cutoutWidth, 70, "挖孔宽度应为 2064 - 997 - 997 = 70pt")
+    expectApprox(g.topInset, 8, "菜单栏高度不应影响 8pt 顶隙")
+    expectApprox(g.bandHeight, 46, "胶囊高度应为 54 - 8 = 46pt")
+    let rect = IslandPanelLayout.islandRect(
+      anchorTop: resolved.anchorTop, geometry: g,
+      contentSize: CGSize(width: 160, height: g.bandHeight))
+    expectApprox(rect.minY, 1293, "胶囊下沿应与菜单栏下沿 visibleFrame.maxY 对齐")
+
+    let hidden = IslandGeometry.resolve(screen: snapshot(visibleMaxY: 1347)).geometry
+    expectApprox(hidden.topInset + hidden.bandHeight, 47.5, "菜单栏自动隐藏时下沿应保持在安全区下沿")
+
+    let external = IslandGeometry.resolve(
+      screen: snapshot(visibleMaxY: 1293, isBuiltIn: false)
+    ).geometry
+    expectApprox(external.topInset + external.bandHeight, 47.5, "非内建屏不应按菜单栏延伸")
+  }
+
+  /// 验证屏幕选择：内建挖孔屏在线时固定，合盖或没有内建挖孔屏时跟随活动屏幕。
+  private static func testScreenChoice() {
+    func screen(x: CGFloat, safeAreaTop: CGFloat = 0, isBuiltIn: Bool = false)
+      -> ScreenCutoutSnapshot
+    {
+      let frame = CGRect(x: x, y: 0, width: 1512, height: 982)
+      return ScreenCutoutSnapshot(
+        frame: frame, visibleFrame: frame, safeAreaTop: safeAreaTop,
+        auxiliaryTopLeft: nil, auxiliaryTopRight: nil, isBuiltIn: isBuiltIn)
+    }
+    let notched = screen(x: 0, safeAreaTop: 37, isBuiltIn: true)
+    let plainBuiltIn = screen(x: 0, isBuiltIn: true)
+    let externalA = screen(x: 1512)
+    let externalB = screen(x: 3024)
+
+    // 内建挖孔屏打开：无论它是否为主屏、活动屏幕在哪，都固定在它上面。
+    expect(
+      IslandScreenChoice.index(in: [notched, externalA], active: 1) == 0,
+      "外接屏处于活动状态时仍应固定在内建挖孔屏")
+    expect(
+      IslandScreenChoice.index(in: [externalA, notched], active: 0) == 1,
+      "外接屏为主屏时仍应固定在内建挖孔屏")
+    expect(
+      IslandScreenChoice.index(in: [externalA, notched], active: nil) == 1,
+      "各屏共用空间时仍应固定在内建挖孔屏")
+
+    // 合盖：内建屏离开屏幕列表，跟随活动屏幕；开盖后回到内建屏。
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB], active: 1) == 1,
+      "合盖后应跟随活动的外接屏")
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB, notched], active: 1) == 2,
+      "重新开盖后应回到内建挖孔屏")
+
+    // 没有内建挖孔屏：跟随活动屏幕，未知时取主屏。
+    expect(
+      IslandScreenChoice.index(in: [plainBuiltIn, externalA], active: 1) == 1,
+      "内建屏没有挖孔时应跟随活动屏幕")
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB], active: nil) == 0,
+      "活动屏幕未知时应取主屏")
+    expect(IslandScreenChoice.index(in: [], active: nil) == nil, "没有屏幕时应返回 nil")
   }
 
   /// 10. 验证药丸屏窗口尺寸、顶部留白、展开态阴影边距与圆角/内边距计算。
