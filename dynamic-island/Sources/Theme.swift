@@ -120,8 +120,11 @@ enum Metrics {
   static let markHaloRadius: CGFloat = 1.35
   static let wingMin: CGFloat = 28
   static let maxHeightShare: CGFloat = 0.7
-  /// Room around the island inside its window, for the shoulders and the shadow.
-  static let margin: CGFloat = 28
+  /// The open panel's shadow: its blur, how far it sits below the panel, and how far the blur
+  /// reaches. The radius is the blur's standard deviation, so it is fully gone three radii out.
+  static let openShadowRadius: CGFloat = 20
+  static let openShadowOffset: CGFloat = 9
+  static let openShadowReach: CGFloat = 3 * openShadowRadius
   /// The height of the island's top band on a screen without a notch whose menu bar hides itself.
   static let bandHeight: CGFloat = 32
   /// The sessions the expanded list shows before it folds the rest into one line.
