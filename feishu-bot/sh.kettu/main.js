@@ -6,6 +6,7 @@ const OPEN_ORIGIN = {
 }
 const CHANNEL = 'feishu'
 const MAX_CARD_CHARS = 3600
+const MAX_TITLE_CHARS = 120
 const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
 const NAME_TTL_MS = 60 * 60_000
@@ -1042,8 +1043,10 @@ kettu.on('botChannel.reply', async (event) => {
       },
     }
     if (i === 0 && event.payload.title) {
+      const title = event.payload.title
+      const cut = title.length > MAX_TITLE_CHARS ? hardCut(title, MAX_TITLE_CHARS) : title.length
       card.header = {
-        title: { tag: 'plain_text', content: event.payload.title.slice(0, 120) },
+        title: { tag: 'plain_text', content: title.slice(0, cut) },
         template,
       }
     }
