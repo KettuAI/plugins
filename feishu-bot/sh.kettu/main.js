@@ -13,6 +13,17 @@ const CHAT_TTL_MS = 10 * 60_000
 // Kettu holds a downloaded file of at most 10 MB for the plugin and takes at most 5 per message.
 const MAX_FILES = 5
 const DOWNLOAD_TIMEOUT_MS = 60_000
+const UPLOAD_TIMEOUT_MS = 60_000
+/** What Feishu calls the kinds of file it can open, by extension; any other goes as a stream. */
+const FILE_TYPES = new Map([
+  ['pdf', 'pdf'],
+  ['doc', 'doc'],
+  ['docx', 'doc'],
+  ['xls', 'xls'],
+  ['xlsx', 'xls'],
+  ['ppt', 'ppt'],
+  ['pptx', 'ppt'],
+])
 const ACK_EMOJI = 'OK'
 const CONTROL_COMMAND = /^\/(?:pair|status|stop|new)\b/i
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -30,9 +41,13 @@ const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  *   logIdNew?: string
  * }} FeishuFrame
  * @typedef {{
- *   header?: { event_id?: string; event_type?: string }
+ *   header?: { event_id?: string; event_type?: string; tenant_key?: string }
  *   event?: {
- *     sender?: { sender_type?: string; sender_id?: { open_id?: string; user_id?: string } }
+ *     sender?: {
+ *       sender_type?: string
+ *       sender_id?: { open_id?: string; user_id?: string }
+ *       tenant_key?: string
+ *     }
  *     message?: {
  *       message_id?: string
  *       root_id?: string
@@ -66,8 +81,11 @@ const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  *   seq: bigint
  *   token: { value: string; expiresAt: number } | null
  *   names: Map<string, { label: string; at: number }>
- *   chats: Map<string, { title: string | null; at: number }>
+ *   chats: Map<string, ChatInfo & { at: number }>
+ *   knowsRoles: boolean
  * }} Connection
+ * @typedef {{ title: string | null; topics: boolean }} ChatInfo
+ * @typedef {import('../../types/index').BotOutboundFile} OutboundFile
  */
 
 // Pure-JS UTF-8, Base64, query parsing and pbbp2 protobuf framing (QuickJS sandbox has no Web APIs).
@@ -507,6 +525,20 @@ async function fetchBotInfo(origin, token) {
   }
 }
 
+/**
+ * Whether this Kettu sorts out bots' messages itself. An older one answers everyone who is not the
+ * owner, another bot too, so two bots there could answer each other without end.
+ * @param {string} connectionId
+ */
+async function hostKnowsRoles(connectionId) {
+  try {
+    const answer = await kettu.call('bots.list', { channel: CHANNEL, connection: connectionId })
+    return answer.roles === true
+  } catch {
+    return false
+  }
+}
+
 /** @param {Connection} conn */
 async function tenantToken(conn) {
   if (conn.token && Date.now() < conn.token.expiresAt - 60_000) return conn.token.value
@@ -616,6 +648,7 @@ async function connect(conn, gen) {
       conn.appName = bot.name
       conn.botOpenId = bot.openId
     }
+    conn.knowsRoles = await hostKnowsRoles(conn.id)
     const res = await kettu.call('network.fetch', `${conn.origin}/callback/ws/endpoint`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -700,19 +733,41 @@ async function nameOf(conn, openId, chatId) {
   return openId.slice(0, 12)
 }
 
-/** @param {Connection} conn @param {string} chatId */
-async function chatTitleOf(conn, chatId) {
+/**
+ * A group's name, and whether it is a topic group, where every message belongs to a topic: one made
+ * as a topic group or switched to topics. In any other group a topic is a reply thread.
+ * @param {Connection} conn @param {string} chatId
+ * @returns {Promise<ChatInfo>}
+ */
+async function chatInfoOf(conn, chatId) {
   const cached = conn.chats.get(chatId)
-  if (cached && Date.now() - cached.at < CHAT_TTL_MS) return cached.title
-  let title = null
+  if (cached && Date.now() - cached.at < CHAT_TTL_MS) return cached
+  /** @type {ChatInfo} */
+  let info = cached ?? { title: null, topics: false }
   try {
     const data = await openGet(conn, `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`)
-    if (typeof data?.name === 'string' && data.name.trim()) title = data.name.trim()
+    // Without the permission to read groups, what was known stays.
+    if (data) {
+      info = {
+        title: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : null,
+        topics: data.chat_mode === 'topic' || data.group_message_type === 'thread',
+      }
+    }
   } catch {
-    // A group the app may not read keeps no title.
+    return info
   }
-  conn.chats.set(chatId, { title, at: Date.now() })
-  return title
+  conn.chats.set(chatId, { ...info, at: Date.now() })
+  return info
+}
+
+/**
+ * The sender's role. A self-built app runs only in the company that made it, so the company an event
+ * is delivered for is the app's own; the sender's may be another in a group shared outside.
+ * @param {FeishuReceiveEvent} envelope
+ */
+function roleOf(envelope) {
+  const own = envelope.header?.tenant_key
+  return own && envelope.event?.sender?.tenant_key === own ? 'same-company' : 'external'
 }
 
 /**
@@ -809,7 +864,9 @@ async function handleReceiveEvent(conn, envelope) {
   const sender = envelope.event?.sender
   const senderOpenId = sender?.sender_id?.open_id
   if (!msg?.chat_id || !msg.message_id || !senderOpenId) return
-  if (sender?.sender_type === 'app' || sender?.sender_type === 'bot') return
+  if (senderOpenId === conn.botOpenId) return
+  const fromBot = sender?.sender_type === 'app' || sender?.sender_type === 'bot'
+  if (fromBot && !conn.knowsRoles) return
 
   const isDirect = msg.chat_type === 'p2p'
   const isGroup = msg.chat_type === 'group'
@@ -830,9 +887,11 @@ async function handleReceiveEvent(conn, envelope) {
     text = commandAfterMention(text, botMention?.name ?? conn.appName)
   }
 
-  const files = await filesOf(conn, msg.message_id, messageType, content)
+  // Kettu drops a bot's message, so its files, its name and what it quotes are not worth fetching.
+  const files = fromBot ? [] : await filesOf(conn, msg.message_id, messageType, content)
   if (!text && files.length === 0) return
 
+  const chat = isGroup ? await chatInfoOf(conn, msg.chat_id) : null
   const eventId = envelope.header.event_id ?? msg.message_id
   await kettu.call('bots.inbound', {
     channel: CHANNEL,
@@ -842,11 +901,14 @@ async function handleReceiveEvent(conn, envelope) {
     threadId: isGroup && msg.thread_id ? msg.thread_id : null,
     messageId: msg.message_id,
     senderId: senderOpenId,
-    senderLabel: await nameOf(conn, senderOpenId, msg.chat_id),
+    senderLabel: fromBot ? senderOpenId.slice(0, 12) : await nameOf(conn, senderOpenId, msg.chat_id),
     isDirect,
     text,
-    chatTitle: isGroup ? await chatTitleOf(conn, msg.chat_id) : null,
-    quoted: msg.parent_id ? await quotedOf(conn, msg.parent_id, senderOpenId, msg.chat_id) : null,
+    chatTitle: chat?.title ?? null,
+    quoted: msg.parent_id && !fromBot ? await quotedOf(conn, msg.parent_id, senderOpenId, msg.chat_id) : null,
+    role: roleOf(envelope),
+    ...(chat?.topics && msg.thread_id ? { key: msg.thread_id } : {}),
+    ...(fromBot ? { fromBot: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   })
 }
@@ -946,6 +1008,7 @@ kettu.on('botChannel.start', async ({ channel, connection }) => {
     token: null,
     names: new Map(),
     chats: new Map(),
+    knowsRoles: false,
   }
   connections.set(conn.id, conn)
   await reportStatus(conn.id, 'connecting', null)
@@ -1000,6 +1063,62 @@ async function postOpen(origin, token, url, body) {
   return { status: res.status, code: parseJson(res.body).code }
 }
 
+/** @param {{ status: number; code: unknown }} sent */
+function succeeded(sent) {
+  return sent.status >= 200 && sent.status < 300 && sent.code === 0
+}
+
+/** Feishu answered an upload and does not take the file. */
+class UploadRefused extends Error {}
+
+/**
+ * Uploads a file for a message and gives its key; throws with Feishu's reason.
+ * @param {string} origin @param {string} token @param {'image' | 'file'} kind @param {OutboundFile} file
+ * @returns {Promise<string>}
+ */
+async function uploadFile(origin, token, kind, file) {
+  const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? ''
+  const res = await kettu.call('network.upload', {
+    url: `${origin}/open-apis/im/v1/${kind}s`,
+    headers: { authorization: `Bearer ${token}` },
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+    file: { handle: file.handle, field: kind },
+    fields:
+      kind === 'image'
+        ? { image_type: 'message' }
+        : { file_type: FILE_TYPES.get(extension) ?? 'stream', file_name: file.name },
+  })
+  const json = parseJson(res.body)
+  const key = json.data?.[`${kind}_key`]
+  if (typeof key !== 'string') throw new UploadRefused(json.msg ?? `Feishu upload failed (HTTP ${res.status})`)
+  return key
+}
+
+/**
+ * The message that carries a file: an image shown in place, or a file. An image Feishu does not take
+ * as one, such as an SVG, goes as a file.
+ * @param {string} origin @param {string} token @param {OutboundFile} file
+ */
+async function fileMessage(origin, token, file) {
+  if (file.kind === 'image') {
+    try {
+      return { type: 'image', content: { image_key: await uploadFile(origin, token, 'image', file) } }
+    } catch (error) {
+      if (!(error instanceof UploadRefused)) throw error
+      console.warn(`Feishu does not take ${file.name} as an image: ${error.message}`)
+    }
+  }
+  return { type: 'file', content: { file_key: await uploadFile(origin, token, 'file', file) } }
+}
+
+/** The line that tells the chat which files are missing. @param {string[]} names */
+async function unsentLine(names) {
+  const locale = await kettu.call('app.locale').catch(() => 'en')
+  return locale.toLowerCase().startsWith('zh')
+    ? `这些文件没能发出去：${names.join('、')}`
+    : `Could not be sent: ${names.join(', ')}`
+}
+
 kettu.on('botChannel.reply', async (event) => {
   if (event.channel !== CHANNEL) return
   if (!event.connection) throw new Error('No Feishu connection to reply on')
@@ -1014,8 +1133,22 @@ kettu.on('botChannel.reply', async (event) => {
       `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
       { reaction_type: { emoji_type: ACK_EMOJI } },
     ).catch(() => null)
-    if (reacted && reacted.status >= 200 && reacted.status < 300 && reacted.code === 0) return
+    if (reacted && succeeded(reacted)) return
   }
+
+  /** @param {string} type @param {unknown} content @param {boolean} asReply */
+  const post = (type, content, asReply) =>
+    messageId !== null && asReply
+      ? postOpen(origin, token, `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
+          msg_type: type,
+          content: JSON.stringify(content),
+          reply_in_thread: inThread,
+        })
+      : postOpen(origin, token, '/open-apis/im/v1/messages?receive_id_type=chat_id', {
+          receive_id: event.chatId,
+          msg_type: type,
+          content: JSON.stringify(content),
+        })
 
   const template =
     event.payload.status === 'failed'
@@ -1025,7 +1158,10 @@ kettu.on('botChannel.reply', async (event) => {
         : event.payload.status === 'done'
           ? 'green'
           : 'blue'
-  const chunks = splitChunks(event.payload.body, MAX_CARD_CHARS)
+  const files = event.payload.files ?? []
+  const { body, title, meta } = event.payload
+  const hasText = Boolean(body || title || meta) || files.length === 0
+  const chunks = hasText ? splitChunks(event.payload.body, MAX_CARD_CHARS) : []
 
   for (let i = 0; i < chunks.length; i++) {
     /** @type {Record<string, unknown>} */
@@ -1049,23 +1185,28 @@ kettu.on('botChannel.reply', async (event) => {
     }
 
     // The first part quotes the message; in a thread every part stays in it.
-    const useReplyApi = messageId !== null && (i === 0 || inThread)
-    const url = useReplyApi
-      ? `/open-apis/im/v1/messages/${encodeURIComponent(/** @type {string} */ (messageId))}/reply`
-      : '/open-apis/im/v1/messages?receive_id_type=chat_id'
-    /** @param {string} msgType @param {string} content */
-    const bodyOf = (msgType, content) =>
-      useReplyApi
-        ? { msg_type: msgType, content, reply_in_thread: inThread }
-        : { receive_id: event.chatId, msg_type: msgType, content }
+    const asReply = i === 0 || inThread
+    if (succeeded(await post('interactive', card, asReply))) continue
 
-    const sent = await postOpen(origin, token, url, bodyOf('interactive', JSON.stringify(card)))
-    if (sent.status >= 200 && sent.status < 300 && sent.code === 0) continue
+    const text = `${i === 0 && event.payload.title ? `${event.payload.title}\n` : ''}${chunks[i]}${i === chunks.length - 1 && event.payload.meta ? `\n${event.payload.meta}` : ''}`
+    const fallback = await post('text', { text }, asReply)
+    if (!succeeded(fallback)) throw new Error(`Feishu reply failed with HTTP ${fallback.status}`)
+  }
 
-    const fallbackText = `${i === 0 && event.payload.title ? `${event.payload.title}\n` : ''}${chunks[i]}${i === chunks.length - 1 && event.payload.meta ? `\n${event.payload.meta}` : ''}`
-    const fallback = await postOpen(origin, token, url, bodyOf('text', JSON.stringify({ text: fallbackText })))
-    if (fallback.status < 200 || fallback.status >= 300 || fallback.code !== 0) {
-      throw new Error(`Feishu reply failed with HTTP ${fallback.status}`)
+  /** @type {string[]} */
+  const unsent = []
+  for (const file of files) {
+    try {
+      const message = await fileMessage(origin, token, file)
+      const sent = await post(message.type, message.content, true)
+      if (!succeeded(sent)) throw new Error(`Feishu answered ${sent.code} (HTTP ${sent.status})`)
+    } catch (error) {
+      console.warn(`Could not send ${file.name} to Feishu: ${errorMessage(error)}`)
+      unsent.push(file.name)
     }
   }
+  if (unsent.length === 0) return
+  const noted = await post('text', { text: await unsentLine(unsent) }, !hasText || inThread).catch(() => null)
+  // With text the answer itself is there, so the reply did not fail.
+  if (!hasText && !(noted && succeeded(noted))) throw new Error(`Could not send ${unsent.join(', ')}`)
 })
