@@ -8,10 +8,10 @@ enum IslandPanelLayout {
   static let pillCompactHorizontalMargin: CGFloat = Metrics.pillCompactHorizontalMargin
   /// 收起与通知态底部安全边距：覆盖底部圆角抗锯齿与 1pt 鼠标命中容差。
   static let compactBottomMargin: CGFloat = 4
-  /// 展开态水平边距：覆盖大卡片圆角与 20pt 阴影扩散。
-  static let openHorizontalMargin: CGFloat = Metrics.margin
-  /// 展开态底部边距：覆盖 y=9、radius=20 的底部阴影，避免裁切。
-  static let openBottomMargin: CGFloat = Metrics.margin
+  /// 展开态水平边距：覆盖阴影的完整扩散，使其在窗口边缘之前淡出。
+  static let openHorizontalMargin: CGFloat = Metrics.openShadowReach
+  /// 展开态底部边距：阴影完整扩散再加向下偏移。
+  static let openBottomMargin: CGFloat = Metrics.openShadowReach + Metrics.openShadowOffset
 
   /// 根据挖孔形态返回收起与通知态所需的水平安全边距。
   static func compactHorizontalMargin(for geometry: IslandGeometry) -> CGFloat {

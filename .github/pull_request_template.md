@@ -1,3 +1,5 @@
+<!-- This repository takes pull requests from the Kettu team only. Your own plugin belongs in a repository of your own, published from Kettu's Marketplace: https://github.com/KettuAI/plugins/blob/HEAD/CONTRIBUTING.md -->
+
 ## Summary & How It Works
 
 <!-- Required for logic / behavior changes:

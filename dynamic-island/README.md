@@ -4,6 +4,9 @@ Official Tier 3 native macOS plugin for Kettu. Renders a native Swift HUD anchor
 notch, the floating MacBook Pro pill cutout, or the top center of an external monitor's menu bar,
 and talks to Kettu's main process over stdio JSON Lines (`ISLAND_PROTOCOL = 4`).
 
+With several displays, the island stays on the built-in display with a cutout whenever that display is
+on. With the lid closed, or on a Mac without such a display, it follows the active screen.
+
 Because Dynamic Island lives in `KettuAI/plugins`, it is versioned, signed, notarized, and released
 independently from Kettu's main desktop releases (`tag: dynamic-island-v<version>`). Kettu checks
 for compatible updates via the signed channel manifest (`minProtocolVersion <= hostProtocol <= maxProtocolVersion`).

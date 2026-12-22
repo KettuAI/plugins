@@ -79,8 +79,8 @@ struct IslandRoot: View {
           // 仅展开态启用阴影扩散，收起与通知态将半径与偏移归零，避免额外离屏阴影合成及紧凑窗裁切。
           .shadow(
             color: .black.opacity(model.mode == .open ? 0.36 : 0),
-            radius: model.mode == .open ? 20 : 0,
-            y: model.mode == .open ? 9 : 0)
+            radius: model.mode == .open ? Metrics.openShadowRadius : 0,
+            y: model.mode == .open ? Metrics.openShadowOffset : 0)
         ZStack(alignment: .top) {
           switch model.mode {
           case .hidden, .rest:
