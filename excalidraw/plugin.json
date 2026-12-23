@@ -1,0 +1,71 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "excalidraw",
+  "version": "1.0.0",
+  "description": "View and draw .excalidraw files beside the session",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/excalidraw",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["excalidraw", "whiteboard", "diagram", "drawing", "sketch"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Excalidraw", "zh-CN": "Excalidraw 白板" },
+      "description": {
+        "en": "View and draw .excalidraw files beside the session",
+        "zh-CN": "在会话旁边查看和编辑 .excalidraw 白板，自动保存"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["files.read", "files.write", "sessions.summary"],
+      "views": [
+        {
+          "id": "drawings",
+          "kind": "page",
+          "title": { "en": "Drawings", "zh-CN": "白板" },
+          "description": {
+            "en": "The project's Excalidraw drawings, to open and to add to.",
+            "zh-CN": "项目里的 Excalidraw 白板，可以打开，也可以新建。"
+          },
+          "icon": "./sh.kettu/drawing.svg",
+          "pane": true
+        },
+        {
+          "id": "editor",
+          "kind": "custom",
+          "title": { "en": "Edit drawing", "zh-CN": "编辑白板" },
+          "icon": "./sh.kettu/drawing.svg",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "words"
+        },
+        {
+          "id": "picture",
+          "kind": "custom",
+          "title": { "en": "Drawing", "zh-CN": "白板" },
+          "icon": "./sh.kettu/drawing.svg",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "words"
+        },
+        {
+          "id": "words",
+          "kind": "page",
+          "title": { "en": "Drawing", "zh-CN": "白板" },
+          "icon": "./sh.kettu/drawing.svg"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "file.preview",
+          "id": "drawing",
+          "title": { "en": "Drawing", "zh-CN": "白板" },
+          "icon": "./sh.kettu/drawing.svg",
+          "view": "picture",
+          "when": { "extensions": ["excalidraw"] }
+        }
+      ]
+    }
+  }
+}

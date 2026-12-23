@@ -1,0 +1,86 @@
+{
+  "labels": {
+    "changeStroke": "更改描边颜色",
+    "changeBackground": "更改背景颜色",
+    "arrowhead_crowfoot_many": "鸦爪（多）",
+    "arrowhead_crowfoot_one": "鸦爪（一）",
+    "arrowhead_crowfoot_one_or_many": "鸦爪（一或多）",
+    "more_options": "更多选项",
+    "arrowtypes": "箭头类型",
+    "arrowtype_sharp": "直箭头",
+    "arrowtype_round": "曲线箭头",
+    "arrowtype_elbowed": "折线箭头",
+    "clearCanvas": "清空画布",
+    "toggleGrid": "切换网格",
+    "showFonts": "显示字体选择",
+    "theme": "主题",
+    "link": { "hint": "在这里输入或粘贴链接", "goToElement": "转到目标元素" },
+    "lineEditor": { "editArrow": "编辑箭头" },
+    "zoomToFitViewport": "缩放以适应视图",
+    "zoomToFitSelection": "缩放以适应所选元素",
+    "zoomToFit": "缩放以适应所有元素",
+    "autoResize": "让文本框随文字自动调整",
+    "imageCropping": "裁剪图片",
+    "unCroppedDimension": "未裁剪的尺寸",
+    "copyElementLink": "复制指向此对象的链接",
+    "linkToElement": "链接到对象",
+    "wrapSelectionInFrame": "用画框包住所选元素"
+  },
+  "elementLink": {
+    "title": "链接到对象",
+    "desc": "点击画布上的图形，或粘贴一个链接。",
+    "notFound": "画布上没有找到链接的对象。"
+  },
+  "search": {
+    "title": "在画布上查找",
+    "noMatch": "没有匹配的内容…",
+    "singleResult": "个结果",
+    "multipleResults": "个结果",
+    "placeholder": "查找画布上的文字…"
+  },
+  "buttons": { "copyLink": "复制链接" },
+  "element": {
+    "rectangle": "矩形",
+    "diamond": "菱形",
+    "ellipse": "椭圆",
+    "arrow": "箭头",
+    "line": "线条",
+    "freedraw": "自由书写",
+    "text": "文字",
+    "image": "图片",
+    "group": "编组",
+    "frame": "画框",
+    "embeddable": "网页",
+    "selection": "选择"
+  },
+  "hints": {
+    "dismissSearch": "按 Esc 关闭查找",
+    "arrowTool": "点击可创建多个点，拖动则画单条箭头。再按一次 {{arrowShortcut}} 切换箭头类型。",
+    "createFlowchart": "按住 CtrlOrCmd 和方向键创建流程图",
+    "enterCropEditor": "双击图片或按 Enter 裁剪图片",
+    "leaveCropEditor": "点击图片外面，或按 Enter 或 Esc 完成裁剪"
+  },
+  "helpDialog": {
+    "createFlowchart": "从图形创建流程图",
+    "navigateFlowchart": "在流程图中移动",
+    "cropStart": "裁剪图片",
+    "cropFinish": "完成裁剪"
+  },
+  "stats": {
+    "shapes": "图形",
+    "fullTitle": "画布与图形属性",
+    "generalStats": "总体",
+    "elementProperties": "图形属性"
+  },
+  "toast": {
+    "copyToClipboardAsSvg": "已将 {{exportSelection}} 作为 SVG 复制到剪贴板\n（{{exportColorScheme}}）",
+    "elementLinkCopied": "链接已复制"
+  },
+  "quickSearch": { "placeholder": "快速查找" },
+  "fontList": {
+    "badge": { "old": "旧" },
+    "sceneFonts": "这幅图里的字体",
+    "availableFonts": "可用字体",
+    "empty": "没有找到字体"
+  }
+}
