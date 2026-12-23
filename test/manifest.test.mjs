@@ -21,7 +21,21 @@ const NAMES = [
   'sync-webdav',
   'remote-workspace',
   'memory-mem0',
+  'push',
+  'budget',
+  'quota-bar',
+  'auto-pull',
+  'gitee',
+  'todo-board',
+  'read-aloud',
+  'system-monitor',
+  'sqlite-viewer',
+  'excalidraw',
 ]
+/** Listed before the limit came: they are shortened with their next version. */
+const LONG = new Set(['ntfy', 'feishu', 'github', 'linear', 'sentry', 'custom-quota', 'sync-s3', 'sync-webdav', 'remote-workspace', 'memory-mem0'])
+/** A Chinese character is as wide as two letters. */
+const widthOf = (text) => [...text].reduce((width, sign) => width + (sign.codePointAt(0) > 0x2e80 ? 2 : 1), 0)
 const LISTENERS = {
   mentions: 'mention.search',
   links: 'link.card',
@@ -33,8 +47,8 @@ const LISTENERS = {
 
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
-const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|desktop\.control|usage\.read|providers\.read|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
-const SETTING_TYPES = new Set(['boolean', 'string', 'select', 'secret', 'url'])
+const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|projects\.paths|desktop\.control|usage\.read|providers\.read|files\.read|files\.write|git\.read|git\.write|workspace\.read|process\.run|system\.open|system\.notify|background|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+const SETTING_TYPES = new Set(['boolean', 'string', 'text', 'number', 'select', 'secret', 'url'])
 const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 // Marketplace v2 约定的官方插件场景分类映射。
 const EXPECTED_CATEGORIES = {
@@ -53,6 +67,16 @@ const EXPECTED_CATEGORIES = {
   'sync-webdav': 'productivity',
   'remote-workspace': 'development',
   'memory-mem0': 'productivity',
+  push: 'notifications',
+  budget: 'productivity',
+  'quota-bar': 'desktop-ui',
+  'auto-pull': 'development',
+  gitee: 'development',
+  'todo-board': 'productivity',
+  'read-aloud': 'productivity',
+  'system-monitor': 'development',
+  'sqlite-viewer': 'development',
+  excalidraw: 'productivity',
 }
 const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])
 
@@ -105,7 +129,9 @@ for (const name of NAMES) {
       )
     }
     for (const text of [entry.title, entry.description]) assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'])
-    for (const group of ['views', 'actions', 'mentions', 'channels', 'botChannels']) {
+    // The Marketplace refuses a new version whose description is wider than a line of its list.
+    if (!LONG.has(name)) for (const text of Object.values(entry.description)) assert.ok(widthOf(text) <= 60, `${name}: ${text}`)
+    for (const group of ['views', 'actions', 'slots', 'mentions', 'channels', 'botChannels']) {
       for (const item of entry[group] ?? []) {
         assert.deepEqual(Object.keys(item.title).sort(), ['en', 'zh-CN'], `${group} ${item.id}`)
         if (item.description) assert.deepEqual(Object.keys(item.description).sort(), ['en', 'zh-CN'])
@@ -161,10 +187,16 @@ for (const name of NAMES) {
         )
       }
     }
-    const keys = (entry.settings ?? []).map((s) => s.key)
+    // A section only groups the settings under it, so it has a title and no key.
+    const settings = (entry.settings ?? []).filter((s) => s.type !== 'section')
+    const keys = settings.map((s) => s.key)
     assert.equal(new Set(keys).size, keys.length)
     assert.ok(keys.every((key) => /^[a-z][a-zA-Z0-9_]{0,63}$/.test(key)))
-    for (const setting of entry.settings ?? []) {
+    for (const section of (entry.settings ?? []).filter((s) => s.type === 'section')) {
+      assert.equal(section.key, undefined, `${name} section key`)
+      assert.deepEqual(Object.keys(section.title).sort(), ['en', 'zh-CN'], `${name} section title`)
+    }
+    for (const setting of settings) {
       assert.ok(SETTING_TYPES.has(setting.type), `setting ${setting.key} type ${setting.type}`)
       const settingTexts = [
         setting.title,

@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-17%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="17 款官方插件（15 款 Tier 2 + 2 款 Tier 3）"></a>
+  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-27%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="27 款官方插件（25 款 Tier 2 + 2 款 Tier 3）"></a>
   <a href="#开发新插件"><img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm 沙箱与 Tier 3 原生扩展"></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="双许可：MIT（Tier 2）/ AGPL-3.0（Tier 3）"></a>
 </p>
@@ -19,7 +19,7 @@
 
 <p>
   发布于 <b>Kettu Marketplace</b>（<code>@kettu-labs</code>）的官方插件源码 ——<br>
-  覆盖消息通知、Issue 提及、Agent 工具、Bot 外部渠道、加密云同步、语义记忆、反向远程工作区与 Tier 3 原生扩展。
+  覆盖消息通知、Issue 提及、Agent 工具、Bot 外部渠道、待办看板、文件查看器、加密云同步、语义记忆、反向远程工作区与 Tier 3 原生扩展。
 </p>
 
 <p>
@@ -42,7 +42,7 @@
 
 <a id="官方插件"></a>
 
-## 官方插件（15 款 Tier 2 · MIT）
+## 官方插件（25 款 Tier 2 · MIT）
 
 | 插件                                      | 分类          | 功能说明                                                                         |
 | :---------------------------------------- | :------------ | :------------------------------------------------------------------------------- |
@@ -61,6 +61,16 @@
 | [WebDAV Cloud Sync](sync-webdav/README.md) | Productivity | 基于坚果云、Nextcloud、Alist / OpenList、群晖 NAS 等 WebDAV 服务的扁平零知识端到端加密云同步后端 |
 | [Mem0 记忆](memory-mem0/README.md)        | Productivity  | 基于 Mem0 Cloud 或自托管 Mem0 服务的可插拔跨应用语义记忆后端，支持全局、项目与 Bot 层隔离 |
 | [反向远程工作区](remote-workspace/README.md) | Development   | 让远端电脑（如 Mac Mini）上的 Claude Code 经 Kettu 中继或直连，以端到端加密双向同步与受控本地命令桥开发本机项目 |
+| [推送通知](push/README.md) | Notifications | 把选定的 Kettu 通知发到 Server酱、Bark、PushPlus、企业微信、钉钉、Slack 或自定义 Webhook，每个服务都是单独的渠道 |
+| [Gitee](gitee/README.md) | Development | 提及 Gitee 的 Issue 和 Pull Request，在会话旁阅读，从当前分支创建 Pull Request，并让智能体查看、创建和评论 |
+| [自动拉取](auto-pull/README.md) | Development | 让选中的仓库自动跟上远端，只做快进，不动你正在做的改动 |
+| [系统监控](system-monitor/README.md) | Development | 查看运行 Kettu 的电脑的负载、进程，以及哪个程序占用了哪个端口，并可停止它 |
+| [SQLite 查看器](sqlite-viewer/README.md) | Development | 在文件面板里只读打开 SQLite 数据库：浏览表和数据、搜索、查看结构，大文件也可以 |
+| [待办看板](todo-board/README.md) | Productivity | 侧边栏里的卡片看板：从对话里收集待办，拖动推进，也可以直接交给智能体 |
+| [预算提醒](budget/README.md) | Productivity | 给智能体设每日和每月预算，在输入框下方显示已花多少，用完之前通知你 |
+| [朗读](read-aloud/README.md) | Productivity | 用电脑自带的语音朗读回复或选中的文字，跳过代码、表格和链接 |
+| [Excalidraw 白板](excalidraw/README.md) | Productivity | 在文件面板里查看 `.excalidraw` 白板，并在会话旁的标签页里直接画 |
+| [额度状态栏](quota-bar/README.md) | Desktop UI | 在输入框下方显示当前智能体的 5 小时额度和每周额度 |
 
 ## 官方原生插件（2 款 Tier 3 · AGPL-3.0）
 
@@ -79,7 +89,7 @@ Tier 3 原生插件为经 Ed25519 签名验证的独立平台二进制，通过�
 2. 在 `plugin.json` 中遵循 Agent Plugins 规范，并在 `extensions["sh.kettu"]` 下声明 `format: 1`、`category`（`bots` / `development` / `notifications` 等）、入口脚本（`./sh.kettu/main.js`）、`api: 1`、配置项、工具、面板、通知渠道、`botChannels` 与最小权限集（`network:` 仅填写必要域名），所有标题与描述均需同时提供 `en` 与 `zh-CN`。
 3. 在单个 JavaScript 文件（不超过 256 KiB）中通过全局 `kettu` 对象编写逻辑，文件顶部添加 `// @ts-check`。脚本运行在 QuickJS WebAssembly 沙箱中，无本地文件、Shell 与任意网络访问权限，也没有 `URL`、`TextEncoder`、`btoa`、`crypto` 等全局对象；可直接调用零权限宿主原语 `kettu.call('random.bytes', length)`、`crypto.sha256`、`crypto.hmacSha256`、`encoding.base64Encode` 与 `encoding.base64Decode`。
 4. 把 `types/index.d.ts` 复制到你的仓库里，用它核对类型；它同步自 Kettu 主仓库的 [`packages/plugin-api/index.d.ts`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api)（MIT 许可）。
-5. 用 `node:test` 编写单测。本仓库 `test-support/harness.mjs` 里的假 `kettu` 是 MIT 许可，可以直接复制过去用。
+5. 用 `node:test` 编写单测。本仓库 `test-support/harness.mjs` 里的假 `kettu` 是 MIT 许可，可以直接复制过去用。`test-support/plugin-api/` 是 Kettu 自己的测试框架，还支持文件、进程、Git、插槽和页面，面向 Kettu 0.1.98 及以上版本的插件用它测试。
 6. 在 Kettu 应用内验证：让 Agent 对目录运行 `marketplace_check`，或通过 **Marketplace › Installed › Plugins › Add plugin** 从本地文件夹加载试跑。
 7. 从你自己的 GitHub 仓库发布：在 Kettu 里打开**市场 › 发布**，选 **GitHub 仓库**，填上地址。本仓库不接收新插件，也不接收外部 Pull Request，详见[参与说明](./CONTRIBUTING.zh-CN.md)。
 
