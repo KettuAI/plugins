@@ -1,0 +1,167 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "push",
+  "version": "1.0.0",
+  "description": "Send notices to Bark, ServerChan, WeCom, Slack and others",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/push",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["notifications", "webhook", "serverchan", "bark", "pushplus", "wecom", "dingtalk", "slack"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "notifications",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Push notifications", "zh-CN": "推送通知" },
+      "description": {
+        "en": "Send notices to Bark, ServerChan, WeCom, Slack and others",
+        "zh-CN": "把通知推送到 Bark、Server酱、企业微信、钉钉、Slack 等"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network:sctapi.ftqq.com",
+        "network:*.push.ft07.com",
+        "network:api.day.app",
+        "network:www.pushplus.plus",
+        "network:qyapi.weixin.qq.com",
+        "network:oapi.dingtalk.com",
+        "network:hooks.slack.com",
+        "network.custom",
+        "sessions.content"
+      ],
+      "settings": [
+        { "type": "section", "title": { "en": "ServerChan", "zh-CN": "Server酱" } },
+        {
+          "key": "serverchanKey",
+          "type": "secret",
+          "title": { "en": "SendKey", "zh-CN": "SendKey" },
+          "description": {
+            "en": "Starts with SCT (Turbo) or sctp (ServerChan 3).",
+            "zh-CN": "以 SCT 开头（Turbo 版）或 sctp 开头（Server酱³）。"
+          }
+        },
+        { "type": "section", "title": { "en": "Bark", "zh-CN": "Bark" } },
+        {
+          "key": "barkKey",
+          "type": "secret",
+          "title": { "en": "Device key", "zh-CN": "设备 Key" },
+          "description": {
+            "en": "The part after the server's address in the Bark app.",
+            "zh-CN": "Bark App 里服务器地址后面的那一段。"
+          }
+        },
+        {
+          "key": "barkServer",
+          "type": "url",
+          "title": { "en": "Your own server (optional)", "zh-CN": "自建服务器（可选）" },
+          "description": {
+            "en": "Leave it empty for api.day.app.",
+            "zh-CN": "留空时用 api.day.app。"
+          }
+        },
+        { "type": "section", "title": { "en": "PushPlus", "zh-CN": "PushPlus 推送加" } },
+        {
+          "key": "pushplusToken",
+          "type": "secret",
+          "title": { "en": "Token", "zh-CN": "Token" }
+        },
+        { "type": "section", "title": { "en": "WeCom group robot", "zh-CN": "企业微信群机器人" } },
+        {
+          "key": "wecomKey",
+          "type": "secret",
+          "title": { "en": "Webhook address or key", "zh-CN": "Webhook 地址或 key" }
+        },
+        { "type": "section", "title": { "en": "DingTalk group robot", "zh-CN": "钉钉群机器人" } },
+        {
+          "key": "dingtalkToken",
+          "type": "secret",
+          "title": { "en": "Webhook address or access token", "zh-CN": "Webhook 地址或 access_token" }
+        },
+        {
+          "key": "dingtalkSecret",
+          "type": "secret",
+          "title": { "en": "Signing secret (optional)", "zh-CN": "加签密钥（可选）" },
+          "description": {
+            "en": "Starts with SEC, for a robot that asks for a signature.",
+            "zh-CN": "以 SEC 开头，机器人开了「加签」时填写。"
+          }
+        },
+        { "type": "section", "title": { "en": "Slack", "zh-CN": "Slack" } },
+        {
+          "key": "slackUrl",
+          "type": "secret",
+          "title": { "en": "Incoming webhook address", "zh-CN": "Incoming Webhook 地址" }
+        },
+        {
+          "type": "section",
+          "title": { "en": "Your own webhook", "zh-CN": "自定义 Webhook" },
+          "description": {
+            "en": "In the address and the body, {{title}}, {{text}} and {{kind}} stand for the notice and {{secret}} for the secret below.",
+            "zh-CN": "地址和正文里可以用 {{title}}、{{text}}、{{kind}} 代表通知，用 {{secret}} 代表下面的密钥。"
+          }
+        },
+        {
+          "key": "webhookUrl",
+          "type": "url",
+          "title": { "en": "Address", "zh-CN": "地址" }
+        },
+        {
+          "key": "webhookFormat",
+          "type": "select",
+          "title": { "en": "Send as", "zh-CN": "发送方式" },
+          "default": "json",
+          "options": [
+            { "value": "json", "title": { "en": "POST, JSON", "zh-CN": "POST，JSON" } },
+            { "value": "form", "title": { "en": "POST, form", "zh-CN": "POST，表单" } },
+            { "value": "text", "title": { "en": "POST, plain text", "zh-CN": "POST，纯文本" } },
+            { "value": "get", "title": { "en": "GET, address only", "zh-CN": "GET，只用地址" } }
+          ]
+        },
+        {
+          "key": "webhookBody",
+          "type": "text",
+          "title": { "en": "Body (optional)", "zh-CN": "正文（可选）" },
+          "description": {
+            "en": "Empty sends title, text and kind. Example: {\"content\": \"{{title}}\\n{{text}}\"}",
+            "zh-CN": "留空时发送 title、text 和 kind。例如：{\"content\": \"{{title}}\\n{{text}}\"}"
+          }
+        },
+        {
+          "key": "webhookSecret",
+          "type": "secret",
+          "title": { "en": "Secret (optional)", "zh-CN": "密钥（可选）" }
+        },
+        {
+          "key": "webhookBearer",
+          "type": "boolean",
+          "default": false,
+          "title": { "en": "Send the secret as a Bearer token", "zh-CN": "把密钥作为 Bearer 令牌发送" }
+        }
+      ],
+      "channels": [
+        { "id": "serverchan", "title": { "en": "ServerChan", "zh-CN": "Server酱" } },
+        { "id": "bark", "title": { "en": "Bark", "zh-CN": "Bark" } },
+        { "id": "pushplus", "title": { "en": "PushPlus", "zh-CN": "PushPlus 推送加" } },
+        { "id": "wecom", "title": { "en": "WeCom", "zh-CN": "企业微信" } },
+        { "id": "dingtalk", "title": { "en": "DingTalk", "zh-CN": "钉钉" } },
+        { "id": "slack", "title": { "en": "Slack", "zh-CN": "Slack" } },
+        { "id": "webhook", "title": { "en": "Your own webhook", "zh-CN": "自定义 Webhook" } }
+      ],
+      "views": [
+        {
+          "id": "services",
+          "kind": "list",
+          "title": { "en": "Services", "zh-CN": "推送服务" },
+          "description": {
+            "en": "Which services are set up, and a test for each.",
+            "zh-CN": "哪些服务已经设置好，并逐个测试。"
+          },
+          "icon": "bell",
+          "page": true
+        }
+      ]
+    }
+  }
+}
