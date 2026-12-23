@@ -259,6 +259,8 @@ struct Pop: Equatable {
   let kind: String
   let title: String
   let body: String
+  /// Its state in words where its kind's own does not fit, such as a turn whose tasks go on.
+  let label: String?
   /// Whose mark leads a pop with no row; nil for Kettu's fox.
   let mark: IslandMark?
   /// A plan limit window's use, for its ring.
@@ -621,8 +623,8 @@ final class IslandModel: ObservableObject {
     guard let kind = message.kind else { return }
     let item = Pop(
       id: nextPop, row: message.row, kind: kind, title: message.title ?? "",
-      body: message.body ?? "", mark: message.mark, percent: message.percent,
-      action: message.action)
+      body: message.body ?? "", label: message.label, mark: message.mark,
+      percent: message.percent, action: message.action)
     nextPop += 1
     onAnnounce?([item.title, item.body].filter { !$0.isEmpty }.joined(separator: ", "))
     // What needs an answer opens the island at its card, without a hint to hover first, and keeps
