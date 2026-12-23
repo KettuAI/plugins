@@ -9,7 +9,7 @@ import { callMountIpc, defaultStateDir, findMountForCwd, listRegisteredMounts } 
 
 const SERVER_INFO = {
   name: 'remote-workspace',
-  version: '1.0.0',
+  version: '1.0.1',
 }
 
 const TOOLS = [

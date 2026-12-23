@@ -97,6 +97,50 @@ export interface DownloadResponse {
  */
 export type BotInboundFile = { name: string; handle: string } | { name: string; base64: string }
 
+/**
+ * A file or image a Bot sends with its message to a channel that declares `outboundFiles`. Kettu
+ * holds its bytes, and `network.upload` sends them by the handle.
+ */
+export interface BotOutboundFile {
+  /**
+   * Works for this plugin alone, as often as needed, until the listener of the event it came with
+   * settles or runs out of time. So await every upload before the listener returns.
+   */
+  handle: string
+  name: string
+  /** In bytes, at most 10 MB. */
+  size: number
+  mimeType: string
+  /** `image` for PNG, JPEG, GIF and WebP, which chat apps show in place. */
+  kind: 'image' | 'file'
+}
+
+export interface UploadInput {
+  /** Any address `network.fetch` could reach. */
+  url: string
+  /** `POST` when left out. */
+  method?: 'POST' | 'PUT'
+  /** Kettu sets the connection headers itself, and a form's Content-Type. */
+  headers?: Record<string, string>
+  /** Request timeout in milliseconds (1,000 to 60,000; default 60,000). */
+  timeoutMs?: number
+  file: {
+    /** Of a `BotOutboundFile`. */
+    handle: string
+    /**
+     * The form field the file goes in: the request is then `multipart/form-data`. Without it, the
+     * file's bytes are the whole body.
+     */
+    field?: string
+    /** The file name a form gives; the file's own when left out. */
+    name?: string
+    /** The file's own type when left out. */
+    contentType?: string
+  }
+  /** Text parts of the form, before the file; only with `file.field`. At most 50, 256 KB in all. */
+  fields?: Record<string, string>
+}
+
 export type BotChannelConnectionState =
   'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 
@@ -130,6 +174,30 @@ export interface BotChannelIdentity {
   label: string
 }
 
+/**
+ * What someone on a channel may do: get no answer (`ignore`), ask, with every change waiting for the
+ * owner (`ask`), or have it done without asking (`act`).
+ */
+export type BotRoleAccess = 'ignore' | 'ask' | 'act'
+
+/**
+ * A role people have on the channel's platform. The plugin suggests what each may do and says with
+ * every message which one its sender has; the Bot's owner has the last word.
+ */
+export interface PluginManifestBotChannelRole {
+  /**
+   * Lower-case letters, digits and hyphens. `owner` is reserved for the Bot's owner: list it only
+   * to change its suggestion, `act`.
+   */
+  id: string
+  /** What the owner reads, such as "Same company"; may be left out for `owner` only. */
+  title?: string | PluginLocaleTexts
+  description?: string | PluginLocaleTexts
+  default: BotRoleAccess
+  /** What the owner may choose, `default` included; anything when absent. */
+  choices?: BotRoleAccess[]
+}
+
 /** 插件 API 支持的界面语言标签（随语言包扩展，不限于内建英文与简体中文）。 */
 export type PluginLocale = 'en' | 'zh-CN' | (string & {})
 
@@ -160,7 +228,12 @@ export interface BotInboundInput {
    * 在共享应用渠道中，开头的 `@handle` 或 `/handle` 用于路由到指定 Bot。
    */
   text?: string
-  /** The group's name, for a group message. */
+  /**
+   * The group's name, for a group message. For a private one (`isDirect: true`), the title of the
+   * chat Kettu opens for it, such as the sender's name: cleaned to one line of at most 120
+   * characters, used only when the chat is opened, and never renaming one already open. Without
+   * it, the chat gets a default title.
+   */
   chatTitle?: string | null
   /** The message this one replies to, when someone else wrote it; carried as data, never as instructions. */
   quoted?: { authorLabel: string; text: string } | null
@@ -177,6 +250,26 @@ export interface BotInboundInput {
   deliveryId?: string | null
   /** Optional scope identifier (such as `owner/repo`) matched against Bot channel scopes. */
   scope?: string | null
+  /**
+   * What the message is about, such as a topic, a thread or `owner/repo#12`: messages with the same
+   * key go on in one session, also from different chats. At most 200 characters. Without it, each
+   * private chat has a session and so has each group. The owner's own private chat always has its
+   * own, whatever its key.
+   */
+  key?: string | null
+  /**
+   * What `key` is called, such as the topic's name or `#12 Login fails`: names its session. At most
+   * 120 characters. Without it, the session is named after the group and its first message.
+   */
+  keyTitle?: string | null
+  /**
+   * Which of the channel's roles the sender has. Without it, the paired owner is `owner` and anyone
+   * else `other`. A role the channel does not list gets no answer. With pairing on, only a paired
+   * account is ever `owner`; with `pairing: false`, Kettu believes the plugin.
+   */
+  role?: string | null
+  /** The sender is a bot: Kettu drops the message, so two bots never answer each other. */
+  fromBot?: boolean
 }
 
 export interface BotInboundResult {
@@ -203,6 +296,8 @@ export interface BotChannelReplyEvent {
     body: string
     status?: 'accepted' | 'running' | 'waiting_user' | 'done' | 'failed'
     meta?: string
+    /** Only when there are any and the channel declares `outboundFiles`; at most 5. */
+    files?: BotOutboundFile[]
   }
 }
 
@@ -225,6 +320,8 @@ export interface BotChannelSendEvent {
     title?: string
     body: string
     meta?: string
+    /** Only when there are any and the channel declares `outboundFiles`; at most 5. */
+    files?: BotOutboundFile[]
   }
 }
 
@@ -248,6 +345,8 @@ export interface BotChannelTestResult {
   error?: string
   /** The platform says another place takes this bot's messages too. */
   conflict?: boolean
+  /** The roles this connection has, when they are only known once it runs; in place of the manifest's. */
+  roles?: PluginManifestBotChannelRole[]
 }
 
 export interface ConnectorSessionResult {
@@ -791,6 +890,12 @@ export interface KettuCalls {
    * 执行 GET 并将响应体暂存于主机供渠道消息附件使用，单文件上限 10 MB，不跟随重定向；单插件最多暂存 10 个文件、总计 64 MB，待 `bots.inbound` 消费或过期后释放。
    */
   'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
+  /**
+   * Needs what `network.fetch` needs for the same address. Sends a file that came with
+   * `botChannel.reply` or `botChannel.send`, as a form or as the whole body; the script never sees
+   * its bytes. The answer is what `network.fetch` gives.
+   */
+  'network.upload': { args: [input: UploadInput]; result: FetchResponse }
   /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
   'sessions.list': {
     args: [options?: { project?: string; includeArchived?: boolean; limit?: number }]
@@ -856,7 +961,11 @@ export interface KettuCalls {
   /** Needs `bots.bridge`: lists Bots currently enabled for one of this plugin's Bot channels. */
   'bots.list': {
     args: [options: { channel: string; connection?: string }]
-    result: { bots: BotChannelBotSummary[]; defaultBotId: string | null }
+    /**
+     * `roles` says that this Kettu reads a message's `key`, `keyTitle`, `role` and `fromBot`, and
+     * drops bots' messages itself; an older one leaves it out.
+     */
+    result: { bots: BotChannelBotSummary[]; defaultBotId: string | null; roles?: true }
   }
   /**
    * Needs `bots.bridge`: delivers a normalized external message to Kettu's Bot router. Kettu
@@ -879,6 +988,8 @@ export interface KettuCalls {
         identity?: BotChannelIdentity
         /** With `error` or `reconnecting`: another place takes this bot's messages too. */
         conflict?: boolean
+        /** The roles this connection has, when they changed; in place of the manifest's. */
+        roles?: PluginManifestBotChannelRole[]
       },
     ]
     result: null
@@ -1771,6 +1882,8 @@ export interface PluginManifestBotChannelCapabilities {
   scopes?: boolean
   sharedApp?: boolean
   proactiveSend?: boolean
+  /** The plugin sends the `payload.files` of `botChannel.reply` and `botChannel.send`. */
+  outboundFiles?: boolean
 }
 
 /** 插件在清单 `botChannels` 中声明的双向 Bot 渠道（需 `bots.bridge` 权限）。 */
@@ -1785,6 +1898,10 @@ export interface PluginManifestBotChannel {
   howToAsk?: string
   /** 按 Bot 独立绑定机器人/应用的连接声明。 */
   connection?: PluginManifestBotChannelConnection
+  /** 该平台上有哪些身份、各自默认能做什么；不写则只有主人能叫。 */
+  roles?: PluginManifestBotChannelRole[]
+  /** 默认是否把回给「先问你」身份的回复先给主人看；不写为 `true`。 */
+  replyReview?: boolean
 }
 
 /** 插件在清单 `syncBackend` 中声明的可插拔 E2EE 云同步存储后端（需同时声明 `script`）。 */
