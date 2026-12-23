@@ -59,6 +59,7 @@ struct IslandTestRunner {
     testOpenShadowFadesInsideWindow()
     testPillHitAreaWarmZoneAndTransitions()
     testPillShapeAndStyleProtocol()
+    testPopLabel()
 
     if failed > 0 {
       fputs("kettu-island tests failed: \(failed) failed, \(passed) passed\n", stderr)
@@ -791,5 +792,21 @@ struct IslandTestRunner {
 
     store.setStyle("unknown-future-style")
     expect(store.style == .auto, "未知 style 取值应安全回退为 .auto")
+  }
+
+  /// A pop says its own label, and its kind's word when it has none, as from an older Kettu.
+  private static func testPopLabel() {
+    let model = IslandModel(store: Store(), send: { _ in })
+    model.prepare()
+    for (label, want) in [(#","label":"Replied""#, "Replied"), ("", model.text("status.unread"))] {
+      let json = #"{"type":"pop","row":"a/b","kind":"turn-ended","title":"T","body":"B""# + label + "}"
+      guard let message = try? JSONDecoder().decode(MainMessage.self, from: Data(json.utf8)) else {
+        expect(false, "a pop should decode")
+        continue
+      }
+      model.pop(message)
+      let shown = model.pop.map { model.pill(for: $0).0 }
+      expect(shown == want, "a pop's pill should say \(want), not \(shown ?? "nothing")")
+    }
   }
 }

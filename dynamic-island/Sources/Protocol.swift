@@ -160,6 +160,8 @@ struct MainMessage: Decodable {
   let kind: String?
   let title: String?
   let body: String?
+  /// Its state in words, in place of its kind's own.
+  let label: String?
   let mark: IslandMark?
   let percent: Double?
   let action: String?
@@ -171,7 +173,7 @@ struct MainMessage: Decodable {
   enum CodingKeys: String, CodingKey {
     case type, version, locale, strings, colorMode, style, stuckAfterMs, seq, rows, requests, summary
     case removedRows, order, removedRequests, requestOrder, row, kind, title, body, id, result
-    case message, notices, mark, percent, action
+    case message, notices, mark, percent, action, label
     case protocolVersion = "protocol"
   }
 }

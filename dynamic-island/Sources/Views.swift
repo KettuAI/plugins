@@ -388,8 +388,9 @@ struct Pill: View {
 }
 
 extension IslandModel {
-  func pill(for kind: String) -> (String, Color) {
-    switch kind {
+  func pill(for pop: Pop) -> (String, Color) {
+    if let label = pop.label, !label.isEmpty { return (label, Theme.running) }
+    switch pop.kind {
     case "permission": return (text("status.waiting"), Theme.attention)
     case "error": return (text("status.failed"), Theme.danger)
     case "routine-paused": return (text("paused"), Theme.warning)
@@ -430,7 +431,7 @@ struct GrownContent: View {
     VStack(alignment: .leading, spacing: 0) {
       if let pop = model.pop {
         let row = model.row(pop.row)
-        let (label, color) = model.pill(for: pop.kind)
+        let (label, color) = model.pill(for: pop)
         HStack(spacing: 0) {
           Group {
             if let row {
