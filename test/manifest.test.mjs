@@ -270,11 +270,18 @@ for (const name of NAMES) {
     assert.ok(statSync(file).size <= 512 * 1024)
   })
 
-  test(`${name}: the README is plain text for the listing`, () => {
-    const text = readFileSync(path.join(ROOT, name, 'README.md'), 'utf8')
-    assert.ok(text.length > 200 && text.length <= 4000)
-    assert.ok(!/^#{1,6} /m.test(text) && !text.includes('```') && !/\*\*|\]\(/.test(text))
-    assert.ok(!text.includes('Settings > Plugins'), 'README should point to the plugin page in the Marketplace')
+  test(`${name}: the READMEs are plain text for the listing`, () => {
+    const files = readdirSync(path.join(ROOT, name)).filter((file) => /^README(\.[\w-]+)?\.md$/.test(file))
+    assert.ok(files.includes('README.md'))
+    // The Custom Bridge's holds a whole example bridge; a listing takes 20,000 characters.
+    const longest = name === 'custom-bridge' ? 20_000 : 4000
+    for (const file of files) {
+      const text = readFileSync(path.join(ROOT, name, file), 'utf8')
+      assert.ok(text.length > 200 && text.length <= longest, `${file} has ${text.length} characters`)
+      assert.ok(!/^#{1,6} /m.test(text) && !text.includes('```') && !/\*\*|\]\(/.test(text), file)
+      assert.ok(!text.includes('Settings > Plugins'), 'README should point to the plugin page in the Marketplace')
+    }
+    if (entryOf(name).botChannels) assert.ok(files.includes('README.zh-CN.md'), 'a channel is explained in Chinese too')
   })
 }
 
@@ -320,20 +327,32 @@ test('required settings and page views match each plugin', () => {
 
 // Kettu copies a shared credential to a Bot's connection by key, so the keys are the old settings'.
 const CONNECTIONS = {
-  'telegram-bot': { ownerIdentity: 'platform', fields: { botToken: 'secret' }, required: ['botToken'] },
+  'telegram-bot': {
+    version: '1.2.0',
+    roles: { member: ['ignore'] },
+    ownerIdentity: 'platform',
+    fields: { botToken: 'secret' },
+    required: ['botToken'],
+  },
   'feishu-bot': {
+    version: '1.2.0',
+    roles: { 'same-company': ['ask'], external: ['ignore'] },
     ownerIdentity: 'connection',
     fields: { domain: 'select', appId: 'string', appSecret: 'secret' },
     required: ['appId', 'appSecret'],
   },
   'discord-bot': {
-    version: '1.0.0',
+    version: '1.1.0',
+    roles: { member: ['ignore'] },
     ownerIdentity: 'platform',
     fields: { botToken: 'secret' },
     required: ['botToken'],
   },
   'github-bot': {
-    version: '1.2.6',
+    version: '1.3.0',
+    roles: { maintainer: ['ask'], other: ['ignore', ['ignore', 'ask']] },
+    // GitHub has no way to add a file to a comment.
+    outboundFiles: undefined,
     ownerIdentity: 'connection',
     fields: {
       repos: 'string',
@@ -342,6 +361,9 @@ const CONNECTIONS = {
     required: ['repos'],
   },
   'custom-bridge': {
+    version: '1.2.0',
+    // The bridge lists its own.
+    roles: {},
     ownerIdentity: 'connection',
     fields: { endpoint: 'url', token: 'secret', mode: 'select' },
     required: ['endpoint'],
@@ -353,7 +375,7 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
   test(`${name}: each Bot connects its own bot or app with the old settings' keys`, () => {
     const manifest = read(name)
     const entry = manifest.extensions['sh.kettu']
-    assert.equal(manifest.version, want.version ?? '1.1.1')
+    assert.equal(manifest.version, want.version)
     assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
     const [channel] = entry.botChannels
     const { connection } = channel
@@ -383,6 +405,22 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
     assert.ok(Object.keys(want.fields).every((key) => !settingKeys.includes(key)), 'settings no longer hold them')
     assert.notEqual(channel.capabilities.sharedApp, true)
     assert.ok(channel.capabilities.replyModes.every((mode) => mode === 'summary' || mode === 'full'))
+    assert.equal(channel.capabilities.outboundFiles, 'outboundFiles' in want ? want.outboundFiles : true)
+
+    // The owner is everywhere what Kettu makes of them, so no plugin lists that role.
+    const roles = channel.roles ?? []
+    assert.deepEqual(
+      Object.fromEntries(roles.map(({ id, default: suggested, choices }) => [id, choices ? [suggested, choices] : [suggested]])),
+      want.roles,
+    )
+    for (const role of roles) {
+      assert.match(role.id, /^[a-z][a-z0-9-]{0,39}$/)
+      for (const [text, max] of [[role.title, 40], [role.description, 200]]) {
+        assert.deepEqual(Object.keys(text).sort(), ['en', 'zh-CN'], `${name} ${role.id}`)
+        assert.ok(Object.values(text).every((value) => value.trim() && value.length <= max), `${name} ${role.id}`)
+      }
+      if (role.choices) assert.ok(role.choices.includes(role.default), `${name} ${role.id}`)
+    }
   })
 }
 

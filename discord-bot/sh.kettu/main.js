@@ -3,13 +3,14 @@
 const CHANNEL = 'discord'
 const DISCORD_API = 'https://discord.com/api/v10'
 const DEFAULT_GATEWAY = 'wss://gateway.discord.gg'
-const USER_AGENT = 'DiscordBot (https://kettu.sh, 1.0.0)'
+const USER_AGENT = 'DiscordBot (https://kettu.sh, 1.1.0)'
 
 // Gateway Intents: GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | DIRECT_MESSAGES (1<<12) | MESSAGE_CONTENT (1<<15)
 const GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15)
 
 // Discord 单条消息上限为 2000 字符，预留余量用于代码块围栏补全。
 const DISCORD_MAX_CHARS = 1900
+const MAX_FENCE_CHARS = 100
 const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
 const RATE_LIMIT_MAX_WAIT_MS = 5_000
@@ -19,6 +20,7 @@ const CHANNEL_TTL_MS = 10 * 60_000
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const MAX_FILES = 5
 const DOWNLOAD_TIMEOUT_MS = 60_000
+const UPLOAD_TIMEOUT_MS = 60_000
 
 const ACK_REACTION = '👌'
 const CONTROL_COMMAND = /^\/(?:pair|status|stop|new)(?:\s|$)/i
@@ -120,6 +122,7 @@ const RESET_SESSION_CLOSE_CODES = new Set([4003, 4007, 4009])
  *   retryDelayMs: number
  *   guilds: Map<string, string>
  *   channels: Map<string, CachedChannel>
+ *   knowsRoles: boolean
  * }} Connection
  */
 
@@ -194,6 +197,77 @@ function buildGatewayUrl(raw) {
 }
 
 /**
+ * Whether a character only continues the one before it: a joiner, a variation selector, a skin
+ * tone, a combining mark or a tag. Spelled out because the sandbox has no `Intl.Segmenter`.
+ * @param {number} code
+ */
+function continuesCharacter(code) {
+  return (
+    code === 0x200d ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    (code >= 0x1f3fb && code <= 0x1f3ff) ||
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xe0020 && code <= 0xe007f)
+  )
+}
+
+/** @param {string} text @param {number} at */
+function splitsSurrogatePair(text, at) {
+  const before = text.charCodeAt(at - 1)
+  const after = text.charCodeAt(at)
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+}
+
+/** Whether a cut at `at` would go through an emoji. @param {string} text @param {number} at */
+function splitsEmoji(text, at) {
+  if (splitsSurrogatePair(text, at)) return true
+  if (text.charCodeAt(at - 1) === 0x200d) return true
+  const next = text.codePointAt(at) ?? 0
+  if (continuesCharacter(next)) return true
+  if (next < 0x1f1e6 || next > 0x1f1ff) return false
+  // Two regional indicators make a flag, so a cut may only follow an even number of them.
+  let indicators = 0
+  for (let i = at - 2; i >= 0; i -= 2) {
+    const code = text.codePointAt(i) ?? 0
+    if (code < 0x1f1e6 || code > 0x1f1ff) break
+    indicators++
+  }
+  return indicators % 2 === 1
+}
+
+/**
+ * The last place at or before `max` to cut a longer text without splitting an emoji. A sequence
+ * that does not fit by itself is cut between its code points. Always more than 0.
+ * @param {string} text @param {number} max
+ */
+function hardCut(text, max) {
+  let cut = max
+  while (cut > 0 && splitsEmoji(text, cut)) cut--
+  if (cut > 0) return cut
+  return splitsSurrogatePair(text, max) ? max - 1 : max
+}
+
+/**
+ * Where to cut a text longer than `max`: after a blank line, else after a line, else anywhere. The
+ * newline stays with the part before it, so the parts join back into the text.
+ * @param {string} text @param {number} max
+ */
+function cutPoint(text, max) {
+  const paragraph = text.lastIndexOf('\n\n', max - 2) + 2
+  if (paragraph >= max * 0.4) return paragraph
+  const line = text.lastIndexOf('\n', max - 1) + 1
+  if (line >= max * 0.4) return line
+  return hardCut(text, max)
+}
+
+/** Drops parts of only whitespace, which the platform refuses. @param {string[]} chunks */
+function sendable(chunks) {
+  const parts = chunks.filter((chunk) => chunk.trim() !== '')
+  return parts.length > 0 ? parts : ['']
+}
+
+/**
  * 检查回复片段中未闭合的三反引号代码块，并在跨片切分时自动闭合与续开。
  * @param {string} text @param {number} maxChars
  */
@@ -207,16 +281,14 @@ function splitChunks(text, maxChars) {
 
   while (rest.length > 0) {
     const prefix = openFence !== null ? `${openFence}\n` : ''
-    const budget = Math.max(200, maxChars - prefix.length - 8)
+    const budget = maxChars - prefix.length - 8
     if (prefix.length + rest.length <= maxChars) {
       chunks.push(`${prefix}${rest}`)
       break
     }
-    let cut = rest.lastIndexOf('\n\n', budget)
-    if (cut < budget * 0.4) cut = rest.lastIndexOf('\n', budget)
-    if (cut < budget * 0.4) cut = budget
-    const part = rest.slice(0, cut).trimEnd()
-    rest = rest.slice(cut).trimStart()
+    const cut = cutPoint(rest, budget)
+    const part = rest.slice(0, cut)
+    rest = rest.slice(cut)
 
     let body = `${prefix}${part}`
     // 统计当前片段内的围栏开关状态，保证每一片 Markdown 代码块都合法闭合。
@@ -228,14 +300,15 @@ function splitChunks(text, maxChars) {
       if (m) fence = fence === null ? `\`\`\`${m[1]}` : null
     }
     if (fence !== null) {
-      body = `${body}\n\`\`\``
-      openFence = fence
+      body = body.endsWith('\n') ? `${body}\`\`\`` : `${body}\n\`\`\``
+      // 语言名过长时续开不带语言，避免前缀挤占整片长度。
+      openFence = fence.length <= MAX_FENCE_CHARS ? fence : '```'
     } else {
       openFence = null
     }
     chunks.push(body)
   }
-  return chunks
+  return sendable(chunks)
 }
 
 /** @param {string} connectionId */
@@ -245,32 +318,73 @@ async function readToken(connectionId) {
 }
 
 /**
- * 向 Discord REST API 发起请求，自动处理鉴权头、脱敏与单次 429 限速退避。
+ * Whether this Kettu sorts out bots' messages itself. An older one answers everyone who is not the
+ * owner, another bot too, so two bots there would answer each other without end.
+ * @param {string} connectionId
+ */
+async function hostKnowsRoles(connectionId) {
+  try {
+    const answer = await kettu.call('bots.list', { channel: CHANNEL, connection: connectionId })
+    return answer.roles === true
+  } catch {
+    return false
+  }
+}
+
+/** @param {string} token @returns {Record<string, string>} */
+function authHeaders(token) {
+  return { authorization: `Bot ${token}`, 'user-agent': USER_AGENT }
+}
+
+/**
  * @param {string} token
  * @param {string} method
  * @param {string} path
  * @param {Record<string, unknown> | null} [body]
  * @param {number} [timeoutMs]
- * @param {boolean} [allowRetry]
- * @returns {Promise<unknown>}
  */
-async function discordRequest(token, method, path, body = null, timeoutMs = 15_000, allowRetry = true) {
-  /** @type {Record<string, string>} */
-  const headers = {
-    authorization: `Bot ${token}`,
-    'user-agent': USER_AGENT,
-  }
+function discordRequest(token, method, path, body = null, timeoutMs = 15_000) {
+  const headers = authHeaders(token)
   if (body !== null) headers['content-type'] = 'application/json'
-
-  /** @type {import('../../types/index').FetchResponse} */
-  let response
-  try {
-    response = await kettu.call('network.fetch', `${DISCORD_API}${path}`, {
+  return discordAnswer(token, () =>
+    kettu.call('network.fetch', `${DISCORD_API}${path}`, {
       method,
       headers,
       body: body === null ? undefined : JSON.stringify(body),
       timeoutMs,
-    })
+    }),
+  )
+}
+
+/**
+ * Sends a message with one file attached.
+ * @param {string} token @param {string} channelId
+ * @param {import('../../types/index').BotOutboundFile} file @param {Record<string, unknown>} body
+ */
+function sendAttachment(token, channelId, file, body) {
+  return discordAnswer(token, () =>
+    kettu.call('network.upload', {
+      url: `${DISCORD_API}/channels/${encodeURIComponent(channelId)}/messages`,
+      headers: authHeaders(token),
+      timeoutMs: UPLOAD_TIMEOUT_MS,
+      file: { handle: file.handle, field: 'files[0]' },
+      fields: { payload_json: JSON.stringify(body) },
+    }),
+  )
+}
+
+/**
+ * 解析 Discord REST API 的应答，错误信息脱敏，遇 429 限速时退避重试一次。
+ * @param {string} token
+ * @param {() => Promise<import('../../types/index').FetchResponse>} send
+ * @param {boolean} [allowRetry]
+ * @returns {Promise<unknown>}
+ */
+async function discordAnswer(token, send, allowRetry = true) {
+  /** @type {import('../../types/index').FetchResponse} */
+  let response
+  try {
+    response = await send()
   } catch (error) {
     throw new DiscordError(errorMessage(error, token), 0)
   }
@@ -283,7 +397,7 @@ async function discordRequest(token, method, path, body = null, timeoutMs = 15_0
     const waitMs = Math.min(RATE_LIMIT_MAX_WAIT_MS, Math.max(250, Math.ceil(retrySec * 1000)))
     if (Number.isFinite(waitMs) && waitMs > 0) {
       await sleep(waitMs)
-      return discordRequest(token, method, path, body, timeoutMs, false)
+      return discordAnswer(token, send, false)
     }
   }
 
@@ -456,6 +570,7 @@ async function connect(conn, gen) {
     }
     const targetBase = conn.canResume && conn.resumeGatewayUrl ? conn.resumeGatewayUrl : conn.gatewayUrl
     const wsUrl = buildGatewayUrl(targetBase)
+    conn.knowsRoles = await hostKnowsRoles(conn.id)
     const opened = await kettu.call('network.ws.open', { url: wsUrl })
     if (!isCurrent(conn, gen)) {
       await kettu.call('network.ws.close', { id: opened.id, code: 1000 }).catch(() => {})
@@ -619,8 +734,9 @@ async function chatTitleOf(conn, guildId, ch) {
 /** @param {Connection} conn @param {DiscordMessage} msg */
 async function handleMessage(conn, msg) {
   if (!msg?.id || !msg.channel_id || !msg.author) return
-  if (msg.author.bot || msg.author.system || msg.webhook_id) return
   if (conn.botUserId && msg.author.id === conn.botUserId) return
+  const fromBot = Boolean(msg.author.bot || msg.author.system || msg.webhook_id)
+  if (fromBot && !conn.knowsRoles) return
   // 仅处理标准消息 (0) 与回复消息 (19)，跳过入群/置顶等系统事件。
   if (typeof msg.type === 'number' && msg.type !== 0 && msg.type !== 19) return
 
@@ -637,12 +753,15 @@ async function handleMessage(conn, msg) {
   let text = formatMentions(rawText, msg.mentions).trim()
   if (!isDirect) text = commandAfterMention(text, botLabels)
 
-  const files = await filesOf(msg)
+  // Kettu drops a bot's message, so its files are not worth fetching.
+  const files = fromBot ? [] : await filesOf(msg)
   if (!text && files.length === 0) return
 
   let chatId = msg.channel_id
   /** @type {string | null} */
   let threadId = null
+  /** @type {string | null} */
+  let threadName = null
   /** @type {string | null} */
   let chatTitle = null
 
@@ -652,6 +771,7 @@ async function handleMessage(conn, msg) {
       // 子区归属到父频道的群审批名单下，同时用 threadId 精准标记子区便于原路回复。
       chatId = ch.parentId
       threadId = msg.channel_id
+      threadName = ch.name
       const parent = await resolveChannel(conn, ch.parentId)
       chatTitle = await chatTitleOf(conn, msg.guild_id ?? ch.guildId, parent ?? ch)
     } else {
@@ -660,9 +780,11 @@ async function handleMessage(conn, msg) {
   }
 
   // 触发一次输入中状态提示，不阻塞消息入站。
-  void discordRequest(conn.token, 'POST', `/channels/${encodeURIComponent(msg.channel_id)}/typing`, null, 8_000).catch(
-    () => {},
-  )
+  if (!fromBot) {
+    void discordRequest(conn.token, 'POST', `/channels/${encodeURIComponent(msg.channel_id)}/typing`, null, 8_000).catch(
+      () => {},
+    )
+  }
 
   await kettu.call('bots.inbound', {
     channel: CHANNEL,
@@ -677,6 +799,10 @@ async function handleMessage(conn, msg) {
     text,
     chatTitle,
     quoted: quotedOf(conn, msg),
+    // Kettu knows its owner by pairing; to Discord everyone else is the same.
+    role: 'member',
+    ...(threadId ? { key: threadId, keyTitle: threadName } : {}),
+    ...(fromBot ? { fromBot: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   })
 }
@@ -858,6 +984,14 @@ async function stopConnection(connectionId) {
   await closeSocket(conn, 1000)
 }
 
+/** The line that tells the channel which files are missing. @param {string[]} names */
+async function unsentLine(names) {
+  const locale = await kettu.call('app.locale').catch(() => 'en')
+  return locale.toLowerCase().startsWith('zh')
+    ? `这些文件没能发出去：${names.join('、')}`
+    : `Could not be sent: ${names.join(', ')}`
+}
+
 kettu.on('botChannel.start', async ({ channel, connection }) => {
   if (channel !== CHANNEL) return
   if (!connection) {
@@ -892,6 +1026,7 @@ kettu.on('botChannel.start', async ({ channel, connection }) => {
     retryDelayMs: RETRY_MIN_MS,
     guilds: new Map(),
     channels: new Map(),
+    knowsRoles: false,
   }
   connections.set(conn.id, conn)
   await reportStatus(conn.id, 'connecting', null)
@@ -945,24 +1080,40 @@ kettu.on('botChannel.reply', async (event) => {
   const header = event.payload.title ? `**${event.payload.title}**\n` : ''
   const footer = event.payload.meta ? `\n\n*${event.payload.meta}*` : ''
   const full = `${header}${event.payload.body}${footer}`.trim()
-  if (!full) return
+  const files = event.payload.files ?? []
 
-  const chunks = splitChunks(full, DISCORD_MAX_CHARS)
-  for (let i = 0; i < chunks.length; i++) {
-    /** @type {Record<string, unknown>} */
-    const body = {
-      content: chunks[i],
-      allowed_mentions: { parse: [], replied_user: false },
+  // The first message quotes the one it answers.
+  let quotes = messageId !== null
+  const base = () => ({
+    allowed_mentions: { parse: [], replied_user: false },
+    ...(quotes ? { message_reference: { message_id: messageId, fail_if_not_exists: false } } : {}),
+  })
+  /** @param {string} content */
+  const sendText = async (content) => {
+    const path = `/channels/${encodeURIComponent(targetChannelId)}/messages`
+    await discordRequest(token, 'POST', path, { content, ...base() })
+    quotes = false
+  }
+
+  for (const chunk of full ? splitChunks(full, DISCORD_MAX_CHARS) : []) await sendText(chunk)
+
+  /** @type {string[]} */
+  const unsent = []
+  for (const file of files) {
+    try {
+      await sendAttachment(token, targetChannelId, file, base())
+      quotes = false
+    } catch (error) {
+      console.warn(`Could not send ${file.name} to Discord: ${errorMessage(error, token)}`)
+      unsent.push(file.name)
     }
-    if (i === 0 && messageId) {
-      body.message_reference = { message_id: messageId, fail_if_not_exists: false }
-    }
-    await discordRequest(
-      token,
-      'POST',
-      `/channels/${encodeURIComponent(targetChannelId)}/messages`,
-      body,
-      15_000,
-    )
+  }
+  if (unsent.length === 0) return
+  try {
+    await sendText(await unsentLine(unsent))
+  } catch (error) {
+    // The answer itself is there, so the reply did not fail.
+    if (!full) throw error
+    console.warn(`Could not say which files are missing: ${errorMessage(error, token)}`)
   }
 })

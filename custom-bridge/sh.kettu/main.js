@@ -18,14 +18,23 @@
  *   files?: { name?: string; base64?: string }[]
  *   externalUrl?: string | null
  *   deliveryId?: string | null
+ *   key?: string | number | null
+ *   keyTitle?: string | null
+ *   role?: string | null
+ *   fromBot?: boolean
  * }} BridgeInbound
+ * @typedef {import('../../types/index').PluginManifestBotChannelRole} Role
+ * @typedef {import('../../types/index').BotOutboundFile} OutboundFile
+ * @typedef {{ identity: { id: string; label: string }; roles: Role[]; takesFiles: boolean }} Health
  * @typedef {{
  *   id: string
  *   gen: number
  *   endpoint: string
  *   token: string
  *   mode: 'ws' | 'poll'
- *   identity: { id: string; label: string }
+ *   health: Health
+ *   healthRead: boolean
+ *   knowsRoles: boolean
  *   socketId: string | null
  *   connected: boolean
  *   retryDelayMs: number
@@ -38,6 +47,13 @@ const CHANNEL = 'custom'
 const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
 const MAX_FILES = 5
+const UPLOAD_TIMEOUT_MS = 60_000
+// What Kettu takes of a role; one it would refuse is left out here, so the others still count.
+const MAX_ROLES = 24
+const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
+const ROLE_TITLE_CHARS = 40
+const ROLE_DESCRIPTION_CHARS = 200
+const ROLE_ACCESS = ['ignore', 'ask', 'act']
 
 /** @type {Map<string, Connection>} Running connections by id, one per Bot. */
 const connections = new Map()
@@ -75,20 +91,78 @@ function authHeaders(token, json = false) {
 }
 
 /**
- * Who the bridge is: the id and name its `/health` answers, else its address.
- * @param {string} endpoint @param {string} body
+ * Whether this Kettu sorts out bots' messages itself. An older one answers everyone who is not the
+ * owner, another bot too, so two bots there could answer each other without end.
+ * @param {string} connectionId
  */
-function identityFrom(endpoint, body) {
-  /** @type {{ id?: unknown; name?: unknown }} */
-  let health = {}
+async function hostKnowsRoles(connectionId) {
+  try {
+    const answer = await kettu.call('bots.list', { channel: CHANNEL, connection: connectionId })
+    return answer.roles === true
+  } catch {
+    return false
+  }
+}
+
+/** Whether a role's text is one line or one per language, none too long. @param {unknown} value @param {number} max */
+function isRoleText(value, max) {
+  const texts = typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.values(value) : [value]
+  return texts.length > 0 && texts.every((text) => typeof text === 'string' && text.trim() && text.length <= max)
+}
+
+/** What is wrong with a role a bridge lists; null when nothing is. @param {any} role */
+function roleProblem(role) {
+  if (typeof role?.id !== 'string' || !ROLE_ID.test(role.id)) return 'its id is not lower-case letters, digits and hyphens'
+  if (role.title === undefined ? role.id !== 'owner' : !isRoleText(role.title, ROLE_TITLE_CHARS)) {
+    return `it needs a title of at most ${ROLE_TITLE_CHARS} characters`
+  }
+  if (role.description !== undefined && !isRoleText(role.description, ROLE_DESCRIPTION_CHARS)) {
+    return `its description is no text of at most ${ROLE_DESCRIPTION_CHARS} characters`
+  }
+  if (!ROLE_ACCESS.includes(role.default)) return `its default is none of ${ROLE_ACCESS.join(', ')}`
+  const { choices } = role
+  if (choices === undefined) return null
+  const listed = Array.isArray(choices) && choices.every((choice) => ROLE_ACCESS.includes(choice))
+  return listed && choices.includes(role.default) ? null : 'its choices leave out its default or name something else'
+}
+
+/** The roles in a bridge's `/health`, without those Kettu would refuse. @param {unknown} listed @returns {Role[]} */
+function rolesFrom(listed) {
+  if (!Array.isArray(listed)) return []
+  /** @type {Role[]} */
+  const roles = []
+  for (const role of listed.slice(0, MAX_ROLES)) {
+    const problem = roles.some((other) => other.id === role?.id) ? 'its id is listed twice' : roleProblem(role)
+    if (problem) {
+      console.warn(`Custom Bridge left out the role ${JSON.stringify(role?.id ?? null)}: ${problem}`)
+      continue
+    }
+    const { id, title, description, default: suggested, choices } = role
+    roles.push({ id, title, description, default: suggested, choices })
+  }
+  return roles
+}
+
+/**
+ * What the bridge says about itself in `/health`: its id and name, else its address, the roles
+ * people have there and whether it takes files.
+ * @param {string} endpoint @param {string} body @returns {Health}
+ */
+function healthFrom(endpoint, body) {
+  /** @type {{ id?: unknown; name?: unknown; roles?: unknown; files?: unknown } | null} */
+  let health = null
   try {
     health = JSON.parse(body)
   } catch {
     // A bridge may answer /health with plain text.
   }
-  const id = typeof health.id === 'string' || typeof health.id === 'number' ? String(health.id) : endpoint
-  const label = typeof health.name === 'string' && health.name.trim() ? health.name.trim() : endpoint
-  return { id: id.slice(0, 200), label: label.slice(0, 120) }
+  const id = typeof health?.id === 'string' || typeof health?.id === 'number' ? String(health.id) : endpoint
+  const label = typeof health?.name === 'string' && health.name.trim() ? health.name.trim() : endpoint
+  return {
+    identity: { id: id.slice(0, 200), label: label.slice(0, 120) },
+    roles: rolesFrom(health?.roles),
+    takesFiles: health?.files === true,
+  }
 }
 
 /** @param {string} endpoint @param {string} token */
@@ -99,27 +173,48 @@ async function checkHealth(endpoint, token) {
     timeoutMs: 10_000,
   })
   if (res.status < 200 || res.status >= 300) throw new Error(`Bridge /health returned HTTP ${res.status}`)
-  return identityFrom(endpoint, res.body)
+  return healthFrom(endpoint, res.body)
+}
+
+/**
+ * Reads what may have changed since the last connection. A bridge without `/health` keeps working.
+ * @param {Connection} conn
+ */
+async function prepare(conn) {
+  try {
+    conn.health = await checkHealth(conn.endpoint, conn.token)
+    conn.healthRead = true
+  } catch (error) {
+    console.warn(`Custom Bridge /health failed: ${errorMessage(error)}`)
+  }
+  conn.knowsRoles = await hostKnowsRoles(conn.id)
 }
 
 /**
  * @param {string} connectionId
  * @param {import('../../types/index').BotChannelConnectionState} state
  * @param {string | null} [detail]
- * @param {{ id: string; label: string }} [identity]
+ * @param {{ identity?: { id: string; label: string }; roles?: Role[] }} [extra]
  */
-async function reportStatus(connectionId, state, detail = null, identity) {
+async function reportStatus(connectionId, state, detail = null, extra = {}) {
   try {
     await kettu.call('bots.channelStatus', {
       channel: CHANNEL,
       connection: connectionId,
       state,
       detail,
-      ...(identity ? { identity } : {}),
+      ...extra,
     })
   } catch (error) {
     console.warn(`Could not report Custom Bridge status: ${errorMessage(error)}`)
   }
+}
+
+/** @param {Connection} conn */
+function reportConnected(conn) {
+  const { identity, roles } = conn.health
+  // An empty list takes back the roles an earlier connection had.
+  return reportStatus(conn.id, 'connected', conn.endpoint, { identity, ...(conn.healthRead ? { roles } : {}) })
 }
 
 /** @param {Connection} conn */
@@ -166,6 +261,7 @@ function backOff(conn, gen, retry) {
 /** @param {Connection} conn @param {BridgeInbound} msg */
 async function deliverInbound(conn, msg) {
   if (!msg || !msg.id || !msg.chatId || !msg.senderId) return
+  if (msg.fromBot === true && !conn.knowsRoles) return
   const files = Array.isArray(msg.files)
     ? msg.files
         .filter((file) => typeof file?.name === 'string' && typeof file.base64 === 'string')
@@ -193,6 +289,9 @@ async function deliverInbound(conn, msg) {
     quoted,
     externalUrl: msg.externalUrl ?? null,
     deliveryId: msg.deliveryId ?? null,
+    ...(msg.key ? { key: String(msg.key), keyTitle: msg.keyTitle ?? null } : {}),
+    ...(msg.role ? { role: String(msg.role) } : {}),
+    ...(msg.fromBot === true ? { fromBot: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   })
 }
@@ -201,6 +300,8 @@ async function deliverInbound(conn, msg) {
 async function connectWs(conn, gen) {
   if (!isCurrent(conn, gen)) return
   await closeSocket(conn)
+  await prepare(conn)
+  if (!isCurrent(conn, gen)) return
   try {
     const opened = await kettu.call('network.ws.open', {
       url: `${conn.endpoint.replace(/^http/i, 'ws')}/ws`,
@@ -222,6 +323,10 @@ async function connectWs(conn, gen) {
 /** @param {Connection} conn @param {number} gen */
 async function pollOnce(conn, gen) {
   if (!isCurrent(conn, gen)) return
+  if (!conn.connected) {
+    await prepare(conn)
+    if (!isCurrent(conn, gen)) return
+  }
   try {
     const url = conn.pollCursor
       ? `${conn.endpoint}/poll?cursor=${encodeURIComponent(conn.pollCursor)}`
@@ -237,7 +342,7 @@ async function pollOnce(conn, gen) {
     if (!conn.connected) {
       conn.retryDelayMs = RETRY_MIN_MS
       conn.connected = true
-      await reportStatus(conn.id, 'connected', conn.endpoint, conn.identity)
+      await reportConnected(conn)
     }
     /** @type {{ cursor?: string; messages?: BridgeInbound[] }} */
     const body = res.body ? JSON.parse(res.body) : {}
@@ -277,7 +382,7 @@ kettu.on('network.ws.open', async ({ id }) => {
   if (!conn) return
   conn.connected = true
   conn.retryDelayMs = RETRY_MIN_MS
-  await reportStatus(conn.id, 'connected', conn.endpoint, conn.identity)
+  await reportConnected(conn)
 })
 
 kettu.on('network.ws.message', async ({ id, data }) => {
@@ -323,7 +428,9 @@ kettu.on('botChannel.start', async ({ channel, connection }) => {
     endpoint,
     token,
     mode,
-    identity: { id: endpoint, label: endpoint },
+    health: healthFrom(endpoint, ''),
+    healthRead: false,
+    knowsRoles: false,
     socketId: null,
     connected: false,
     retryDelayMs: RETRY_MIN_MS,
@@ -332,12 +439,6 @@ kettu.on('botChannel.start', async ({ channel, connection }) => {
   }
   connections.set(conn.id, conn)
   await reportStatus(conn.id, 'connecting', null)
-  try {
-    conn.identity = await checkHealth(endpoint, token)
-  } catch (error) {
-    console.warn(`Custom Bridge /health failed: ${errorMessage(error)}`)
-  }
-  if (!isCurrent(conn, conn.gen)) return
   if (mode === 'poll') {
     const saved = await kettu.call('storage.get', `cursor:${conn.id}`).catch(() => null)
     if (typeof saved === 'string') conn.pollCursor = saved
@@ -359,42 +460,117 @@ kettu.on('botChannel.test', async ({ channel, connection }) => {
   const { endpoint, token } = await readConfig(connection.id)
   if (!endpoint) return { ok: false, error: 'Missing bridge endpoint URL.' }
   try {
-    return { ok: true, identity: await checkHealth(endpoint, token) }
+    const { identity, roles } = await checkHealth(endpoint, token)
+    return { ok: true, identity, ...(roles.length > 0 ? { roles } : {}) }
   } catch (error) {
     return { ok: false, error: errorMessage(error) }
   }
 })
 
-kettu.on('botChannel.reply', async (event) => {
-  if (event.channel !== CHANNEL) return
-  if (!event.connection) throw new Error('No bridge connection to reply on')
-  const replyPayload = {
-    type: 'reply',
-    connection: event.connection,
-    botId: event.botId,
-    botName: event.botName,
-    botHandle: event.botHandle,
-    chatId: event.chatId,
-    threadId: event.threadId,
-    messageId: event.messageId,
-    deliveryId: event.deliveryId,
-    replyMode: event.replyMode,
-    ...event.payload,
-  }
-  const conn = connections.get(event.connection)
+/**
+ * Sends a reply over the open WebSocket, else to `/reply`.
+ * @param {Connection | undefined} conn @param {{ endpoint: string; token: string }} bridge
+ * @param {Record<string, unknown>} reply
+ */
+async function sendReply(conn, { endpoint, token }, reply) {
   if (conn?.socketId && conn.connected) {
-    await kettu.call('network.ws.send', { id: conn.socketId, data: JSON.stringify(replyPayload) })
+    await kettu.call('network.ws.send', { id: conn.socketId, data: JSON.stringify(reply) })
     return
   }
-  const { endpoint, token } = conn ?? (await readConfig(event.connection))
-  if (!endpoint) throw new Error('Missing bridge endpoint URL')
   const res = await kettu.call('network.fetch', `${endpoint}/reply`, {
     method: 'POST',
     headers: authHeaders(token, true),
-    body: JSON.stringify(replyPayload),
+    body: JSON.stringify(reply),
     timeoutMs: 15_000,
   })
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`Bridge /reply failed with HTTP ${res.status}`)
+  }
+}
+
+/**
+ * Posts one file to `/files`, with where it goes beside it.
+ * @param {{ endpoint: string; token: string }} bridge @param {OutboundFile} file
+ * @param {Record<string, string | null | undefined>} place
+ */
+async function sendFile({ endpoint, token }, file, place) {
+  /** @type {Record<string, string>} */
+  const fields = { kind: file.kind }
+  for (const [name, value] of Object.entries(place)) if (value) fields[name] = value
+  const res = await kettu.call('network.upload', {
+    url: `${endpoint}/files`,
+    headers: authHeaders(token),
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+    file: { handle: file.handle, field: 'file' },
+    fields,
+  })
+  if (res.status < 200 || res.status >= 300) throw new Error(`Bridge /files failed with HTTP ${res.status}`)
+}
+
+/** The line that tells the chat which files are missing. @param {string[]} names */
+async function unsentLine(names) {
+  const locale = await kettu.call('app.locale').catch(() => 'en')
+  return locale.toLowerCase().startsWith('zh')
+    ? `这些文件没能发出去：${names.join('、')}`
+    : `Could not be sent: ${names.join(', ')}`
+}
+
+kettu.on('botChannel.reply', async (event) => {
+  if (event.channel !== CHANNEL) return
+  if (!event.connection) throw new Error('No bridge connection to reply on')
+  const conn = connections.get(event.connection)
+  const bridge = conn ?? (await readConfig(event.connection))
+  if (!bridge.endpoint) throw new Error('Missing bridge endpoint URL')
+
+  const { files = [], ...payload } = event.payload
+  const place = {
+    connection: event.connection,
+    botId: event.botId,
+    chatId: event.chatId,
+    threadId: event.threadId,
+    messageId: event.messageId,
+    deliveryId: event.deliveryId,
+  }
+  /** @param {Record<string, unknown>} content */
+  const send = (content) =>
+    sendReply(conn, bridge, {
+      type: 'reply',
+      ...place,
+      botName: event.botName,
+      botHandle: event.botHandle,
+      replyMode: event.replyMode,
+      ...content,
+    })
+
+  let takesFiles = false
+  if (files.length > 0) {
+    const health = conn?.health ?? (await checkHealth(bridge.endpoint, bridge.token).catch(() => null))
+    takesFiles = health?.takesFiles === true
+  }
+  if (files.length > 0 && !takesFiles) {
+    const line = await unsentLine(files.map((file) => file.name))
+    payload.body = payload.body ? `${payload.body}\n\n${line}` : line
+  }
+  const hasText = Boolean(payload.body || payload.title || payload.meta) || files.length === 0
+  if (hasText) await send(payload)
+  if (!takesFiles) return
+
+  /** @type {string[]} */
+  const unsent = []
+  for (const file of files) {
+    try {
+      await sendFile(bridge, file, place)
+    } catch (error) {
+      console.warn(`Could not send ${file.name} to the bridge: ${errorMessage(error)}`)
+      unsent.push(file.name)
+    }
+  }
+  if (unsent.length === 0) return
+  try {
+    await send({ body: await unsentLine(unsent), status: payload.status })
+  } catch (error) {
+    // The answer itself is there, so the reply did not fail.
+    if (!hasText) throw error
+    console.warn(`Could not say which files are missing: ${errorMessage(error)}`)
   }
 })

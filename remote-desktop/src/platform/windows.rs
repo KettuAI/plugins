@@ -20,7 +20,10 @@ use crate::frame_transform::{
     scrgb_f16_to_sdr_bgra, sdr_white_scale_from_display_config, DisplayRotation,
     DEFAULT_HDR_SDR_WHITE_SCALE, SCRGB_REFERENCE_WHITE_NITS,
 };
+use crate::platform::windows_saver;
 use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
+use crate::screen_saver::ScreenSaverState;
+use crate::uipi::{classify_foreground, ForegroundAccess};
 use crate::win_input::{WinKeyEvent, WindowsInputTracker};
 use rd_protocol::{
     annex_b_to_avcc_sample, build_avcc_config_multi, CursorShape, DisplayInfo, KeyAction,
@@ -109,6 +112,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_SIZEWE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     WHEEL_DELTA,
 };
+
+/// How often a viewer hears that the desktop still cannot be captured.
+const BLOCKED_EVENT_INTERVAL: Duration = Duration::from_secs(1);
 
 thread_local! {
     static COM_INIT_DONE: Cell<bool> = const { Cell::new(false) };
@@ -1529,26 +1535,28 @@ fn is_process_token_elevated(process_handle: HANDLE) -> Option<bool> {
     res.ok().map(|_| elevation.TokenIsElevated != 0)
 }
 
-fn is_foreground_uipi_blocked(self_elevated: bool) -> bool {
+fn foreground_access(self_elevated: bool) -> ForegroundAccess {
     if self_elevated {
-        return false;
+        return classify_foreground(true, false, None);
     }
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
-        return false;
+        return ForegroundAccess::Unknown;
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid == 0 {
-        return false;
+        return ForegroundAccess::Unknown;
     }
     match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
         Ok(proc_handle) => {
-            let elevated = is_process_token_elevated(proc_handle).unwrap_or(false);
+            let elevated = is_process_token_elevated(proc_handle);
             let _ = unsafe { CloseHandle(proc_handle) };
-            elevated
+            classify_foreground(false, false, elevated)
         }
-        Err(err) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        Err(err) => {
+            classify_foreground(false, err.code() == ERROR_ACCESS_DENIED.to_hresult(), None)
+        }
     }
 }
 
@@ -1754,6 +1762,7 @@ impl PlatformBackend for WindowsBackend {
                 let start = Instant::now();
                 let mut current_display = display_id;
                 let mut last_open_err_log: Option<Instant> = None;
+                let mut last_blocked_event: Option<Instant> = None;
                 let mut dup: Option<DxgiDupSession> = match DxgiDupSession::open(current_display) {
                     Ok(s) => Some(s),
                     Err(err) => {
@@ -1809,6 +1818,12 @@ impl PlatformBackend for WindowsBackend {
                         };
                         next_due = Instant::now();
                         if dup.is_none() {
+                            if last_blocked_event
+                                .map_or(true, |t| t.elapsed() >= BLOCKED_EVENT_INTERVAL)
+                            {
+                                last_blocked_event = Some(Instant::now());
+                                let _ = tx.try_send(CaptureEvent::Blocked);
+                            }
                             std::thread::sleep(Duration::from_millis(250));
                             continue;
                         }
@@ -1902,6 +1917,18 @@ impl PlatformBackend for WindowsBackend {
         Some((nx, ny, visible, shape))
     }
 
+    fn foreground_access(&self) -> ForegroundAccess {
+        foreground_access(self.self_elevated)
+    }
+
+    fn screen_saver_state(&self) -> ScreenSaverState {
+        windows_saver::screen_saver_state()
+    }
+
+    fn close_screen_saver(&self) {
+        windows_saver::close_screen_saver();
+    }
+
     fn release_all_inputs(&self) {
         self.release_tracked_inputs();
     }
@@ -1925,7 +1952,7 @@ impl PlatformBackend for WindowsBackend {
                 ..
             }
         );
-        if !is_release_event && is_foreground_uipi_blocked(self.self_elevated) {
+        if !is_release_event && foreground_access(self.self_elevated) == ForegroundAccess::Blocked {
             return InputResult::UipiBlocked(
                 "An elevated administrator window is in the foreground and blocks user-level input injection (UIPI).".into(),
             );

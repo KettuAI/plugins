@@ -10,10 +10,15 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+#[cfg(target_os = "windows")]
+mod windows_saver;
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub mod stub;
 
 use crate::encoder::{AsyncEncodedOutput, VideoEncoder};
+use crate::screen_saver::ScreenSaverState;
+use crate::uipi::ForegroundAccess;
 use rd_protocol::{
     CursorShape, DisplayInfo, PermissionKind, PermissionsState, RemoteDesktopInputEvent,
 };
@@ -89,6 +94,9 @@ pub enum CaptureEvent {
         shape: CursorShape,
     },
     PermissionLost(String),
+    /// The desktop cannot be captured for now. Repeats about once a second until it can.
+    #[allow(dead_code)]
+    Blocked,
 }
 
 /// Handle to a running display capture stream. Dropping it stops capture and frees OS resources.
@@ -168,6 +176,18 @@ pub trait PlatformBackend: Send + Sync {
         event: &RemoteDesktopInputEvent,
         map_primary_modifier: bool,
     ) -> InputResult;
+
+    /// Whether the foreground window takes injected input, for ending a `UipiBlocked` restriction.
+    fn foreground_access(&self) -> ForegroundAccess {
+        ForegroundAccess::Unknown
+    }
+
+    fn screen_saver_state(&self) -> ScreenSaverState {
+        ScreenSaverState::NotRunning
+    }
+
+    /// Asks an unprotected screen saver to end by itself. Must check again that it is unprotected.
+    fn close_screen_saver(&self) {}
 
     /// Releases any synthetic keys, modifiers, or mouse buttons currently held by remote input.
     /// Invoked on disconnect, mode change to read-only, viewer pause/blur, modifier-map change,

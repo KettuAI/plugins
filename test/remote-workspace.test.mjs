@@ -18,7 +18,7 @@ import {
   parseRelayLink,
   signRelayChallenge,
 } from '../remote-workspace/lib/crypto.mjs'
-import { checkExecPolicy } from '../remote-workspace/lib/exec-bridge.mjs'
+import { checkExecPolicy, LocalExecBridge, shellInvocation } from '../remote-workspace/lib/exec-bridge.mjs'
 import { createIgnoreMatcher, resolveContainedPath } from '../remote-workspace/lib/ignore.mjs'
 import { discoverRelay } from '../remote-workspace/lib/relay-protocol.mjs'
 import { WorkspaceMount, WorkspaceServer } from '../remote-workspace/lib/session.mjs'
@@ -306,6 +306,38 @@ test('security: path containment blocks traversal and symlink escapes; ignore & 
   } finally {
     await fs.rm(root, { recursive: true, force: true })
     await fs.rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('local_exec: Windows gets the command verbatim inside one outer pair of quotes, other systems are unchanged', () => {
+  const command = '"C:\\Program Files\\nodejs\\node.exe" -p "1 + 2" "notes with spaces.txt"'
+  assert.deepEqual(shellInvocation(command, 'win32'), {
+    file: 'cmd.exe',
+    args: ['/s', '/c', `"${command}"`],
+    options: { windowsVerbatimArguments: true },
+  })
+  for (const platform of ['darwin', 'linux']) {
+    assert.deepEqual(shellInvocation(command, platform), { file: '/bin/sh', args: ['-lc', command], options: {} })
+  }
+})
+
+// Runs in the system's own shell, so on Windows it covers cmd.exe itself.
+test('local_exec: quoted program paths and arguments reach the program intact', async () => {
+  const root = await makeTempDir('kettu-rw-exec-')
+  try {
+    const script = path.join(root, 'dir with spaces', 'print args.cjs')
+    await fs.mkdir(path.dirname(script))
+    await fs.writeFile(script, 'console.log(JSON.stringify(process.argv.slice(2)))\n')
+    const bridge = new LocalExecBridge({ rootDir: root, execPolicy: 'all' })
+
+    const sum = await bridge.exec({ command: `"${process.execPath}" -p "1 + 2"` })
+    assert.equal(sum.stdout.trim(), '3', sum.stderr)
+
+    const args = await bridge.exec({ command: `"${process.execPath}" "${script}" "notes with spaces.txt" plain` })
+    assert.equal(args.ok, true, args.stderr)
+    assert.deepEqual(JSON.parse(args.stdout), ['notes with spaces.txt', 'plain'])
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
   }
 })
 

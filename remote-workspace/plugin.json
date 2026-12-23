@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "remote-workspace",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Develop a local project using Claude Code or another coding agent running on a remote machine (such as a Mac Mini) over Kettu Relay, Direct LAN/VPN, or Kettu Plugin Stream Bus.",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/remote-workspace",
