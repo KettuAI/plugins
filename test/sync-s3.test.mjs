@@ -110,6 +110,8 @@ function createMockS3(opts = {}) {
   const bucketMissing = opts.bucketMissing ?? false
   const rejectIfMatchWith501 = opts.rejectIfMatchWith501 ?? false
   let failNextIfMatchOnce = opts.failNextIfMatchOnce ?? false
+  /** What the server does with `If-None-Match`: 'checks', 'refuses' it, or 'ignores' it. */
+  const createCondition = opts.createCondition ?? 'checks'
 
   /** @type {Map<string, { body: string; etag: string }>} */
   const objects = new Map()
@@ -206,6 +208,17 @@ function createMockS3(opts = {}) {
             status: 412,
             body: '<?xml version="1.0" encoding="UTF-8"?><Error><Code>PreconditionFailed</Code><Message>ETag mismatch</Message></Error>',
           })
+        }
+      }
+      if (req.headers['if-none-match'] === '*' && createCondition !== 'ignores') {
+        if (createCondition === 'refuses') {
+          return respond({
+            status: 501,
+            body: '<Error><Code>NotImplemented</Code><Message>If-None-Match is not implemented</Message></Error>',
+          })
+        }
+        if (objects.has(key)) {
+          return respond({ status: 412, body: '<Error><Code>PreconditionFailed</Code></Error>' })
         }
       }
       const etag = `"http-etag-${etagCounter++}"`
@@ -614,15 +627,14 @@ test('sync-s3: enforces generation, weak ETags, envelope bounds, input validatio
       }),
     /generation mismatch/i,
   )
-  await assert.rejects(
-    () =>
-      plugin.hook('sync.deleteItem', {
+  assert.equal(
+    (await plugin.hook('sync.deleteItem', {
         domain: 'settings',
         itemId: 'k1',
         generation: 1,
         expectedEtag: p1.etag,
-      }),
-    /generation mismatch/i,
+      })).reason,
+    'vault_generation_mismatch',
   )
 
   // Weak HTTP ETag on manifest.json skips If-Match instead of looping 412
@@ -719,4 +731,91 @@ test('sync-s3: enforces generation, weak ETags, envelope bounds, input validatio
     () => leakPlugin.hook('sync.getStatus', {}),
     (err) => typeof err?.message === 'string' && /InvalidAccessKeyId/.test(err.message) && !err.message.includes('AKIA_SUPER_SECRET_ID'),
   )
+})
+
+/** Two computers with the same empty storage. A test can act around the next manifest upload. */
+function twoDevices(createCondition) {
+  const store = createMockS3({ createCondition })
+  let race = null
+  const load = () =>
+    loadPlugin('sync-s3', {
+      settings: { endpoint: 'http://127.0.0.1:9000', bucket: 'kettu-vault', region: 'auto', prefix: '', addressStyle: 'path' },
+      secrets: { accessKeyId: store.credentials.accessKeyId, secretAccessKey: store.credentials.secretAccessKey },
+      fetch: async (req) => {
+        const act = race
+        const refused = createCondition === 'refuses' && req.headers['if-none-match'] !== undefined
+        const uploads = req.method === 'PUT' && new URL(req.url).pathname.endsWith('/manifest.json')
+        if (!act || !uploads || refused) return store.fetch(req)
+        race = null
+        return act(() => store.fetch(req))
+      },
+    })
+  return { a: load(), b: load(), onNextManifest: (act) => void (race = act) }
+}
+
+const upload = (itemId, text) => ({
+  domain: 'settings',
+  itemId,
+  generation: 1,
+  expectedEtag: null,
+  ifNoneMatch: '*',
+  schemaVersion: 1,
+  ciphertextBase64: Buffer.from(text).toString('base64'),
+})
+
+for (const createCondition of ['checks', 'refuses', 'ignores']) {
+  test(`sync-s3: the first uploads of two computers both stay (server ${createCondition} If-None-Match)`, async () => {
+    for (const sameItem of [true, false]) {
+      const { a, b, onNextManifest } = twoDevices(createCondition)
+      let second
+      // Both have read that nothing is there. The first upload lands, then the second one, and only
+      // then does the first computer go on.
+      onNextManifest(async (sendFirst) => {
+        let landed
+        const both = new Promise((resolve) => (landed = resolve))
+        onNextManifest(async (sendSecond) => {
+          const answer = await sendFirst()
+          const late = await sendSecond()
+          landed(answer)
+          return late
+        })
+        second = b.hook('sync.putItem', upload(sameItem ? 'theme' : 'other', 'from b'))
+        return both
+      })
+      const first = await a.hook('sync.putItem', upload('theme', 'from a'))
+      second = await second
+      const theme = await a.hook('sync.getItem', { domain: 'settings', itemId: 'theme' })
+      const { items } = await a.hook('sync.listItems', { sinceRevision: 0 })
+      if (sameItem) {
+        // Exactly one of them is stored, and the other computer knows.
+        assert.equal([first, second].filter((put) => put.ok).length, 1)
+        assert.equal(theme.etag, (first.ok ? first : second).etag)
+      } else {
+        assert.deepEqual([first.ok, second.ok], [true, true])
+        assert.deepEqual(items.map((item) => item.itemId).sort(), ['other', 'theme'])
+      }
+    }
+  })
+}
+
+test('sync-s3: refuses to create over a live item and names why it did not delete', async () => {
+  const { a } = twoDevices('checks')
+  const put = await a.hook('sync.putItem', upload('theme', 'v1'))
+  const over = { ...upload('theme', 'v2'), expectedEtag: put.etag }
+  assert.equal((await a.hook('sync.putItem', over)).ok, false)
+  const about = { domain: 'settings', itemId: 'theme', generation: 1, expectedEtag: '"other"' }
+  const changed = await a.hook('sync.deleteItem', about)
+  assert.deepEqual([changed.ok, changed.conflict, changed.reason], [false, true, 'etag_mismatch'])
+  const reset = await a.hook('sync.deleteItem', { ...about, generation: 7, expectedEtag: put.etag })
+  assert.deepEqual(reset, {
+    ok: false,
+    conflict: true,
+    currentEtag: '',
+    currentRevision: 0,
+    reason: 'vault_generation_mismatch',
+    currentGeneration: 1,
+  })
+  assert.equal((await a.hook('sync.deleteItem', { ...about, expectedEtag: put.etag })).ok, true)
+  // Deleted, so it may be created again.
+  assert.equal((await a.hook('sync.putItem', upload('theme', 'v3'))).ok, true)
 })

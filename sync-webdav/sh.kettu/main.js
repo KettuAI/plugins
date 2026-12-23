@@ -56,6 +56,9 @@ let writeQueue = Promise.resolve()
 /** @type {boolean | null} */
 let conditionalPutSupported = null
 
+/** Whether the server refuses to create the manifest over another (null = unknown). @type {boolean | null} */
+let conditionalCreateSupported = null
+
 /** @type {string | null} */
 let ensuredBaseUrl = null
 
@@ -775,9 +778,10 @@ async function loadManifest(cfg) {
  * @param {WebDavConfig} cfg
  * @param {VaultManifest} manifest
  * @param {string | null} expectedHttpEtag
+ * @param {boolean} [creates] Whether there must be no manifest yet.
  * @returns {Promise<boolean>}
  */
-async function saveManifest(cfg, manifest, expectedHttpEtag) {
+async function saveManifest(cfg, manifest, expectedHttpEtag, creates) {
   pruneExpiredTombstones(manifest, Date.now())
   const encoded = encodeManifest(manifest)
   if (utf8ToBytes(encoded).length > MAX_MANIFEST_BYTES) {
@@ -799,6 +803,8 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
   if (useIfMatch && expectedHttpEtag) {
     headers['if-match'] = expectedHttpEtag
   }
+  const useIfNoneMatch = creates === true && conditionalCreateSupported !== false
+  if (useIfNoneMatch) headers['if-none-match'] = '*'
 
   const res = await davRequest(cfg, 'PUT', manifestFileName(), { headers, body: encoded })
   if (res.status >= 200 && res.status < 300) {
@@ -808,9 +814,10 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
   if (res.status === 412) {
     return false
   }
-  // Fallback for lightweight WebDAV servers that reject conditional If-Match on PUT.
-  if (useIfMatch && (res.status === 501 || res.status === 400 || res.status === 405)) {
-    conditionalPutSupported = false
+  // Fallback for lightweight WebDAV servers that reject conditional headers on PUT.
+  if ((useIfMatch || useIfNoneMatch) && (res.status === 501 || res.status === 400 || res.status === 405)) {
+    if (useIfMatch) conditionalPutSupported = false
+    else conditionalCreateSupported = false
     const retry = await davRequest(cfg, 'PUT', manifestFileName(), {
       headers: { 'content-type': 'application/json; charset=utf-8' },
       body: encoded,
@@ -819,6 +826,33 @@ async function saveManifest(cfg, manifest, expectedHttpEtag) {
     throw davHttpError('PUT manifest', retry)
   }
   throw davHttpError('PUT manifest', res)
+}
+
+/**
+ * Saves the manifest with a changed item. Where the server did not compare anything, or may have
+ * ignored that it should, the manifest is read again: when another computer's write replaced this
+ * one, it counts as a conflict, so that the caller starts over from what is there now.
+ * @param {WebDavConfig} cfg
+ * @param {VaultManifest} manifest
+ * @param {boolean} exists
+ * @param {string | null} httpEtag
+ * @param {string} key
+ * @returns {Promise<boolean>}
+ */
+async function commitManifest(cfg, manifest, exists, httpEtag, key) {
+  const comparable = exists && httpEtag !== null && httpEtag.trim() !== '' && !isWeakHttpEtag(httpEtag)
+  if (!(await saveManifest(cfg, manifest, httpEtag, !exists))) return false
+  if (comparable && conditionalPutSupported === true) return true
+  const written = manifest.items.get(key)
+  let current
+  try {
+    current = (await loadManifest(cfg)).manifest
+  } catch {
+    // It was saved, so its objects must stay even though nobody can look at it now.
+    return true
+  }
+  const stored = current.items.get(key)
+  return stored !== undefined && written !== undefined && stored.etag === written.etag
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,7 +1184,7 @@ async function handlePutItem(req) {
     const nonce = await kettu.call('random.bytes', 8)
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
-      const { manifest, httpEtag } = await loadManifest(cfg)
+      const { manifest, exists, httpEtag } = await loadManifest(cfg)
       if (Number.isSafeInteger(req.generation) && req.generation !== manifest.generation) {
         throw new Error(
           'WebDAV sync vault generation mismatch (remote generation ' +
@@ -1163,7 +1197,8 @@ async function handlePutItem(req) {
       const existing = manifest.items.get(key)
       const previousChunkRef = manifest.chunks.get(key) || null
 
-      if (req.expectedEtag === null && existing && !existing.deleted) {
+      const createsOnly = req.ifNoneMatch === '*' || req.expectedEtag === null
+      if (createsOnly && existing && !existing.deleted) {
         return {
           ok: false,
           conflict: true,
@@ -1221,7 +1256,7 @@ async function handlePutItem(req) {
 
       let saved = false
       try {
-        saved = await saveManifest(cfg, manifest, httpEtag)
+        saved = await commitManifest(cfg, manifest, exists, httpEtag, key)
       } catch (err) {
         try {
           await deleteFiles(cfg, [uploaded.fileName])
@@ -1279,15 +1314,16 @@ async function handleDeleteItem(req) {
     const nonce = await kettu.call('random.bytes', 8)
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRIES; attempt++) {
-      const { manifest, httpEtag } = await loadManifest(cfg)
+      const { manifest, exists, httpEtag } = await loadManifest(cfg)
       if (Number.isSafeInteger(req.generation) && req.generation !== manifest.generation) {
-        throw new Error(
-          'WebDAV sync vault generation mismatch (remote generation ' +
-            manifest.generation +
-            ', request generation ' +
-            req.generation +
-            '); refresh vault status before syncing.',
-        )
+        return {
+          ok: false,
+          conflict: true,
+          currentEtag: '',
+          currentRevision: 0,
+          reason: 'vault_generation_mismatch',
+          currentGeneration: manifest.generation,
+        }
       }
       const existing = manifest.items.get(key)
       const previousChunkRef = manifest.chunks.get(key) || null
@@ -1303,6 +1339,7 @@ async function handleDeleteItem(req) {
           conflict: true,
           currentEtag: existing.etag,
           currentRevision: existing.revision,
+          reason: 'etag_mismatch',
         }
       }
 
@@ -1328,7 +1365,7 @@ async function handleDeleteItem(req) {
       })
       manifest.chunks.delete(key)
 
-      const saved = await saveManifest(cfg, manifest, httpEtag)
+      const saved = await commitManifest(cfg, manifest, exists, httpEtag, key)
       if (saved) {
         if (existing && !existing.deleted && existing.etag) {
           const oldTag = etagToTag(existing.etag)
@@ -1632,6 +1669,7 @@ kettu.on('view.action', async ({ view, action, locale }) => {
 
 kettu.on('settings.changed', () => {
   conditionalPutSupported = null
+  conditionalCreateSupported = null
   ensuredBaseUrl = null
   lastCheckResult = null
 })
