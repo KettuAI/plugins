@@ -1,0 +1,87 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "read-aloud",
+  "version": "1.0.0",
+  "description": "Hear replies read by the voices of your computer",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/read-aloud",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["read aloud", "speech", "voice", "tts", "accessibility"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Read aloud", "zh-CN": "朗读" },
+      "description": {
+        "en": "Hear replies read by the voices of your computer",
+        "zh-CN": "用电脑自带的语音朗读回复或选中的文字，自动跳过代码"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["process.run", "sessions.summary", "sessions.content"],
+      "settings": [
+        {
+          "key": "speed",
+          "type": "select",
+          "title": { "en": "Speed", "zh-CN": "语速" },
+          "default": "1",
+          "options": [
+            { "value": "0.8", "title": { "en": "Slow", "zh-CN": "慢" } },
+            { "value": "1", "title": { "en": "Normal", "zh-CN": "正常" } },
+            { "value": "1.25", "title": { "en": "Fast", "zh-CN": "快" } },
+            { "value": "1.5", "title": { "en": "Faster", "zh-CN": "更快" } },
+            { "value": "2", "title": { "en": "Double", "zh-CN": "两倍" } }
+          ]
+        },
+        {
+          "key": "auto",
+          "type": "boolean",
+          "title": { "en": "Read new replies aloud", "zh-CN": "自动朗读新回复" },
+          "description": {
+            "en": "Reads each reply once its turn ends, one after the other, also while Kettu is in the background.",
+            "zh-CN": "每轮结束后朗读回复，多个会话依次朗读；Kettu 在后台时也会出声。"
+          },
+          "default": false
+        }
+      ],
+      "events": ["session.turnEnded"],
+      "views": [
+        {
+          "id": "voices",
+          "kind": "list",
+          "title": { "en": "Voices", "zh-CN": "声音" },
+          "description": {
+            "en": "The voices of this computer. Pick one for each language.",
+            "zh-CN": "这台电脑上的语音，每种语言可以选一个。"
+          },
+          "icon": "./sh.kettu/speaker.svg",
+          "page": true
+        }
+      ],
+      "slots": [
+        {
+          "slot": "message.action",
+          "id": "read",
+          "title": { "en": "Read aloud or stop", "zh-CN": "朗读 / 停止" },
+          "icon": "./sh.kettu/speaker.svg",
+          "when": { "from": ["agent"] }
+        },
+        {
+          "slot": "statusbar.item",
+          "id": "speaking",
+          "title": { "en": "Reading aloud", "zh-CN": "正在朗读" },
+          "icon": "./sh.kettu/speaker.svg"
+        }
+      ],
+      "actions": [
+        {
+          "id": "stop",
+          "title": { "en": "Stop reading aloud", "zh-CN": "停止朗读" },
+          "icon": "./sh.kettu/speaker.svg"
+        }
+      ]
+    }
+  }
+}
