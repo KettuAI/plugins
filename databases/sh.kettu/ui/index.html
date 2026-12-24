@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <select id="connection" class="field connection"></select>
+      <select id="db" class="field" hidden></select>
+      <span id="remote" class="badge" hidden></span>
+      <span id="address" class="address"></span>
+      <button id="again" class="button icon" type="button"></button>
+    </header>
+    <div id="main" class="main">
+      <nav id="side" class="side">
+        <input id="find" class="field" type="search" spellcheck="false" autocomplete="off" />
+        <div id="tables" class="tables"></div>
+      </nav>
+      <section class="work">
+        <div class="tabs">
+          <select id="pick" class="field pick"></select>
+          <div class="group" role="tablist">
+            <button id="tab-rows" type="button" role="tab"></button>
+            <button id="tab-structure" type="button" role="tab"></button>
+            <button id="tab-sql" type="button" role="tab"></button>
+          </div>
+          <strong id="name" class="name"></strong>
+          <span id="comment" class="comment"></span>
+        </div>
+        <div id="filter" class="tools" hidden>
+          <input id="where" class="field code" type="text" spellcheck="false" autocomplete="off" />
+          <button id="clear" class="button" type="button" hidden></button>
+          <button id="as-sql" class="button" type="button"></button>
+        </div>
+        <div id="editor" class="editor" hidden>
+          <textarea id="sql" class="field code" spellcheck="false" autocomplete="off" rows="6"></textarea>
+          <div class="tools">
+            <button id="run" class="button main-button" type="button"></button>
+            <span id="hint" class="hint"></span>
+            <select id="history" class="field history"></select>
+          </div>
+        </div>
+        <div id="ask" class="ask" role="alertdialog" hidden></div>
+        <div id="error" class="error" role="alert" hidden></div>
+        <div id="content" class="content" tabindex="-1"></div>
+        <div id="cell" class="cell" hidden></div>
+        <footer id="foot" class="foot" hidden>
+          <span id="range" class="range"></span>
+          <button id="before" class="button" type="button"></button>
+          <button id="next" class="button" type="button"></button>
+        </footer>
+      </section>
+    </div>
+    <div id="state" class="state" hidden></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
