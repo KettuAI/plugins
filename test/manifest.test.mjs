@@ -30,6 +30,7 @@ const NAMES = [
   'read-aloud',
   'system-monitor',
   'sqlite-viewer',
+  'notebook-viewer',
   'excalidraw',
 ]
 /** Listed before the limit came: they are shortened with their next version. */
@@ -83,6 +84,7 @@ const EXPECTED_CATEGORIES = {
   'read-aloud': 'productivity',
   'system-monitor': 'development',
   'sqlite-viewer': 'development',
+  'notebook-viewer': 'development',
   excalidraw: 'productivity',
 }
 const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])

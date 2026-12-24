@@ -2038,8 +2038,14 @@ export interface ViewSubject {
   /** For `file.preview`: the file as it is on disk now. */
   file?: {
     name: string
-    /** Relative to the project. */
+    /** Relative to the folder the user has open: the project, or a session's own worktree. */
     path: string
+    /**
+     * The same file as `files.*` take it: hand it to `files.read` or `files.write` as it is. Those
+     * calls need their permissions as ever. Since Kettu 0.1.103, and left out where no project or
+     * session the plugin may name holds the file, or where only `projects.paths` could name it.
+     */
+    at?: { project: string; path: string } | { session: string; path: string }
     /** In bytes. */
     size: number
     /** A text file's content. */
@@ -4614,7 +4620,7 @@ export interface PluginCaller {
 export type UiTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
 /** The type of an artifact as an action is told it: `page` is any HTML page. */
-export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'canvas' | 'page'
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'diagram' | 'canvas' | 'page'
 
 /** The slots of Kettu's interface an entry may name. */
 export type SlotId = PluginManifestSlot['slot']
