@@ -234,4 +234,4 @@ enum HelperMessage {
 /// a request's whole text and lets it be allowed only once all of it was on screen.
 let helperFeatures = ["wholeText"]
 
-let helperVersion = "1.0.0"
+let helperVersion = "1.1.0"

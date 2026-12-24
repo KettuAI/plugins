@@ -1,7 +1,7 @@
 {
   "id": "sh.kettu.dynamic-island",
   "name": "Dynamic Island",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "@kettu-labs",
   "official": true,
   "runtimeTier": 3,
@@ -27,7 +27,7 @@
     }
   },
   "releaseNotes": {
-    "en": "First independent release with floating pill cutout support for the latest MacBook Pro displays and live cutout style switching.",
-    "zh-CN": "首个独立发版版本：适配最新款 MacBook Pro 悬空药丸屏，并支持在插件页实时切换屏幕形态。"
+    "en": "The request card shows the whole command. A long one opens to scroll through, and can be allowed once you have seen all of it. When the next request comes up by itself, its buttons wait a moment. Needs Kettu 0.1.105 to allow long commands.",
+    "zh-CN": "请求卡片会显示完整命令；太长的可以展开滚动，看完全部内容后就能允许。自动换到下一条请求时，按钮会停顿一下再可用。允许长命令需要 Kettu 0.1.105。"
   }
 }
