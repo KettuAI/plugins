@@ -1,0 +1,372 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(13rem, 19rem) minmax(0, 1fr);
+  overflow: hidden;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.field,
+.button {
+  height: 2rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+.field {
+  min-width: 0;
+  padding: 0 0.6rem;
+}
+.field::placeholder,
+.name::placeholder,
+.text::placeholder {
+  color: var(--text-placeholder);
+}
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0 0.7rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.button:hover {
+  background: var(--bg-hover);
+}
+.button.primary {
+  border-color: transparent;
+  background: var(--primary-from);
+  color: var(--primary-foreground);
+}
+.button.primary:hover {
+  background: var(--primary-hover-from);
+}
+.button.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--text-secondary);
+}
+.button.quiet:hover,
+.button.quiet[aria-pressed='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.button.icon {
+  width: 2rem;
+  padding: 0;
+}
+svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.side,
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.side {
+  border-right: 1px solid var(--border-subtle);
+}
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+}
+.bar.second {
+  padding-top: 0;
+}
+.side .field {
+  flex: 1;
+}
+.main .bar {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.main .bar .field {
+  flex: 0 1 12rem;
+}
+.state {
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-align: right;
+  white-space: nowrap;
+}
+#back {
+  display: none;
+}
+
+.scroll {
+  flex: 1;
+  overflow-y: auto;
+}
+.list {
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+}
+.prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.prompt:hover {
+  background: var(--bg-hover);
+}
+.prompt[aria-current='true'] {
+  background: var(--bg-active, var(--bg-hover));
+}
+.title,
+.line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title {
+  font-weight: 550;
+}
+.line {
+  color: var(--text-tertiary);
+  font-size: 0.92em;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  max-width: 100%;
+  height: 1.25rem;
+  padding: 0 0.4rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.85em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip svg {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+.none {
+  margin: 0;
+  padding: 2.5rem 1.5rem;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.none strong {
+  display: block;
+  margin-bottom: 0.35rem;
+  color: var(--text-secondary);
+}
+.main > .none {
+  margin: auto;
+}
+
+.editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.name,
+.text {
+  width: 100%;
+  padding: 0 max(16px, calc((100% - 46rem) / 2));
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+}
+.name {
+  flex: none;
+  padding-block: 16px 6px;
+  font-size: 1.2em;
+  font-weight: 600;
+}
+.text {
+  flex: 1;
+  min-height: 5rem;
+  overflow-y: auto;
+  padding-block: 6px 24px;
+  line-height: 1.6;
+  resize: none;
+}
+.call {
+  flex: none;
+  padding: 10px max(16px, calc((100% - 46rem) / 2)) 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.command {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+.slash {
+  margin-left: 4px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+}
+.command .field {
+  flex: 0 1 16rem;
+}
+.field[aria-invalid='true'] {
+  border-color: var(--danger-border);
+}
+.mono {
+  font-family: var(--font-mono);
+}
+.how {
+  margin: 8px 0 0;
+  color: var(--text-tertiary);
+  font-size: 0.92em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.problem {
+  color: var(--danger);
+}
+
+.more {
+  padding: 4px 0 12px;
+}
+.more summary {
+  padding: 0.5rem 1.1rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.example .title {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.example svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--text-tertiary);
+}
+.example .line {
+  padding-left: 1.35rem;
+}
+
+.foot {
+  justify-content: space-between;
+  padding-block: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.paste {
+  width: min(32rem, calc(100% - 32px));
+  padding: 16px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+.paste::backdrop {
+  background: rgb(0 0 0 / 0.35);
+}
+.paste p {
+  margin: 0 0 10px;
+}
+.paste .problem {
+  min-height: 1.4em;
+  margin: 6px 0;
+}
+.area {
+  width: 100%;
+  height: 12rem;
+  padding: 0.5rem 0.6rem;
+  font-family: var(--font-mono);
+  resize: vertical;
+}
+.row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.toast {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 0.35rem 0.5rem 0.35rem 0.9rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.16);
+  overflow-wrap: anywhere;
+  transform: translateX(-50%);
+  user-select: text;
+}
+.toast span {
+  padding: 0.3rem 0.4rem 0.3rem 0;
+}
+/* Above the command, which is at the bottom of a prompt. */
+[data-shows='prompt'] .toast {
+  bottom: 7.5rem;
+}
+.away {
+  position: fixed;
+  top: -100px;
+}
+
+/* Beside a session there is room for the list or for a prompt. */
+@media (max-width: 620px) {
+  body {
+    display: block;
+  }
+  .side,
+  .main {
+    height: 100%;
+    border: 0;
+  }
+  [data-shows='list'] .main,
+  [data-shows='prompt'] .side {
+    display: none;
+  }
+  #back {
+    display: inline-flex;
+  }
+}

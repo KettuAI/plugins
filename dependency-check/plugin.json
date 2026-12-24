@@ -1,0 +1,205 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dependency-check",
+  "version": "1.0.0",
+  "description": "Find vulnerable packages, and check what an agent added",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/dependency-check",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "dependencies",
+    "packages",
+    "vulnerabilities",
+    "security",
+    "npm",
+    "pypi"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.99 || 0.0.0",
+      "title": {
+        "en": "Dependency check",
+        "zh-CN": "依赖检查"
+      },
+      "description": {
+        "en": "Find vulnerable packages, and check what an agent added",
+        "zh-CN": "查出有漏洞的依赖，核对智能体新加的包"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "files.read",
+        "git.read",
+        "sessions.summary",
+        "tools",
+        "network:api.osv.dev",
+        "network:api.deps.dev"
+      ],
+      "events": [
+        "session.turnEnded"
+      ],
+      "settings": [
+        {
+          "key": "watch",
+          "type": "boolean",
+          "title": {
+            "en": "Check after each turn",
+            "zh-CN": "每轮结束后检查"
+          },
+          "description": {
+            "en": "When an agent changed a lock file, look up the packages by itself and show new ones under the message box.",
+            "zh-CN": "智能体改动锁文件后，自动查询用到的包，并在输入框下方提示新增的包。"
+          },
+          "default": true
+        },
+        {
+          "key": "private",
+          "type": "text",
+          "title": {
+            "en": "Private packages",
+            "zh-CN": "不公开的包"
+          },
+          "description": {
+            "en": "Names that are never looked up, one on each line. * stands for anything, as in @acme/* or github.com/acme/*.",
+            "zh-CN": "这些名字不会被查询，每行一个。* 代表任意内容，例如 @acme/* 或 github.com/acme/*。"
+          }
+        },
+        {
+          "key": "others",
+          "type": "boolean",
+          "title": {
+            "en": "Look up packages from other registries",
+            "zh-CN": "也查询其他来源的包"
+          },
+          "description": {
+            "en": "Turn on when your company's registry only passes on public packages. The names of all packages from it are then looked up.",
+            "zh-CN": "如果公司的包仓库只是转存公开的包，可以打开。打开后，来自该仓库的所有包名都会被查询。"
+          },
+          "default": false
+        }
+      ],
+      "views": [
+        {
+          "id": "dependencies",
+          "kind": "page",
+          "title": {
+            "en": "Dependencies",
+            "zh-CN": "依赖检查"
+          },
+          "description": {
+            "en": "The packages of the project: what is new, vulnerable or out of date.",
+            "zh-CN": "项目用到的包：哪些是新加的、有漏洞的、该更新的。"
+          },
+          "icon": "search",
+          "pane": true
+        },
+        {
+          "id": "package",
+          "kind": "page",
+          "title": {
+            "en": "Package",
+            "zh-CN": "包"
+          },
+          "icon": "tag"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "en": "Check dependencies",
+            "zh-CN": "检查依赖"
+          },
+          "description": {
+            "en": "Vulnerable, new and outdated packages of this project.",
+            "zh-CN": "这个项目里有漏洞、新加和该更新的包。"
+          },
+          "icon": "search"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "statusbar.item",
+          "id": "new-packages",
+          "title": {
+            "en": "New packages",
+            "zh-CN": "新增的包"
+          },
+          "description": {
+            "en": "How many packages this change added, and whether any needs a look.",
+            "zh-CN": "这次改动新增了几个包，有没有需要留意的。"
+          },
+          "icon": "plus",
+          "view": "dependencies"
+        },
+        {
+          "slot": "menu.item",
+          "id": "fix",
+          "title": {
+            "en": "Ask to fix dependencies",
+            "zh-CN": "让智能体修复依赖"
+          },
+          "description": {
+            "en": "Puts what the check found into your message.",
+            "zh-CN": "把检查结果写进输入框。"
+          },
+          "icon": "tool",
+          "when": {
+            "in": [
+              "composer"
+            ]
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "check_packages",
+          "description": "Looks up public packages before you add or update them: whether they exist, when they were published, their licence, the latest version and known vulnerabilities. Use it before you add a dependency, above all for a package you know from memory only.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "registry": {
+                "type": "string",
+                "enum": [
+                  "npm",
+                  "pypi",
+                  "cargo",
+                  "go",
+                  "gem",
+                  "php",
+                  "nuget",
+                  "pub",
+                  "maven"
+                ],
+                "description": "Where the packages are published. For maven a package is named group:artifact."
+              },
+              "packages": {
+                "type": "string",
+                "description": "One or up to 30 names, separated by spaces or commas, each with or without a version: \"zod\" or \"zod@3.23.8 react\". Without a version the latest is checked."
+              }
+            },
+            "required": [
+              "registry",
+              "packages"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "check_dependencies",
+          "description": "Checks every package in the lock files of this project: known vulnerabilities with the versions that fix them and what needs each package, and the packages that are new in this change. Use it when the user asks about the security of the dependencies, and after you changed them.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  }
+}
