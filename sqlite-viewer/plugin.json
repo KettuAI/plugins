@@ -1,0 +1,52 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sqlite-viewer",
+  "version": "1.0.0",
+  "description": "Browse and search SQLite databases, read-only",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/sqlite-viewer",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["sqlite", "database", "table", "preview", "viewer"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "SQLite viewer", "zh-CN": "SQLite 查看器" },
+      "description": {
+        "en": "Browse and search SQLite databases, read-only",
+        "zh-CN": "在文件面板里浏览和搜索 SQLite 数据库，只读不写"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["files.read", "sessions.summary"],
+      "views": [
+        {
+          "id": "database",
+          "kind": "custom",
+          "title": { "en": "Database", "zh-CN": "数据库" },
+          "icon": "database",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "tables"
+        },
+        {
+          "id": "tables",
+          "kind": "page",
+          "title": { "en": "Tables", "zh-CN": "数据表" },
+          "icon": "database"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "file.preview",
+          "id": "sqlite",
+          "title": { "en": "SQLite", "zh-CN": "SQLite" },
+          "icon": "database",
+          "view": "database",
+          "when": { "extensions": ["db", "db3", "sqlite", "sqlite3", "sdb", "s3db"] }
+        }
+      ]
+    }
+  }
+}

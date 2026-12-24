@@ -1,0 +1,336 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0 0;
+}
+
+.field,
+.button {
+  height: 2.25rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+}
+.field {
+  width: 100%;
+  padding: 0 0.625rem;
+}
+.field::placeholder {
+  color: var(--text-placeholder);
+}
+textarea.field {
+  height: auto;
+  min-height: 9rem;
+  padding: 0.5rem 0.625rem;
+  resize: vertical;
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0 0.75rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.button:hover {
+  background: var(--bg-hover);
+}
+.button.primary {
+  border-color: transparent;
+  background: var(--primary-from);
+  color: var(--primary-foreground);
+}
+.button.primary:hover {
+  background: var(--primary-hover-from);
+}
+.button.danger {
+  color: var(--danger);
+}
+.button.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--text-secondary);
+}
+.button.quiet:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.bar {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px;
+}
+.bar .field {
+  width: 14rem;
+  min-width: 0;
+}
+.space {
+  flex: 1;
+}
+.error {
+  margin: 0 16px;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.board {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(5, minmax(16rem, 1fr));
+  gap: 12px;
+  min-height: 0;
+  padding: 0 16px 16px;
+  overflow-x: auto;
+}
+.column {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+.column.over {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.column > header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.75rem;
+  padding: 0 0.375rem 0 0.75rem;
+}
+.column h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+.count {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.icon {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+}
+.icon svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+.cards {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 4rem;
+  margin: 0;
+  padding: 2px 8px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+.empty {
+  padding: 0.75rem 0.25rem;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  width: 100%;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  cursor: grab;
+}
+.card:hover {
+  border-color: var(--border-strong);
+}
+.card.dragged {
+  opacity: 0.4;
+}
+.card.before::before,
+.cards.end > li:last-child::after {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--focus);
+  content: '';
+}
+.card.before::before {
+  top: -6px;
+}
+.cards.end > li:last-child {
+  position: relative;
+}
+.cards.end > li:last-child::after {
+  bottom: -6px;
+}
+.card .title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+/* The whole card opens it, while its title is what the keyboard reaches. */
+.card .title::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+.excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 0.375rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  line-height: 1.5rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip.high,
+.chip.failed {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.chip.medium,
+.chip.waiting {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.chip.running {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.chip.running::before {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: currentcolor;
+  animation: pulse 1.6s ease-in-out infinite;
+  content: '';
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chip.running::before {
+    animation: none;
+  }
+}
+button.chip {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+button.chip:hover {
+  color: var(--text-primary);
+}
+
+.editor {
+  width: min(42rem, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+.editor::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+.editor form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 16px;
+}
+.editor h2 {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 1.15rem;
+}
+.editor label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+.editor .wide {
+  grid-column: 1 / -1;
+}
+.editor footer {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 8px;
+}
+
+@media (width < 480px) {
+  .board {
+    grid-template-columns: repeat(5, 80vw);
+  }
+  .editor form {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,277 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gitee",
+  "version": "1.0.0",
+  "description": "Mention, read and open Gitee issues and pull requests",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/gitee",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["gitee", "issues", "pull requests", "git", "code review"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Gitee", "zh-CN": "Gitee" },
+      "description": {
+        "en": "Mention, read and open Gitee issues and pull requests",
+        "zh-CN": "引用、查看和创建 Gitee 的 Issue 与 Pull Request"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network:gitee.com",
+        "tools",
+        "prompt.attach",
+        "git.read",
+        "sessions.summary",
+        "system.open"
+      ],
+      "settings": [
+        {
+          "key": "token",
+          "type": "secret",
+          "title": { "en": "Personal access token", "zh-CN": "私人令牌" },
+          "description": {
+            "en": "From gitee.com, Settings > Personal access tokens, with issues, pull_requests, notes and projects. Public repositories can be read without one.",
+            "zh-CN": "在 Gitee「设置 › 私人令牌」中创建，勾选 projects、pull_requests、issues 和 notes。只看公开仓库可以不填。"
+          }
+        },
+        {
+          "key": "defaultRepo",
+          "type": "string",
+          "title": { "en": "Default repository (optional)", "zh-CN": "默认仓库（可选）" },
+          "description": {
+            "en": "As owner/repo, for when the project in front is not on Gitee.",
+            "zh-CN": "格式为 owner/repo，当前项目不在 Gitee 上时使用。"
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_issues",
+          "description": "Lists the issues of a Gitee repository, the latest changed first.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              },
+              "state": {
+                "type": "string",
+                "description": "Which ones; open by default.",
+                "enum": ["open", "progressing", "closed", "rejected", "all"]
+              },
+              "query": { "type": "string", "description": "Words to look for in the issues." },
+              "labels": { "type": "string", "description": "Label names, separated by commas." },
+              "assignee": { "type": "string", "description": "Login of the user it is assigned to." },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "How many to return (20 by default)."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_issue",
+          "description": "Reads a Gitee issue with its comments.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's number such as I9ABCD, owner/repo#I9ABCD, or its gitee.com address."
+              },
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              }
+            },
+            "required": ["issue"]
+          }
+        },
+        {
+          "name": "create_issue",
+          "description": "Creates an issue in a Gitee repository and gives its number and address.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "Title." },
+              "body": { "type": "string", "description": "Description in Markdown." },
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              },
+              "labels": { "type": "string", "description": "Label names, separated by commas." },
+              "assignee": { "type": "string", "description": "Login of the user to assign it to." }
+            },
+            "required": ["title"]
+          }
+        },
+        {
+          "name": "update_issue",
+          "description": "Changes a Gitee issue: its title, description, state, labels or assignee. Give only what changes.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's number, owner/repo#number, or its gitee.com address."
+              },
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              },
+              "title": { "type": "string", "description": "New title." },
+              "body": {
+                "type": "string",
+                "description": "New description in Markdown, in place of the old one."
+              },
+              "state": {
+                "type": "string",
+                "description": "New state.",
+                "enum": ["open", "progressing", "closed"]
+              },
+              "labels": {
+                "type": "string",
+                "description": "Label names, separated by commas, in place of the ones it has."
+              },
+              "assignee": { "type": "string", "description": "Login of the user to assign it to." }
+            },
+            "required": ["issue"]
+          }
+        },
+        {
+          "name": "list_pulls",
+          "description": "Lists the pull requests of a Gitee repository, the latest changed first.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              },
+              "state": {
+                "type": "string",
+                "description": "Which ones; open by default.",
+                "enum": ["open", "closed", "merged", "all"]
+              },
+              "base": { "type": "string", "description": "Only those into this branch." },
+              "author": { "type": "string", "description": "Login of the user who opened them." },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "How many to return (20 by default)."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_pull",
+          "description": "Reads a Gitee pull request: its description, changed files and comments, with the diff on request.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "pull": {
+                "type": "string",
+                "description": "The pull request's number such as 12 or !12, owner/repo!12, or its gitee.com address."
+              },
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              },
+              "diff": { "type": "boolean", "description": "Add the diff of each file, as much as fits." }
+            },
+            "required": ["pull"]
+          }
+        },
+        {
+          "name": "create_pull",
+          "description": "Opens a pull request on Gitee from a branch that is pushed already.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "Title." },
+              "head": {
+                "type": "string",
+                "description": "The branch with the changes, or owner:branch for one of a fork."
+              },
+              "base": { "type": "string", "description": "The branch to merge into." },
+              "body": { "type": "string", "description": "Description in Markdown." },
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              },
+              "draft": { "type": "boolean", "description": "Open it as a draft." }
+            },
+            "required": ["title", "head", "base"]
+          }
+        },
+        {
+          "name": "add_comment",
+          "description": "Comments on a Gitee issue or pull request.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "on": {
+                "type": "string",
+                "description": "The issue (I9ABCD) or pull request (!12), owner/repo#I9ABCD, owner/repo!12, or its gitee.com address."
+              },
+              "body": { "type": "string", "description": "The comment in Markdown." },
+              "repo": {
+                "type": "string",
+                "description": "Repository as owner/repo. The session's own Gitee repository, or the default one in the settings, when left out."
+              }
+            },
+            "required": ["on", "body"]
+          }
+        }
+      ],
+      "mentions": [{ "id": "gitee", "title": { "en": "Gitee", "zh-CN": "Gitee" }, "icon": "tag" }],
+      "links": [
+        { "id": "issue", "patterns": ["https://gitee.com/{owner}/{repo}/issues/{number}/**"], "icon": "tag" },
+        {
+          "id": "pull",
+          "patterns": ["https://gitee.com/{owner}/{repo}/pulls/{number}/**"],
+          "icon": "pull-request"
+        }
+      ],
+      "views": [
+        {
+          "id": "gitee",
+          "kind": "page",
+          "title": { "en": "Gitee", "zh-CN": "Gitee" },
+          "description": {
+            "en": "The open issues and pull requests of the project in front.",
+            "zh-CN": "当前项目的 Issue 和 Pull Request。"
+          },
+          "icon": "pull-request",
+          "pane": true
+        },
+        { "id": "item", "kind": "detail", "title": { "en": "Gitee", "zh-CN": "Gitee" }, "icon": "tag" },
+        {
+          "id": "new-pull",
+          "kind": "page",
+          "title": { "en": "New pull request", "zh-CN": "新建 Pull Request" },
+          "icon": "pull-request"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open Gitee", "zh-CN": "打开 Gitee" },
+          "description": {
+            "en": "The open issues and pull requests of the project in front.",
+            "zh-CN": "当前项目的 Issue 和 Pull Request。"
+          },
+          "icon": "pull-request"
+        }
+      ]
+    }
+  }
+}
