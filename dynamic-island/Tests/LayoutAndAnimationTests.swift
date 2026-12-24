@@ -26,7 +26,7 @@ struct IslandTestRunner {
   private static var passed = 0
   private static var failed = 0
 
-  private static func expect(
+  static func expect(
     _ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line
   ) {
     if condition() {
@@ -60,6 +60,7 @@ struct IslandTestRunner {
     testPillHitAreaWarmZoneAndTransitions()
     testPillShapeAndStyleProtocol()
     testPopLabel()
+    testWholeText()
 
     if failed > 0 {
       fputs("kettu-island tests failed: \(failed) failed, \(passed) passed\n", stderr)

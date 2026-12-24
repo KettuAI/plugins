@@ -315,6 +315,17 @@ final class IslandModel: ObservableObject {
   @Published var panelHeight: CGFloat = 0
   /// While set, the panel is laid out unseen, so the island opens straight to its height.
   @Published var measuring = false
+  /// Whether the user asked for all of a text the card has no room for.
+  @Published private(set) var showsWhole = false
+  /// Whether all of the first request's text was on screen since it came up.
+  @Published private(set) var readAll = false
+  /// Set for a moment after the card changed to another request by itself, when a click or a key
+  /// was still meant for the one before.
+  @Published private(set) var holding = false
+  private var reading = Reading()
+  /// The request on the card, as it was after the last message.
+  private var onCard: IslandRequest?
+  private var holdTimer: Timer?
   private(set) var opener = Opener.hover
   var openedByClick: Bool { opener == .click }
   /// Whether the pointer is over the island, which the controller keeps.
@@ -482,6 +493,7 @@ final class IslandModel: ObservableObject {
   /// Called after every view or change main sent.
   func refresh() {
     now = Date()
+    followCard()
     let all = rows
     let live = Set(all.filter { Self.marksUntilSeen($0) }.map(seenKey))
     seen.formIntersection(live)
@@ -496,6 +508,55 @@ final class IslandModel: ObservableObject {
       expand(by: .request)
     }
     settleRequest()
+  }
+
+  // MARK: The request on the card
+
+  /// How long a request that came up by itself takes no answer.
+  static let holdSeconds: TimeInterval = 0.6
+
+  /// Starts over with what was read when the card is about another request or another text, and
+  /// holds its answers when the user did not bring that about.
+  private func followCard() {
+    let next = requests.first
+    defer { onCard = next }
+    guard let last = onCard, last.key != next?.key || !last.asks(sameAs: next) else {
+      if onCard == nil { forgetReading() }
+      return
+    }
+    forgetReading()
+    guard mode == .open, note == nil, !pending.contains(last.key), let next else { return }
+    holding = true
+    holdTimer?.invalidate()
+    holdTimer = Timer.scheduledTimer(withTimeInterval: Self.holdSeconds, repeats: false) {
+      [weak self] _ in self?.holding = false
+    }
+    onAnnounce?(next.title)
+  }
+
+  private func forgetReading() {
+    reading = Reading()
+    if readAll { readAll = false }
+    if showsWhole { showsWhole = false }
+  }
+
+  /// A part of the first request's text that is on screen now.
+  func saw(_ part: ClosedRange<CGFloat>, of height: CGFloat, in request: IslandRequest) {
+    guard mode == .open, note == nil, request.whole != nil, requests.first == request else { return }
+    reading.saw(part, of: height)
+    if readAll != reading.all { readAll = reading.all }
+  }
+
+  func showWhole() { showsWhole = true }
+
+  /// Whether an option may be chosen now: none for a moment after the card changed by itself, and
+  /// only a denial until all of the text was on screen. An older Kettu offers no allowing of a text
+  /// that may not show whole, so without `whole` every option it sent may be chosen.
+  func mayAnswer(_ request: IslandRequest, option: IslandOption) -> Bool {
+    guard !holding, note == nil, !pending.contains(request.key), requests.first == request else {
+      return false
+    }
+    return request.whole == nil || option.style == "deny" || readAll
   }
 
   /// An island a request opened closes once nothing is left to answer, unless the pointer is on
@@ -782,6 +843,7 @@ final class IslandModel: ObservableObject {
     opener = .hover
     selected = nil
     measuring = false
+    forgetReading()
     guard mode == .open || mode == .grown else { return }
     popTimer?.invalidate()
     pops.removeAll()
@@ -831,12 +893,14 @@ final class IslandModel: ObservableObject {
   }
 
   func answer(_ request: IslandRequest, option: IslandOption) {
-    guard !pending.contains(request.key) else { return }
+    guard mayAnswer(request, option: option) else { return }
     let id = "a\(nextAnswer)"
     nextAnswer += 1
     answers[id] = request.key
     pending.insert(request.key)
-    send(.answer(id: id, request: request.key, option: option.id))
+    send(
+      .answer(
+        id: id, request: request.key, option: option.id, seen: readAll ? request.whole : nil))
   }
 
   func setPanelHeight(_ height: CGFloat) {
