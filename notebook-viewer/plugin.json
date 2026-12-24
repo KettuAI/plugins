@@ -1,0 +1,52 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "notebook-viewer",
+  "version": "1.0.0",
+  "description": "Read Jupyter notebooks with their plots, tables and formulas",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/notebook-viewer",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["jupyter", "notebook", "ipynb", "python", "preview", "viewer"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Notebook viewer", "zh-CN": "Notebook 查看器" },
+      "description": {
+        "en": "Read Jupyter notebooks with their plots, tables and formulas",
+        "zh-CN": "在文件面板里阅读 Jupyter Notebook：图表、表格和公式"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["files.read", "system.open"],
+      "views": [
+        {
+          "id": "notebook",
+          "kind": "custom",
+          "title": { "en": "Notebook", "zh-CN": "Notebook" },
+          "icon": "code",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "cells"
+        },
+        {
+          "id": "cells",
+          "kind": "page",
+          "title": { "en": "Cells", "zh-CN": "单元格" },
+          "icon": "code"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "file.preview",
+          "id": "notebook",
+          "title": { "en": "Notebook", "zh-CN": "Notebook" },
+          "icon": "code",
+          "view": "notebook",
+          "when": { "extensions": ["ipynb"] }
+        }
+      ]
+    }
+  }
+}
