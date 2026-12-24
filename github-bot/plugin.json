@@ -12,7 +12,7 @@
     "sh.kettu": {
       "format": 1,
       "category": "bots",
-      "kettu": ">=0.1.50 || 0.0.0",
+      "kettu": ">=0.1.106 || 0.0.0",
       "title": { "en": "GitHub Bot", "zh-CN": "GitHub Bot 渠道" },
       "description": {
         "en": "Let Kettu Bots answer in GitHub issues and pull requests",
