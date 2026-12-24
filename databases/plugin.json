@@ -1,0 +1,272 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "databases",
+  "version": "1.0.0",
+  "description": "Browse PostgreSQL and MySQL, run SQL, read-only by default",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/databases",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "database",
+    "postgresql",
+    "mysql",
+    "mariadb",
+    "sql"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": {
+        "en": "Databases",
+        "zh-CN": "数据库"
+      },
+      "description": {
+        "en": "Browse PostgreSQL and MySQL, run SQL, read-only by default",
+        "zh-CN": "浏览 PostgreSQL 和 MySQL、执行 SQL，默认只读"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "process.run",
+        "files.read",
+        "workspace.read",
+        "sessions.summary",
+        "prompt.attach",
+        "tools"
+      ],
+      "settings": [
+        {
+          "key": "addresses",
+          "type": "secret",
+          "title": {
+            "en": "More databases",
+            "zh-CN": "更多数据库"
+          },
+          "description": {
+            "en": "For those that are in no .env file and no container. Addresses such as postgres://user:password@host:5432/name, with a space between them. Write name= before one to give it a name.",
+            "zh-CN": "填写不在 .env 文件里、也不在容器里的数据库，例如 postgres://user:password@host:5432/name，多个地址用空格隔开。在地址前写「名称=」可以给它起名。"
+          }
+        },
+        {
+          "key": "agents",
+          "type": "select",
+          "default": "local",
+          "title": {
+            "en": "What agents may read",
+            "zh-CN": "智能体可以读取"
+          },
+          "description": {
+            "en": "Agents can never change a database with this plugin. What they read goes to their model.",
+            "zh-CN": "智能体始终不能通过这个插件修改数据库。它们读到的内容会发送给所用的模型。"
+          },
+          "options": [
+            {
+              "value": "local",
+              "title": {
+                "en": "Databases on this computer",
+                "zh-CN": "这台电脑上的数据库"
+              }
+            },
+            {
+              "value": "all",
+              "title": {
+                "en": "All databases",
+                "zh-CN": "所有数据库"
+              }
+            },
+            {
+              "value": "off",
+              "title": {
+                "en": "None",
+                "zh-CN": "都不可以"
+              }
+            }
+          ]
+        },
+        {
+          "key": "psql",
+          "type": "string",
+          "title": {
+            "en": "psql program",
+            "zh-CN": "psql 程序"
+          },
+          "description": {
+            "en": "The path of psql, only needed when it is not found by itself.",
+            "zh-CN": "psql 的路径，只有在没有自动找到时才需要填写。"
+          }
+        },
+        {
+          "key": "mysql",
+          "type": "string",
+          "title": {
+            "en": "mysql program",
+            "zh-CN": "mysql 程序"
+          },
+          "description": {
+            "en": "The path of mysql or mariadb, only needed when it is not found by itself.",
+            "zh-CN": "mysql 或 mariadb 的路径，只有在没有自动找到时才需要填写。"
+          }
+        },
+        {
+          "key": "docker",
+          "type": "string",
+          "title": {
+            "en": "Docker program",
+            "zh-CN": "Docker 程序"
+          },
+          "description": {
+            "en": "The path of docker, only needed when it is not found by itself.",
+            "zh-CN": "docker 的路径，只有在没有自动找到时才需要填写。"
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_databases",
+          "description": "Lists the PostgreSQL, MySQL and MariaDB databases of the user's projects: those in the .env files, in running containers and in the plugin's settings. Shows no passwords.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "describe_database",
+          "description": "Lists the tables of a database, or with table the columns, indexes and foreign keys of one. Read this before writing SQL or a migration.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "database": {
+                "type": "string",
+                "description": "The id or name from list_databases. The one of the session's project when left out."
+              },
+              "table": {
+                "type": "string",
+                "description": "A table, such as orders or public.orders."
+              },
+              "db": {
+                "type": "string",
+                "description": "Another database on the same server, by its name."
+              }
+            }
+          }
+        },
+        {
+          "name": "query_database",
+          "description": "Runs one SQL statement that only reads and returns the rows. It runs in a read-only transaction and cannot change anything.",
+          "inputSchema": {
+            "type": "object",
+            "required": [
+              "sql"
+            ],
+            "properties": {
+              "sql": {
+                "type": "string",
+                "description": "One SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, VALUES or TABLE statement, in the dialect of the database."
+              },
+              "database": {
+                "type": "string",
+                "description": "The id or name from list_databases. The one of the session's project when left out."
+              },
+              "db": {
+                "type": "string",
+                "description": "Another database on the same server, by its name."
+              },
+              "limit": {
+                "type": "integer",
+                "description": "How many rows to return (50 by default).",
+                "minimum": 1,
+                "maximum": 500
+              }
+            }
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "databases",
+          "kind": "custom",
+          "title": {
+            "en": "Databases",
+            "zh-CN": "数据库"
+          },
+          "description": {
+            "en": "Tables, their structure and SQL.",
+            "zh-CN": "查看数据表和结构，执行 SQL。"
+          },
+          "icon": "database",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "list",
+          "pane": true
+        },
+        {
+          "id": "list",
+          "kind": "page",
+          "title": {
+            "en": "Databases",
+            "zh-CN": "数据库"
+          },
+          "icon": "database"
+        },
+        {
+          "id": "tables",
+          "kind": "page",
+          "title": {
+            "en": "Tables",
+            "zh-CN": "数据表"
+          },
+          "icon": "database"
+        },
+        {
+          "id": "table",
+          "kind": "page",
+          "title": {
+            "en": "Table",
+            "zh-CN": "数据表"
+          },
+          "icon": "database"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "en": "Open databases",
+            "zh-CN": "打开数据库"
+          },
+          "description": {
+            "en": "Tables and SQL of your projects' databases.",
+            "zh-CN": "查看项目数据库里的表，执行 SQL。"
+          },
+          "icon": "database"
+        }
+      ],
+      "mentions": [
+        {
+          "id": "tables",
+          "title": {
+            "en": "Database tables",
+            "zh-CN": "数据表"
+          },
+          "icon": "database"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "databases",
+          "title": {
+            "en": "Databases",
+            "zh-CN": "数据库"
+          },
+          "icon": "database",
+          "view": "databases"
+        }
+      ]
+    }
+  }
+}
