@@ -269,6 +269,9 @@ public typealias CaptureFrameCallback = @convention(c) (
     Int32                     // status (0 = ok, 1 = permission_lost/stopped)
 ) -> Void
 
+/// How many pictures can be out at once. Capture stops while all of them are held.
+private let captureBuffers = 3
+
 private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "sh.kettu.rd.capture", qos: .userInteractive)
     private let callback: CaptureFrameCallback
@@ -498,7 +501,7 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(fps, 1)))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = showCur
-        cfg.queueDepth = 3
+        cfg.queueDepth = captureBuffers
         cfg.capturesAudio = false
         return cfg
     }
@@ -677,6 +680,7 @@ private final class VTCallbackState: @unchecked Sendable {
     private let isHardware: Bool
     private var userData: UnsafeMutableRawPointer?
     private var invalidated: Bool = false
+    private var inFlight = 0
 
     init(callback: VTEncodedCallback, userData: UnsafeMutableRawPointer?, isHardware: Bool) {
         self.callback = callback
@@ -725,6 +729,21 @@ private final class VTCallbackState: @unchecked Sendable {
             isHardware,
             status
         )
+    }
+
+    /// A picture goes to the encoder; says how many it holds with this one.
+    func handedOver() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        inFlight += 1
+        return inFlight
+    }
+
+    /// The encoder is done with a picture.
+    func givenBack() {
+        lock.lock()
+        inFlight -= 1
+        lock.unlock()
     }
 
     func handleEncodedSample(
@@ -1157,8 +1176,8 @@ private final class VTH264Encoder {
         Self.applyBitrateProperties(vt: vt, bitrateBps: clamped)
     }
 
-    /// Submits a `CVPixelBuffer` directly into VideoToolbox asynchronously (zero CPU copy,
-    /// zero `VTCompressionSessionCompleteFrames` stall).
+    /// Submits a `CVPixelBuffer` directly into VideoToolbox asynchronously (zero CPU copy, and with a
+    /// hardware encoder zero `VTCompressionSessionCompleteFrames` stall).
     func encodePixelBufferAsync(
         pixelBuffer: CVPixelBuffer,
         timestampUs: UInt64,
@@ -1202,6 +1221,7 @@ private final class VTH264Encoder {
         // an `unowned` reference. VideoToolbox releases the block automatically on completion,
         // synchronous error, or `VTCompressionSessionInvalidate`, preventing leaks and aborts.
         let state = callbackState
+        let held = state.handedOver()
         let encodeStatus = VTCompressionSessionEncodeFrame(
             vt,
             imageBuffer: pixelBuffer,
@@ -1210,6 +1230,7 @@ private final class VTH264Encoder {
             frameProperties: frameProps,
             infoFlagsOut: nil
         ) { status, infoFlags, sampleBuffer in
+            state.givenBack()
             withExtendedLifetime(pixelBuffer) {
                 state.handleEncodedSample(
                     frameTag: frameTag,
@@ -1219,7 +1240,16 @@ private final class VTH264Encoder {
                 )
             }
         }
-        return encodeStatus == noErr
+        guard encodeStatus == noErr else {
+            state.givenBack()
+            return false
+        }
+        // The software encoder, the only one on some Macs, keeps every picture back until it is told
+        // to finish it. Another one that holds all there are would stop the capture as well.
+        if !isHardware || held >= captureBuffers {
+            VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: pts)
+        }
+        return true
     }
 
     func encodeBGRAAsync(

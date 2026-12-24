@@ -1,7 +1,7 @@
 {
   "id": "sh.kettu.remote-desktop",
   "name": "Remote Desktop",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "publisher": "@kettu-labs",
   "official": true,
   "runtimeTier": 3,
@@ -43,7 +43,7 @@
     }
   },
   "releaseNotes": {
-    "en": "On Windows, a screen saver no longer keeps the picture away: when you connect with control, Remote Desktop closes a screen saver that does not ask for a sign-in, and the picture returns on the same connection. If you only view, or the screen saver asks for a sign-in, it keeps running and Kettu tells you why there is no picture. The warning that an administrator window blocks your input now goes away once an ordinary window is in front again. On Mac, fixed a crash that could occur when a remote desktop session ended or its picture size changed. The computer you connect from needs Kettu 0.1.96 or later to show the new messages.",
-    "zh-CN": "Windows：屏保不再一直挡住画面。以可控制的方式连接时，远程桌面会关闭不要求登录的屏保，画面在同一条连接上恢复。只观看，或屏保要求登录时，屏保会继续运行，Kettu 会说明为什么没有画面。管理员窗口挡住输入的提示，会在普通窗口回到最前面后消失。Mac：修复远程桌面会话结束或画面尺寸变化时可能发生的崩溃。发起连接的电脑需要 Kettu 0.1.96 或更高版本才能显示新的提示。"
+    "en": "On a Mac without a hardware video encoder, such as a Mac in a virtual machine, the picture now appears. Before, the connection was made but the screen stayed empty.",
+    "zh-CN": "没有硬件视频编码器的 Mac（例如虚拟机里的 Mac）现在能正常显示画面。之前能连上，但屏幕一直是空的。"
   }
 }
