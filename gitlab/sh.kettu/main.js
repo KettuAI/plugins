@@ -296,8 +296,8 @@ async function jobsOf(project, number) {
   return [...last.values()].sort((a, b) => stages.indexOf(a.stage) - stages.indexOf(b.stage))
 }
 
-/** A log as it reads at the end: without colours, the marks of its sections and lines that were written over. @param {string} text @param {number} count */
-function readable(text, count) {
+/** A log as it reads at the end: without colours, the marks of its sections and lines that were written over. @param {string} text @param {number} count @param {number} most characters */
+function readable(text, count, most) {
   const lines = text
     // Newer runners put the time and the stream before each line, with a plus for one that goes on.
     .replace(/(?:^|\n)\d{4}-\d\d-\d\dT[\d:.]+Z \d\d[OE]([ +])/g, (all, sign) => (sign === '+' ? '' : all.startsWith('\n') ? '\n' : ''))
@@ -306,10 +306,13 @@ function readable(text, count) {
     .split('\n')
     .map((line) => line.replace(/\r+$/, '').replace(/^[^]*\r/, ''))
   while (lines.length > 0 && !lines.at(-1)?.trim()) lines.pop()
-  return { text: lines.slice(-count).join('\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ''), cut: lines.length > count }
+  const end = lines.slice(-count).join('\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+  // The first line that is left would be half a line.
+  const shown = end.length > most ? end.slice(-most).replace(/^[^\n]*\n/, '') : end
+  return { text: shown, cut: lines.length > count || shown !== end, lines: shown.split('\n').length }
 }
-/** @param {string} project @param {string | number} job @param {number} lines */
-const logOf = async (project, job, lines) => readable(String(await gitlab(`${base(project)}/jobs/${job}/trace`, { log: 200_000 })), lines)
+/** @param {string} project @param {string | number} job @param {number} lines @param {number} most characters */
+const logOf = async (project, job, lines, most) => readable(String(await gitlab(`${base(project)}/jobs/${job}/trace`, { log: 200_000 })), lines, most)
 
 // ---- What an agent reads
 
@@ -457,8 +460,8 @@ exports.read_pipeline = async (/** @type {{ pipeline?: string, project?: string 
   const unread = []
   const logs = await Promise.all(
     failed.map(({ id, name }) =>
-      logOf(asked.project, id, 80).then(
-        ({ text }) => ['', `The end of the log of ${name} (${id}):`, outside(text.slice(-12_000), 12_000)],
+      logOf(asked.project, id, 80, 12_000).then(
+        ({ text }) => ['', `The end of the log of ${name} (${id}):`, outside(text, 12_000)],
         (error) => {
           unread.push(`The log of ${name} could not be read: ${message(error)}`)
           return []
@@ -476,8 +479,8 @@ exports.read_pipeline = async (/** @type {{ pipeline?: string, project?: string 
 }
 exports.read_job_log = async (/** @type {{ job: string, project?: string, lines?: number }} */ { job, project, lines: count = 300 }, /** @type {Caller} */ { session } = {}) => {
   const asked = await numberOf(job, 'jobs', { project, session })
-  const { text, cut } = await logOf(asked.project, asked.number, count)
-  return `Job ${asked.number} of ${asked.project}${cut ? `, its last ${count} lines` : ''}:\n${quoted([outside(text.slice(-100_000), 100_000)])}`
+  const { text, cut, lines } = await logOf(asked.project, asked.number, count, 100_000)
+  return `Job ${asked.number} of ${asked.project}${cut ? `, its last ${lines} lines` : ''}:\n${quoted([outside(text, 100_000)])}`
 }
 
 // ---- Mentions and links
@@ -850,8 +853,8 @@ async function pipelinePage({ params, locale }) {
 async function jobPage({ params, locale }) {
   const say = words(locale)
   const { project, id } = checked(params)
-  /** @type {[Job, { text: string, cut: boolean }, string]} */
-  const [job, { text, cut }, token] = await Promise.all([gitlab(`${base(project)}/jobs/${id}`), logOf(project, id, 500), readToken()])
+  /** @type {[Job, { text: string, cut: boolean, lines: number }, string]} */
+  const [job, { text, cut, lines }, token] = await Promise.all([gitlab(`${base(project)}/jobs/${id}`), logOf(project, id, 500, 45_000), readToken()])
   const running = !DONE.includes(job.status)
   return {
     scope: [clip(project, 80)],
@@ -859,8 +862,8 @@ async function jobPage({ params, locale }) {
     blocks: [
       { type: 'heading', level: 1, text: clip(job.name, 100), badges: [runState(job.status, locale)], description: [job.stage, span(job.duration), job.failure_reason && reason(job.failure_reason, locale)].filter(Boolean).join(' · ') },
       { type: 'buttons', actions: [...(token && !running ? [/** @type {Action} */ ({ id: 'retry-job', label: say('retry'), icon: 'reload' })] : []), { id: 'browse-job', label: say('browse'), icon: 'globe' }] },
-      ...(cut ? [/** @type {PageBlock} */ ({ type: 'text', muted: true, text: say('cut', { count: 500 }) })] : []),
-      text ? { type: 'code', language: 'log', code: text.slice(-90_000) } : { type: 'text', muted: true, text: say('noLog') },
+      ...(cut ? [/** @type {PageBlock} */ ({ type: 'text', muted: true, text: say('cut', { count: lines }) })] : []),
+      text ? { type: 'code', language: 'log', code: text } : { type: 'text', muted: true, text: say('noLog') },
     ],
   }
 }
