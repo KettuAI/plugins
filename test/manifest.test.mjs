@@ -32,6 +32,7 @@ const NAMES = [
   'sqlite-viewer',
   'notebook-viewer',
   'docker',
+  'send-later',
   'jira',
   'work-report',
   'toolbox',
@@ -62,7 +63,7 @@ const ICONS = new Set(
 
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
-const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|projects\.paths|desktop\.control|usage\.read|models\.ask|providers\.read|files\.read|files\.write|git\.read|git\.write|workspace\.read|process\.run|system\.open|system\.notify|background|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|sessions\.control|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|projects\.paths|desktop\.control|usage\.read|models\.ask|providers\.read|files\.read|files\.write|git\.read|git\.write|workspace\.read|process\.run|system\.open|system\.notify|background|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
 // Only these may ask for every public address: where they go is up to the user's own files.
 const ANYWHERE = new Set(['http-requests'])
 const SETTING_TYPES = new Set(['boolean', 'string', 'text', 'number', 'select', 'secret', 'url'])
@@ -95,6 +96,7 @@ const EXPECTED_CATEGORIES = {
   'sqlite-viewer': 'development',
   'notebook-viewer': 'development',
   docker: 'development',
+  'send-later': 'productivity',
   jira: 'development',
   'work-report': 'productivity',
   toolbox: 'development',
