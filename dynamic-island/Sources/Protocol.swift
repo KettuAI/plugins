@@ -92,8 +92,19 @@ struct IslandRequest: Codable, Equatable {
   let title: String
   let lines: [String]
   let code: Bool
+  /// Set when `lines` is all of the text: an answer that allows it gives this back once all of it
+  /// was on screen. An older Kettu, which sends only what fits the card, never sets it.
+  var whole: String? = nil
   let options: [IslandOption]
   let askedAt: Double?
+}
+
+extension IslandRequest {
+  /// Whether another asks for the same, whatever changed around it.
+  func asks(sameAs other: IslandRequest?) -> Bool {
+    kind == other?.kind && title == other?.title && lines == other?.lines && whole == other?.whole
+      && options == other?.options
+  }
 }
 
 /// An agent's mark: its harness's, with an added agent's color dot.
@@ -181,7 +192,8 @@ struct MainMessage: Decodable {
 /// What the helper sends: only what the user did, which main checks before acting on it.
 enum HelperMessage {
   case ready
-  case answer(id: String, request: String, option: String)
+  /// `seen` is the request's `whole` once all of its text was on screen.
+  case answer(id: String, request: String, option: String, seen: String? = nil)
   case open(row: String?)
   /// What a request belongs to, its session or its task, to answer it in Kettu.
   case openRequest(String)
@@ -194,9 +206,14 @@ enum HelperMessage {
   var json: [String: Any] {
     switch self {
     case .ready:
-      return ["type": "ready", "protocol": islandProtocol, "version": helperVersion]
-    case .answer(let id, let request, let option):
-      return ["type": "answer", "id": id, "request": request, "option": option]
+      return [
+        "type": "ready", "protocol": islandProtocol, "version": helperVersion,
+        "features": helperFeatures,
+      ]
+    case .answer(let id, let request, let option, let seen):
+      var answer = ["type": "answer", "id": id, "request": request, "option": option]
+      answer["seen"] = seen
+      return answer
     case .open(let row):
       return ["type": "open", "row": row as Any? ?? NSNull()]
     case .openRequest(let request):
@@ -213,4 +230,8 @@ enum HelperMessage {
   }
 }
 
-let helperVersion = "1.0.0"
+/// What this helper can do beyond the protocol, which an older Kettu ignores. `wholeText`: it draws
+/// a request's whole text and lets it be allowed only once all of it was on screen.
+let helperFeatures = ["wholeText"]
+
+let helperVersion = "1.1.0"
