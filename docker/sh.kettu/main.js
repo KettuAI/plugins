@@ -82,10 +82,11 @@ const words =
 
 /** Docker cannot be asked at all, which a page shows in place of what it would. */
 class NoDocker extends Error {
-  /** @param {'stopped' | 'missing' | 'denied'} kind */
-  constructor(kind) {
+  /** @param {'stopped' | 'missing' | 'denied'} kind @param {string} [hint] */
+  constructor(kind, hint = '') {
     super(kind)
     this.kind = kind
+    this.hint = hint
   }
 }
 
@@ -93,8 +94,10 @@ const REFRESH_SECONDS = 5
 /** A reading of what the containers use takes Docker about two seconds. */
 const USE_FOR_MS = 4000
 const SIZES_FOR_MS = 60_000
+const APPS_FOR_MS = 60_000
 const ID = /^[a-f0-9]{12,64}$/
 const VOLUME = /^[a-zA-Z0-9][\w.-]*$/
+const LAUNCHABLE = new Set(['Docker', 'OrbStack', 'Rancher Desktop'])
 
 // ---- Docker's program
 
@@ -125,8 +128,8 @@ async function ask(args, timeoutMs = 25_000) {
     if (!chosen) program = command
     if (answer.exitCode !== 0) {
       const said = answer.stderr
-      if (/permission denied/i.test(said) && /sock|daemon|api/i.test(said)) throw new NoDocker('denied')
-      if (/cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|docker desktop is not running|error during connect|connection refused|dial unix/i.test(said)) throw new NoDocker('stopped')
+      if (/permission denied/i.test(said) && /sock|daemon|api/i.test(said)) throw new NoDocker('denied', said)
+      if (/cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|docker desktop is not running|error during connect|connection refused|dial unix/i.test(said)) throw new NoDocker('stopped', said)
     }
     return answer
   }
@@ -151,6 +154,39 @@ const jsonLines = (text) =>
       return []
     }
   })
+
+/** @type {{ at: number, apps: string[] } | null} */
+let desktopApps = null
+/** On macOS, checks which desktop Docker apps are installed so a stopped page can offer to open one. */
+async function findDesktopApps() {
+  if (desktopApps && Date.now() - desktopApps.at < APPS_FOR_MS) return desktopApps.apps
+  /** @type {string[]} */
+  const found = []
+  for (const app of ['Docker', 'OrbStack', 'Rancher Desktop']) {
+    try {
+      const res = await kettu.call('process.run', { command: '/usr/bin/open', args: ['-Ra', app], timeoutMs: 3000 })
+      if (res.exitCode === 0) found.push(app)
+    } catch {
+      // Not macOS or /usr/bin/open unavailable.
+      break
+    }
+  }
+  desktopApps = { at: Date.now(), apps: found }
+  return found
+}
+
+/** @type {{ at: number, context: string, version: string } | null} */
+let engineMeta = null
+/** Reads the current Docker context name and server version when available. */
+async function readEngineMeta() {
+  if (engineMeta && Date.now() - engineMeta.at < 30_000) return engineMeta
+  const [ctx, ver] = await Promise.all([
+    ask(['context', 'show'], 4000).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => ''),
+    ask(['version', '--format', '{{.Server.Version}}'], 4000).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => ''),
+  ])
+  engineMeta = { at: Date.now(), context: ctx, version: ver }
+  return engineMeta
+}
 
 /** What compose wrote on a container; `with` because one may have no labels at all. @param {string} name */
 const label = (name) => `{{with .Config.Labels}}{{json (index . "com.docker.compose.${name}")}}{{else}}""{{end}}`
@@ -218,21 +254,25 @@ function measure() {
   measuring = docker(['stats', '--no-stream', '--no-trunc', '--format', '{{json .}}'])
     .then(async (text) => {
       const first = use === null
-      use = {
-        at: Date.now(),
-        use: new Map(
-          jsonLines(text).map(({ ID: id, Container: other, CPUPerc = '', MemUsage = '', NetIO = '', BlockIO = '' }) => {
-            const [memory = '', limit = ''] = MemUsage.split('/')
-            return [String(id ?? other), { cpu: parseFloat(CPUPerc) || 0, memory: bytes(memory), limit: bytes(limit), net: NetIO, disk: BlockIO }]
-          }),
-        ),
-      }
-      if (first) for (const view of ['containers', 'container']) await kettu.call('views.refresh', { view })
+      const map = new Map(
+        jsonLines(text).map(({ ID: id, Container: other, CPUPerc = '', MemUsage = '', NetIO = '', BlockIO = '' }) => {
+          const [memory = '', limit = ''] = MemUsage.split('/')
+          return [String(id ?? other), { cpu: parseFloat(CPUPerc) || 0, memory: bytes(memory), limit: bytes(limit), net: NetIO, disk: BlockIO }]
+        }),
+      )
+      use = { at: Date.now(), use: map }
+      if (first) for (const view of ['overview', 'container']) await kettu.call('views.refresh', { view }).catch(() => {})
+      await kettu.call('ui.postMessage', { type: 'stats', use: Object.fromEntries(map) }, { view: 'containers' }).catch(() => {})
     })
     .catch(() => {})
     .then(() => {
       measuring = null
     })
+}
+
+/** @param {number | null} running */
+function syncBadge(running) {
+  kettu.call('ui.setBadge', 'containers', running && running > 0 ? running : null).catch(() => {})
 }
 
 // ---- What a container is called and how it is doing
@@ -295,6 +335,7 @@ function switches(container, say) {
 function trouble(error, locale) {
   const say = words(locale)
   if (!(error instanceof NoDocker)) throw new Error(say('failed', { why: error instanceof Error ? error.message : String(error) }))
+  syncBadge(null)
   return {
     refreshSeconds: REFRESH_SECONDS,
     blocks: [
@@ -309,13 +350,15 @@ function trouble(error, locale) {
   }
 }
 
-// ---- Pages
+// ---- Fallback block pages (mobile & non-custom clients)
 
 /** @param {string} locale */
 async function overview(locale) {
   const say = words(locale)
   const all = await containers()
   measure()
+  const running = all.filter(({ status }) => status === 'running')
+  syncBadge(running.length)
   if (all.length === 0) {
     return {
       refreshSeconds: REFRESH_SECONDS,
@@ -324,7 +367,6 @@ async function overview(locale) {
       ],
     }
   }
-  const running = all.filter(({ status }) => status === 'running')
   const known = running.flatMap(({ id }) => use?.use.get(id) ?? [])
   const sum = (/** @type {'cpu' | 'memory'} */ key) => known.reduce((total, one) => total + one[key], 0)
   const projects = [...new Set(all.map(({ project }) => project))]
@@ -380,7 +422,7 @@ async function details(id, locale) {
   const say = words(locale)
   const container = await containerOf(id)
   if (!container) {
-    return { blocks: [/** @type {Block} */ ({ type: 'empty', icon: 'database', title: say('gone'), actions: [{ id: 'back', label: say('back'), open: { view: 'containers' } }] })] }
+    return { blocks: [/** @type {Block} */ ({ type: 'empty', icon: 'database', title: say('gone'), actions: [{ id: 'back', label: say('back'), open: { view: 'overview' } }] })] }
   }
   measure()
   const [lines, others] = await Promise.all([logOf(container.id, 40), container.project ? containers() : []])
@@ -460,33 +502,97 @@ function addUp() {
   docker(['system', 'df', '--format', '{{json .}}'], 180_000)
     .then((text) => (sizes = { at: Date.now(), rows: jsonLines(text) }))
     .catch(() => {})
-    .then(() => {
+    .then(async () => {
       adding = false
-      return kettu.call('views.refresh', { view: 'storage' })
+      await kettu.call('views.refresh', { view: 'storage' }).catch(() => {})
+      await kettu.call('ui.postMessage', { type: 'df', df: formatDf(sizes?.rows ?? null), loading: false }, { view: 'containers' }).catch(() => {})
     })
     .catch(() => {})
+}
+
+/** @param {any[] | null} rows */
+function formatDf(rows) {
+  if (!rows) return null
+  const pick = (/** @type {string} */ type) => {
+    const row = rows.find(({ Type }) => Type === type)
+    if (!row) return { size: 0, reclaimable: 0, count: 0, active: 0 }
+    return {
+      size: bytes(String(row.Size ?? '0')),
+      reclaimable: bytes(String(row.Reclaimable ?? '').replace(/\s*\(.*$/, '')),
+      count: Number(row.TotalCount ?? 0) || 0,
+      active: Number(row.Active ?? 0) || 0,
+    }
+  }
+  return {
+    images: pick('Images'),
+    containers: pick('Containers'),
+    volumes: pick('Local Volumes'),
+    cache: pick('Build Cache'),
+  }
+}
+
+/** Reads images, volumes and stopped-container counts for both block and custom storage views. @param {Container[]} [knownContainers] */
+async function readStorage(knownContainers) {
+  const list = ['image', 'ls', '--no-trunc', '--format', '{{json .}}']
+  const [listed, nameless, rawVolumes, all] = await Promise.all([
+    docker(list).then(jsonLines),
+    // Docker lists these by itself up to version 28 and leaves them out since.
+    docker([...list, '--filter', 'dangling=true']).then(jsonLines),
+    docker(['volume', 'ls', '--format', '{{json .}}']).then(jsonLines),
+    knownContainers ? Promise.resolve(knownContainers) : containers(),
+  ])
+  addUp()
+  const usersOf = (/** @type {(container: Container) => boolean} */ uses) => all.filter(uses).map((container) => ({ id: container.id, name: container.name, title: titleOf(container) }))
+  const stopped = all.filter(({ status }) => status === 'exited' || status === 'created' || status === 'dead')
+  const merged = [...listed.filter(({ ID: id }) => !nameless.some((image) => image.ID === id)), ...nameless]
+  const images = merged
+    .map((image) => {
+      const id = String(image.ID ?? '')
+      const repo = String(image.Repository ?? '<none>')
+      const tag = String(image.Tag ?? '<none>')
+      const named = repo !== '<none>'
+      const name = named ? `${repo}${tag === '<none>' ? '' : `:${tag}`}` : ''
+      const amount = bytes(String(image.Size ?? '0'))
+      const created = timeOf(String(image.CreatedAt ?? '').replace(/^(\S+) (\S+) ([+-]\d{2})(\d{2}).*$/, '$1T$2$3:$4'))
+      const users = usersOf(({ imageId }) => imageId === id)
+      return {
+        rowId: `${id} ${named && tag !== '<none>' ? name : ''}`,
+        id,
+        shortId: id.replace('sha256:', '').slice(0, 12),
+        repo: named ? repo : '',
+        tag: tag !== '<none>' ? tag : '',
+        name,
+        dangling: !named,
+        size: amount,
+        created,
+        users,
+      }
+    })
+    .sort((a, b) => b.size - a.size)
+  const volumes = rawVolumes.slice(0, 500).map(({ Name, Driver }) => {
+    const name = String(Name ?? '')
+    const users = usersOf(({ mounts }) => (mounts ?? []).some((mount) => mount.Name === name))
+    return { name, driver: String(Driver ?? 'local'), users }
+  })
+  return {
+    images: images.slice(0, 500),
+    volumes,
+    danglingCount: nameless.length,
+    stoppedCount: stopped.length,
+    df: formatDf(sizes?.rows ?? null),
+    dfLoading: adding,
+  }
 }
 
 /** @param {string} locale */
 async function storage(locale) {
   const say = words(locale)
-  const list = ['image', 'ls', '--no-trunc', '--format', '{{json .}}']
-  const [listed, nameless, volumes, all] = await Promise.all([
-    docker(list).then(jsonLines),
-    // Docker lists these by itself up to version 28 and leaves them out since.
-    docker([...list, '--filter', 'dangling=true']).then(jsonLines),
-    docker(['volume', 'ls', '--format', '{{json .}}']).then(jsonLines),
-    containers(),
-  ])
-  addUp()
+  const data = await readStorage()
   const tile = (/** @type {string} */ type, /** @type {string} */ label) => {
     const row = sizes?.rows.find(({ Type }) => Type === type)
     const free = bytes(String(row?.Reclaimable ?? '').replace(/\s*\(.*$/, ''))
     return { label, value: row ? bytes(String(row.Size)) : '—', format: /** @type {const} */ ('bytes'), note: !row ? say('reading') : free > 0 ? say('unusedShare', { size: size(free) }) : say('count', { count: row.TotalCount }) }
   }
-  const usersOf = (/** @type {(container: Container) => boolean} */ uses) => all.filter(uses).map((container) => container.name)
-  const stopped = all.filter(({ status }) => status === 'exited' || status === 'created' || status === 'dead')
-  const images = [...listed.filter(({ ID: id }) => !nameless.some((image) => image.ID === id)), ...nameless]
   /** @type {Block[]} */
   const blocks = [
     { type: 'stats', items: [tile('Images', say('images')), tile('Containers', say('containers')), tile('Local Volumes', say('volumeList')), tile('Build Cache', say('buildCache'))] },
@@ -494,9 +600,9 @@ async function storage(locale) {
     {
       type: 'buttons',
       actions: [
-        { id: 'clean-images', label: say('cleanDangling'), description: say('cleanDanglingText'), destructive: true, confirm: say('confirmDangling'), disabled: nameless.length === 0 },
+        { id: 'clean-images', label: say('cleanDangling'), description: say('cleanDanglingText'), destructive: true, confirm: say('confirmDangling'), disabled: data.danglingCount === 0 },
         { id: 'clean-cache', label: say('cleanCache'), description: say('cleanCacheText'), destructive: true, confirm: say('confirmCache') },
-        { id: 'clean-containers', label: say('cleanStopped'), description: say('cleanStoppedText', { count: stopped.length }), destructive: true, confirm: say('confirmStopped', { count: stopped.length }), disabled: stopped.length === 0 },
+        { id: 'clean-containers', label: say('cleanStopped'), description: say('cleanStoppedText', { count: data.stoppedCount }), destructive: true, confirm: say('confirmStopped', { count: data.stoppedCount }), disabled: data.stoppedCount === 0 },
       ],
     },
     {
@@ -510,20 +616,14 @@ async function storage(locale) {
         { key: 'used', label: say('usedBy') },
       ],
       sort: { column: 'size', descending: true },
-      rows: images
-        .map((image) => ({ ...image, bytes: bytes(String(image.Size)) }))
-        .sort((a, b) => b.bytes - a.bytes)
-        .slice(0, 500)
-        .map(({ ID: id, Repository, Tag, CreatedAt, bytes: amount }) => {
-          const named = Repository !== '<none>'
-          const name = named ? `${Repository}${Tag === '<none>' ? '' : `:${Tag}`}` : say('untagged')
-          const users = usersOf(({ imageId }) => imageId === id)
-          return {
-            id: `${id} ${named && Tag !== '<none>' ? name : ''}`,
-            cells: { name: { value: name, note: String(id).replace('sha256:', '').slice(0, 12) }, size: amount, created: timeOf(String(CreatedAt).replace(/^(\S+) (\S+) ([+-]\d{2})(\d{2}).*$/, '$1T$2$3:$4')), used: users.slice(0, 3).join(', ') },
-            actions: [{ id: 'remove-image', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmImage', { name }), disabled: users.length > 0, ...(users.length ? { description: say('inUse') } : {}) }],
-          }
-        }),
+      rows: data.images.map((image) => {
+        const display = image.name || say('untagged')
+        return {
+          id: image.rowId,
+          cells: { name: { value: display, note: image.shortId }, size: image.size, created: image.created, used: image.users.map((u) => u.name).slice(0, 3).join(', ') },
+          actions: [{ id: 'remove-image', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmImage', { name: display }), disabled: image.users.length > 0, ...(image.users.length ? { description: say('inUse') } : {}) }],
+        }
+      }),
       empty: { title: say('noImages') },
     },
     {
@@ -534,18 +634,102 @@ async function storage(locale) {
         { key: 'name', label: say('fullName'), sortable: true, mono: true },
         { key: 'used', label: say('usedBy') },
       ],
-      rows: volumes.slice(0, 500).map(({ Name }) => {
-        const users = usersOf(({ mounts }) => (mounts ?? []).some((mount) => mount.Name === Name))
-        return {
-          id: Name,
-          cells: { name: Name, used: users.slice(0, 3).join(', ') },
-          actions: [{ id: 'remove-volume', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmVolume', { name: Name }), disabled: users.length > 0, ...(users.length ? { description: say('inUse') } : {}) }],
-        }
-      }),
+      rows: data.volumes.map((volume) => ({
+        id: volume.name,
+        cells: { name: volume.name, used: volume.users.map((u) => u.name).slice(0, 3).join(', ') },
+        actions: [{ id: 'remove-volume', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmVolume', { name: volume.name }), disabled: volume.users.length > 0, ...(volume.users.length ? { description: say('inUse') } : {}) }],
+      })),
       empty: { title: say('noVolumes') },
     },
   ]
   return { scope: [say('storage')], blocks }
+}
+
+// ---- Custom workbench snapshot
+
+/** Serializes a container for the high-fidelity custom workbench UI. @param {Container} container @param {Say} say */
+function serializeContainer(container, say) {
+  const { open, inside } = portsOf(container)
+  const web = new Set(pagesOf(container).map(({ port }) => port))
+  const used = container.status === 'running' ? (use?.use.get(container.id) ?? null) : null
+  return {
+    id: container.id,
+    shortId: container.id.slice(0, 12),
+    name: container.name,
+    title: titleOf(container),
+    image: container.image.replace(/@sha256:.*$/, ''),
+    imageId: container.imageId,
+    status: container.status,
+    exit: container.exit,
+    oom: container.oom,
+    health: container.health,
+    state: stateOf(container, say),
+    project: container.project,
+    service: container.service,
+    folder: container.folder,
+    started: timeOf(container.started),
+    finished: timeOf(container.finished),
+    restarts: container.restarts,
+    ports: open.map(({ port, to }) => ({ port, to, web: web.has(port) })),
+    insidePorts: inside,
+    mounts: (container.mounts ?? []).slice(0, 16).map(({ Type, Name, Source, Destination }) => ({
+      type: Type,
+      name: Name ?? '',
+      source: Source,
+      destination: Destination,
+    })),
+    use: used,
+  }
+}
+
+/** @param {string} frame @param {string} locale @param {boolean} [wantStorage] */
+async function sendSnapshot(frame, locale, wantStorage = false) {
+  const reply = (/** @type {object} */ message) => kettu.call('ui.postMessage', /** @type {any} */ (message), { frame }).catch(() => 0)
+  const say = words(locale)
+  try {
+    const [all, meta] = await Promise.all([containers(), readEngineMeta()])
+    measure()
+    const runningCount = all.filter(({ status }) => status === 'running').length
+    syncBadge(runningCount)
+    const payload = {
+      type: 'snapshot',
+      engine: {
+        status: 'running',
+        context: meta.context || 'default',
+        version: meta.version,
+      },
+      containers: all.slice(0, 1000).map((c) => serializeContainer(c, say)),
+      use: use ? Object.fromEntries(use.use) : {},
+      df: formatDf(sizes?.rows ?? null),
+      dfLoading: adding,
+    }
+    await reply(payload)
+    if (wantStorage) {
+      const st = await readStorage(all)
+      await reply({ type: 'storage', ...st })
+    }
+  } catch (error) {
+    if (error instanceof NoDocker) {
+      syncBadge(null)
+      const [apps, ctx] = await Promise.all([
+        error.kind === 'stopped' ? findDesktopApps() : Promise.resolve([]),
+        error.kind === 'stopped' ? ask(['context', 'show'], 2500).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => '') : Promise.resolve(''),
+      ])
+      const hintContext = ctx || (/orbstack/i.test(error.hint) ? 'orbstack' : /rancher/i.test(error.hint) ? 'rancher-desktop' : /docker\.raw\.sock|desktop/i.test(error.hint) ? 'desktop-linux' : '')
+      await reply({
+        type: 'status',
+        kind: error.kind,
+        context: hintContext,
+        apps,
+        program: program ?? '',
+      })
+      return
+    }
+    await reply({
+      type: 'error',
+      text: say('failed', { why: error instanceof Error ? error.message : String(error) }),
+    })
+  }
 }
 
 // ---- Logs
@@ -566,7 +750,7 @@ async function logOf(id, count, most = 45_000) {
   return plain(lines.slice(-count).map((line) => line.slice(line.indexOf(' ') + 1)).join('\n')).slice(-most)
 }
 
-/** The logs that pages follow, by the program that reads each. @type {Map<string, { frame: string, seen: number, container: string, locale: string, rest: Record<string, string> }>} */
+/** The logs that pages follow, by the program that reads each. @type {Map<string, { frame: string, prefix: string, seen: number, container: string, locale: string, rest: Record<string, string> }>} */
 const followed = new Map()
 /** A page says every while that it is still there; a program without one has nobody to read for. */
 const SILENT_MS = 50_000
@@ -585,24 +769,28 @@ function stopFollowing(id) {
   followed.delete(id)
   kettu.call('process.kill', { id }).catch(() => {})
 }
-
-/** @param {string} frame @param {unknown} id @param {string} locale */
-async function follow(frame, id, locale) {
+/** @param {string} frame */
+function stopFrameLogs(frame) {
   for (const [other, one] of followed) if (one.frame === frame) stopFollowing(other)
+}
+
+/** @param {string} frame @param {unknown} id @param {string} locale @param {string} [prefix] */
+async function follow(frame, id, locale, prefix = '') {
+  stopFrameLogs(frame)
   const say = words(locale)
   const reply = (/** @type {object} */ message) => kettu.call('ui.postMessage', /** @type {any} */ (message), { frame })
   try {
     const container = await containerOf(id)
-    if (!container) return void (await reply({ type: 'error', text: say('gone') }))
-    await reply({ type: 'open', name: titleOf(container), state: stateOf(container, say) })
+    if (!container) return void (await reply({ type: `${prefix}error`, text: say('gone') }))
+    await reply({ type: `${prefix}open`, id: container.id, name: titleOf(container), state: stateOf(container, say) })
     const { id: reader } = await kettu.call('process.start', {
       command: (await chosenProgram()) || String(program),
       args: ['logs', '--timestamps', '--follow', '--tail', '1000', container.id],
     })
-    followed.set(reader, { frame, seen: Date.now(), container: container.id, locale, rest: { stdout: '', stderr: '' } })
+    followed.set(reader, { frame, prefix, seen: Date.now(), container: container.id, locale, rest: { stdout: '', stderr: '' } })
     watch()
   } catch (error) {
-    await reply({ type: 'error', text: error instanceof NoDocker ? say(error.kind) : say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+    await reply({ type: `${prefix}error`, text: error instanceof NoDocker ? say(error.kind) : say('failed', { why: error instanceof Error ? error.message : String(error) }) })
   }
 }
 
@@ -612,30 +800,122 @@ kettu.on('process.output', async ({ id, stream, text }) => {
   const lines = (log.rest[stream] + text).split('\n')
   log.rest[stream] = lines.pop() ?? ''
   if (lines.length === 0) return
-  const pages = await kettu.call('ui.postMessage', { type: 'lines', stream, text: lines.join('\n') }, { frame: log.frame }).catch(() => 1)
+  const pages = await kettu.call('ui.postMessage', { type: `${log.prefix}lines`, id: log.container, stream, text: lines.join('\n') }, { frame: log.frame }).catch(() => 1)
   if (pages === 0) stopFollowing(id)
 })
 kettu.on('process.exit', async ({ id }) => {
   const log = followed.get(id)
   followed.delete(id)
   if (!log) return
-  for (const [stream, text] of Object.entries(log.rest)) if (text) await kettu.call('ui.postMessage', { type: 'lines', stream, text }, { frame: log.frame }).catch(() => 0)
+  for (const [stream, text] of Object.entries(log.rest)) if (text) await kettu.call('ui.postMessage', { type: `${log.prefix}lines`, id: log.container, stream, text }, { frame: log.frame }).catch(() => 0)
   const say = words(log.locale)
   const container = await containerOf(log.container).catch(() => null)
-  await kettu.call('ui.postMessage', { type: 'end', state: container ? stateOf(container, say) : { text: say('gone'), tone: 'neutral' } }, { frame: log.frame }).catch(() => 0)
-})
-kettu.on('ui.message', async ({ view, frame, message, params, locale }) => {
-  if (view !== 'logs') return
-  const { type } = /** @type {{ type?: string }} */ (message ?? {})
-  if (type === 'open') return follow(frame, params?.id, locale)
-  if (type === 'here') for (const log of followed.values()) if (log.frame === frame) log.seen = Date.now()
+  await kettu.call('ui.postMessage', { type: `${log.prefix}end`, id: log.container, state: container ? stateOf(container, say) : { text: say('gone'), tone: 'neutral' } }, { frame: log.frame }).catch(() => 0)
 })
 
-// ---- What the user does
+kettu.on('ui.message', async ({ view, frame, message, params, locale }) => {
+  const msg = /** @type {Record<string, any>} */ (message ?? {})
+  if (view === 'logs') {
+    if (msg.type === 'open') return follow(frame, params?.id, locale)
+    if (msg.type === 'here') for (const log of followed.values()) if (log.frame === frame) log.seen = Date.now()
+    return
+  }
+  if (view !== 'containers') return
+  const reply = (/** @type {object} */ payload) => kettu.call('ui.postMessage', /** @type {any} */ (payload), { frame }).catch(() => 0)
+  const say = words(locale)
+  if (msg.type === 'init' || msg.type === 'refresh') {
+    await sendSnapshot(frame, locale, Boolean(msg.wantStorage))
+    return
+  }
+  if (msg.type === 'storage') {
+    try {
+      const st = await readStorage()
+      await reply({ type: 'storage', ...st })
+    } catch (error) {
+      if (error instanceof NoDocker) return void (await sendSnapshot(frame, locale, false))
+      await reply({ type: 'toast', tone: 'danger', text: say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+    }
+    return
+  }
+  if (msg.type === 'follow') {
+    await follow(frame, msg.id, locale, 'log-')
+    return
+  }
+  if (msg.type === 'unfollow') {
+    stopFrameLogs(frame)
+    return
+  }
+  if (msg.type === 'here') {
+    for (const log of followed.values()) if (log.frame === frame) log.seen = Date.now()
+    return
+  }
+  if (msg.type === 'guide') {
+    await kettu.call('system.open', 'https://docs.docker.com/get-started/get-docker/').catch(() => {})
+    return
+  }
+  if (msg.type === 'launch') {
+    const app = String(msg.app ?? '')
+    if (!LAUNCHABLE.has(app)) return
+    try {
+      await kettu.call('process.run', { command: '/usr/bin/open', args: ['-a', app], timeoutMs: 8000 })
+      await reply({ type: 'launching', app })
+    } catch (error) {
+      await reply({ type: 'toast', tone: 'danger', text: say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+    }
+    return
+  }
+  if (msg.type === 'openPort') {
+    const container = await containerOf(msg.id).catch(() => null)
+    const port = Number(msg.port)
+    if (container && portsOf(container).open.some((one) => one.port === port)) {
+      await kettu.call('system.open', `http://localhost:${port}`).catch(() => {})
+    }
+    return
+  }
+  if (msg.type === 'act') {
+    const action = String(msg.action ?? '')
+    const isStorage = ['clean-images', 'clean-cache', 'clean-containers', 'remove-image', 'remove-volume'].includes(action)
+    try {
+      let result
+      if (['all-start', 'all-restart', 'all-stop'].includes(action) && typeof msg.project === 'string' && msg.project) {
+        const command = action.slice('all-'.length)
+        const own = (await containers()).filter(({ project, status }) => project === msg.project && (command !== 'stop' || status !== 'exited'))
+        if (own.length > 0) {
+          await docker([command, ...own.map(({ id }) => id)], 110_000)
+          use = null
+          result = { notice: say(/** @type {Word} */ (`done_${command}`), { name: msg.project }) }
+        }
+      } else {
+        result = await act({
+          view: isStorage ? 'storage' : 'containers',
+          action,
+          row: typeof msg.row === 'string' ? msg.row : typeof msg.id === 'string' ? msg.id : undefined,
+          params: typeof msg.id === 'string' ? { id: msg.id } : {},
+          locale,
+        })
+      }
+      if (result && 'error' in result && result.error) {
+        await reply({ type: 'toast', tone: 'danger', text: result.error })
+      } else if (result && 'notice' in result && result.notice) {
+        await reply({ type: 'toast', tone: 'success', text: result.notice })
+      }
+      if (action === 'rm') stopFrameLogs(frame)
+      await sendSnapshot(frame, locale, isStorage || Boolean(msg.wantStorage))
+    } catch (error) {
+      await reply({
+        type: 'toast',
+        tone: 'danger',
+        text: error instanceof NoDocker ? say(error.kind) : say('refused', { why: error instanceof Error ? error.message : String(error) }),
+      })
+    }
+  }
+})
+
+// ---- What the user does (block views)
 
 kettu.on('view.data', async ({ view, params, locale }) => {
   try {
-    if (view === 'containers') return await overview(locale)
+    if (view === 'containers' || view === 'overview') return await overview(locale)
     if (view === 'container') return await details(params.id, locale)
     if (view === 'storage') return await storage(locale)
     if (view === 'log') {
@@ -702,7 +982,8 @@ async function act({ view, action, row, params, locale }) {
   }
   if (!['start', 'stop', 'restart', 'unpause', 'rm'].includes(action)) return
   await docker([action, container.id], 110_000)
-  return { notice: say(/** @type {Word} */ (`done_${action}`), { name: titleOf(container) }), ...(action === 'rm' ? { open: { view: 'containers' } } : {}) }
+  use = null
+  return { notice: say(/** @type {Word} */ (`done_${action}`), { name: titleOf(container) }), ...(action === 'rm' ? { open: { view: 'overview' } } : {}) }
 }
 kettu.on('view.action', async ({ view, action, row, params, locale }) => {
   const say = words(locale)
