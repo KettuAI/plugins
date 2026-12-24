@@ -38,7 +38,7 @@
 
 本仓库存放 [Kettu](https://github.com/KettuAI/Kettu) 的官方插件。一个插件就是一个独立目录，把外部服务接入 Kettu：推送审批通知到手机或群聊、在对话中直接引用 Issue、为 Agent 提供工具、在会话旁展示面板，或接入双向 Bot 渠道。安装一次，即可赋能你使用的全部编码 Agent。
 
-这些插件以 `@kettu-labs` 身份发布在 Kettu Marketplace 中，可在 Kettu 的 **Marketplace › Discover › Plugins** 中一键安装，并在 **Marketplace › Installed › Plugins** 统一管理。所有插件运行在独立的 WebAssembly 沙箱中，安装前会明确列出所需权限与可访问域名；更新时如申请更多权限，会再次征求你的同意。
+这些插件以 `@kettu-labs` 身份发布在 Kettu Marketplace 中。其中推送通知、Gitee、自动拉取、系统监控、SQLite 查看器、待办看板、预算提醒、朗读、Excalidraw 白板和额度状态栏这 10 个由 `@amigoer` 发布，在市场里显示为社区插件；它们同样由 Kettu 团队维护，源码都在本仓库。所有插件都可在 Kettu 的 **Marketplace › Discover › Plugins** 中一键安装，并在 **Marketplace › Installed › Plugins** 统一管理。所有插件运行在独立的 WebAssembly 沙箱中，安装前会明确列出所需权限与可访问域名；更新时如申请更多权限，会再次征求你的同意。
 
 <a id="官方插件"></a>
 
