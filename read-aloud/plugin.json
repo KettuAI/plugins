@@ -56,7 +56,7 @@
             "en": "The voices of this computer. Pick one for each language.",
             "zh-CN": "这台电脑上的语音，每种语言可以选一个。"
           },
-          "icon": "./sh.kettu/speaker.svg",
+          "icon": "comment",
           "page": true
         }
       ],
@@ -79,7 +79,7 @@
         {
           "id": "stop",
           "title": { "en": "Stop reading aloud", "zh-CN": "停止朗读" },
-          "icon": "./sh.kettu/speaker.svg"
+          "icon": "comment"
         }
       ]
     }

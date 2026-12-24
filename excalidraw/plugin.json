@@ -30,14 +30,14 @@
             "en": "The project's Excalidraw drawings, to open and to add to.",
             "zh-CN": "项目里的 Excalidraw 白板，可以打开，也可以新建。"
           },
-          "icon": "./sh.kettu/drawing.svg",
+          "icon": "file",
           "pane": true
         },
         {
           "id": "editor",
           "kind": "custom",
           "title": { "en": "Edit drawing", "zh-CN": "编辑白板" },
-          "icon": "./sh.kettu/drawing.svg",
+          "icon": "file",
           "entry": "./sh.kettu/ui/index.html",
           "fallback": "words"
         },
@@ -45,7 +45,7 @@
           "id": "picture",
           "kind": "custom",
           "title": { "en": "Drawing", "zh-CN": "白板" },
-          "icon": "./sh.kettu/drawing.svg",
+          "icon": "file",
           "entry": "./sh.kettu/ui/index.html",
           "fallback": "words"
         },
@@ -53,7 +53,7 @@
           "id": "words",
           "kind": "page",
           "title": { "en": "Drawing", "zh-CN": "白板" },
-          "icon": "./sh.kettu/drawing.svg"
+          "icon": "file"
         }
       ],
       "slots": [

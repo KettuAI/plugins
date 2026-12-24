@@ -45,6 +45,13 @@ const LISTENERS = {
   actions: 'action.run',
 }
 
+/** The icons Kettu has by name, as the types list them. */
+const ICONS = new Set(
+  readFileSync(path.join(ROOT, 'types', 'index.d.ts'), 'utf8')
+    .match(/export type ViewIcon =([^/]+)/)[1]
+    .match(/(?<=')[a-z-]+(?=')/g),
+)
+
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
 const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|projects\.paths|desktop\.control|usage\.read|providers\.read|files\.read|files\.write|git\.read|git\.write|workspace\.read|process\.run|system\.open|system\.notify|background|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
@@ -221,6 +228,12 @@ for (const name of NAMES) {
       if (view.pane !== undefined) assert.equal(typeof view.pane, 'boolean', `view ${view.id} pane`)
       if (view.page !== undefined) assert.equal(typeof view.page, 'boolean', `view ${view.id} page`)
       assert.ok(!(view.pane && view.page), `view ${view.id} cannot be both pane and page`)
+    }
+    // Only a slot takes a file as its icon: a view or an action with one shows none.
+    for (const group of ['views', 'actions', 'mentions', 'links']) {
+      for (const item of entry[group] ?? []) {
+        if (item.icon !== undefined) assert.ok(ICONS.has(item.icon), `${group} ${item.id}: icon ${item.icon}`)
+      }
     }
   })
 
