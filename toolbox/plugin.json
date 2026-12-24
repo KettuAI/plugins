@@ -1,0 +1,102 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "toolbox",
+  "version": "1.0.0",
+  "description": "Format, decode, convert and compare on your computer",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/toolbox",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "json",
+    "base64",
+    "jwt",
+    "timestamp",
+    "regex",
+    "uuid",
+    "cron",
+    "diff"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": {
+        "en": "Toolbox",
+        "zh-CN": "工具箱"
+      },
+      "description": {
+        "en": "Format, decode, convert and compare on your computer",
+        "zh-CN": "在本机完成格式化、解码、换算和对比"
+      },
+      "script": "./sh.kettu/ui/main.js",
+      "api": 1,
+      "permissions": [],
+      "views": [
+        {
+          "id": "toolbox",
+          "kind": "custom",
+          "title": {
+            "en": "Toolbox",
+            "zh-CN": "工具箱"
+          },
+          "description": {
+            "en": "JSON, encodings, tokens, times, expressions and more.",
+            "zh-CN": "JSON、编码、令牌、时间、正则表达式等。"
+          },
+          "icon": "tool",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "simple",
+          "pane": true
+        },
+        {
+          "id": "simple",
+          "kind": "page",
+          "title": {
+            "en": "Toolbox",
+            "zh-CN": "工具箱"
+          },
+          "icon": "tool"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "page",
+          "title": {
+            "en": "Toolbox",
+            "zh-CN": "工具箱"
+          },
+          "icon": "tool",
+          "view": "toolbox"
+        },
+        {
+          "slot": "message.action",
+          "id": "selection",
+          "title": {
+            "en": "Open in Toolbox",
+            "zh-CN": "用工具箱打开"
+          },
+          "icon": "tool",
+          "when": {
+            "on": [
+              "selection"
+            ]
+          }
+        },
+        {
+          "slot": "search.source",
+          "id": "find",
+          "title": {
+            "en": "Toolbox",
+            "zh-CN": "工具箱"
+          },
+          "icon": "tool"
+        }
+      ]
+    }
+  }
+}
