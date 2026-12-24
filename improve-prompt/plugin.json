@@ -1,0 +1,97 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "improve-prompt",
+  "version": "1.0.0",
+  "description": "Turns a rough draft into a clear prompt with real file names",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/improve-prompt",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["prompt", "draft", "composer", "writing"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Improve prompt", "zh-CN": "优化提示词" },
+      "description": {
+        "en": "Turns a rough draft into a clear prompt with real file names",
+        "zh-CN": "把随手写的草稿改成清楚的提示词，带上真实的文件名"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["models.ask", "providers.read", "files.read", "git.read", "workspace.read", "sessions.summary"],
+      "settings": [
+        {
+          "key": "how",
+          "type": "select",
+          "default": "complete",
+          "title": { "en": "How much to change", "zh-CN": "改动程度" },
+          "description": {
+            "en": "Neither one adds wishes of its own.",
+            "zh-CN": "两种方式都不会替你增加要求。"
+          },
+          "options": [
+            { "value": "complete", "title": { "en": "Complete it: the goal, where to look and how to check", "zh-CN": "补充完整：目标、相关文件和检查方式" } },
+            { "value": "clear", "title": { "en": "Only word it more clearly", "zh-CN": "只把话说清楚" } }
+          ]
+        },
+        {
+          "key": "project",
+          "type": "boolean",
+          "default": true,
+          "title": { "en": "Look at the project", "zh-CN": "参考项目信息" },
+          "description": {
+            "en": "Gives the model file names, the branch, changed files and the names of scripts. What is in the files is not sent.",
+            "zh-CN": "把文件名、分支、改动的文件和脚本名称提供给模型，不会发送文件内容。"
+          }
+        },
+        {
+          "key": "wishes",
+          "type": "text",
+          "title": { "en": "Your own rules", "zh-CN": "自定义要求" },
+          "description": {
+            "en": "What every prompt should keep to, such as: always write in English.",
+            "zh-CN": "每条提示词都要遵守的要求，例如：始终用英文书写。"
+          }
+        }
+      ],
+      "slots": [
+        {
+          "slot": "composer.action",
+          "id": "draft",
+          "title": { "en": "Improve the prompt", "zh-CN": "优化提示词" },
+          "description": {
+            "en": "Puts a clearer version in place of what you typed. Undo takes it back.",
+            "zh-CN": "用更清楚的写法替换已输入的内容，撤销即可恢复。"
+          },
+          "icon": "./sh.kettu/improve.svg"
+        }
+      ],
+      "views": [
+        {
+          "id": "improve",
+          "kind": "page",
+          "title": { "en": "Improve prompt", "zh-CN": "优化提示词" },
+          "description": { "en": "Improved prompts and what they were.", "zh-CN": "优化后的提示词和原来的草稿。" },
+          "icon": "sparkles",
+          "pane": true
+        },
+        {
+          "id": "prompt",
+          "kind": "page",
+          "title": { "en": "Improved prompt", "zh-CN": "优化后的提示词" },
+          "icon": "sparkles"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open Improve prompt", "zh-CN": "打开优化提示词" },
+          "description": { "en": "Improve a draft, or read earlier ones.", "zh-CN": "优化一段草稿，或查看以前的结果。" },
+          "icon": "sparkles"
+        }
+      ]
+    }
+  }
+}
