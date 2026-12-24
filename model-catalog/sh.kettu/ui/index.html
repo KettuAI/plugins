@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <button id="back" class="button icon" type="button" hidden></button>
+      <strong id="title" class="title" hidden></strong>
+      <input id="find" class="field find" type="search" spellcheck="false" autocomplete="off" />
+      <select id="maker" class="field"></select>
+      <select id="kind" class="field"></select>
+      <select id="sort" class="field"></select>
+    </header>
+    <div id="needs" class="needs" role="group"></div>
+    <div id="note" class="note" role="status" hidden></div>
+    <div id="head" class="row head" hidden></div>
+    <div id="list" class="list" hidden>
+      <div id="space" class="space"><div id="rows" class="rows" role="list"></div></div>
+    </div>
+    <div id="state" class="state"></div>
+    <main id="page" class="page" hidden></main>
+    <div id="chosen" class="chosen" hidden></div>
+    <footer id="foot" class="foot" hidden></footer>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,138 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "model-catalog",
+  "version": "1.0.0",
+  "description": "Find and compare models by price, context and abilities",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/model-catalog",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["models", "prices", "context", "compare", "providers"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Model catalog", "zh-CN": "模型目录" },
+      "description": { "en": "Find and compare models by price, context and abilities", "zh-CN": "查找和对比各家模型的价格、上下文和能力" },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["network:models.dev", "tools"],
+      "tools": [
+        {
+          "name": "find_models",
+          "description": "Finds current AI models of all makers with their price, context size, abilities and release date, from the public list of models.dev. Use it before choosing a model or writing a model ID into code or settings: models released lately are not in your own knowledge.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Words from the name, the maker or the ID, such as claude opus. All models when left out."
+              },
+              "needs": {
+                "type": "string",
+                "description": "What it must do, separated by commas: reasoning, tools, images, pdf, audio, video, open weights."
+              },
+              "min_context": {
+                "type": "integer",
+                "description": "The least context size, in tokens.",
+                "minimum": 0
+              },
+              "max_input_price": {
+                "type": "number",
+                "description": "The most it may cost, in US dollars for a million input tokens.",
+                "minimum": 0
+              },
+              "max_output_price": {
+                "type": "number",
+                "description": "The most it may cost, in US dollars for a million output tokens.",
+                "minimum": 0
+              },
+              "provider": {
+                "type": "string",
+                "description": "Only models this provider has, such as openrouter or amazon-bedrock, with its own prices and model IDs."
+              },
+              "kind": {
+                "type": "string",
+                "description": "What the model is for; chat by default.",
+                "enum": ["chat", "image", "video", "embedding", "speech", "transcription", "reranking", "realtime"]
+              },
+              "sort": {
+                "type": "string",
+                "description": "newest by default; cheapest puts what is free after what is paid for.",
+                "enum": ["newest", "cheapest", "context"]
+              },
+              "limit": {
+                "type": "integer",
+                "description": "How many to return (15 by default).",
+                "minimum": 1,
+                "maximum": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "model_details",
+          "description": "Everything known of one AI model: context and output size, knowledge cutoff, abilities, benchmark scores, and its price and exact model ID at each provider. IDs differ between providers, so look one up here before writing it into code.",
+          "inputSchema": {
+            "type": "object",
+            "required": ["model"],
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "The name or an ID of the model, such as Claude Opus 5.6 or anthropic/claude-opus-5-6."
+              },
+              "provider": {
+                "type": "string",
+                "description": "Only the prices and IDs of this provider, such as openrouter."
+              }
+            }
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "catalog",
+          "kind": "custom",
+          "title": { "en": "Model catalog", "zh-CN": "模型目录" },
+          "description": { "en": "All models with prices, context sizes and abilities.", "zh-CN": "所有模型的价格、上下文和能力。" },
+          "icon": "sparkles",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "models",
+          "pane": true
+        },
+        {
+          "id": "models",
+          "kind": "page",
+          "title": { "en": "Model catalog", "zh-CN": "模型目录" },
+          "icon": "sparkles"
+        },
+        {
+          "id": "model",
+          "kind": "page",
+          "title": { "en": "Model", "zh-CN": "模型" },
+          "icon": "sparkles"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open the model catalog", "zh-CN": "打开模型目录" },
+          "description": { "en": "Prices, context sizes and abilities of all models.", "zh-CN": "查看所有模型的价格、上下文和能力。" },
+          "icon": "sparkles"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "catalog",
+          "title": { "en": "Models", "zh-CN": "模型目录" },
+          "icon": "sparkles",
+          "view": "catalog"
+        }
+      ]
+    }
+  }
+}
