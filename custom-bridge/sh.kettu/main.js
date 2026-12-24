@@ -25,7 +25,7 @@
  * }} BridgeInbound
  * @typedef {import('../../types/index').PluginManifestBotChannelRole} Role
  * @typedef {import('../../types/index').BotOutboundFile} OutboundFile
- * @typedef {{ identity: { id: string; label: string }; roles: Role[]; takesFiles: boolean }} Health
+ * @typedef {{ identity: { id: string; label: string }; roles: Role[]; takesFiles: boolean; takesSends: boolean }} Health
  * @typedef {{
  *   id: string
  *   gen: number
@@ -48,6 +48,9 @@ const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
 const MAX_FILES = 5
 const UPLOAD_TIMEOUT_MS = 60_000
+/** The longest pause a bridge may ask for that a message waits out. */
+const RATE_LIMIT_MAX_WAIT_MS = 15_000
+const MAX_REASON_CHARS = 300
 // What Kettu takes of a role; one it would refuse is left out here, so the others still count.
 const MAX_ROLES = 24
 const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
@@ -145,11 +148,11 @@ function rolesFrom(listed) {
 
 /**
  * What the bridge says about itself in `/health`: its id and name, else its address, the roles
- * people have there and whether it takes files.
+ * people have there, and whether it takes files and messages the Bot sends of its own.
  * @param {string} endpoint @param {string} body @returns {Health}
  */
 function healthFrom(endpoint, body) {
-  /** @type {{ id?: unknown; name?: unknown; roles?: unknown; files?: unknown } | null} */
+  /** @type {{ id?: unknown; name?: unknown; roles?: unknown; files?: unknown; send?: unknown } | null} */
   let health = null
   try {
     health = JSON.parse(body)
@@ -162,6 +165,7 @@ function healthFrom(endpoint, body) {
     identity: { id: id.slice(0, 200), label: label.slice(0, 120) },
     roles: rolesFrom(health?.roles),
     takesFiles: health?.files === true,
+    takesSends: health?.send === true,
   }
 }
 
@@ -507,6 +511,50 @@ async function sendFile({ endpoint, token }, file, place) {
   if (res.status < 200 || res.status >= 300) throw new Error(`Bridge /files failed with HTTP ${res.status}`)
 }
 
+/** The bridge refused a message; `limited` when only for now. */
+class SendRefused extends Error {
+  /** @param {string} message @param {boolean} limited */
+  constructor(message, limited) {
+    super(message)
+    this.limited = limited
+  }
+}
+
+/**
+ * Posts a message the Bot sends of its own to `/send`, which says whether it arrived, and gives its
+ * id. A bridge that asks for a short pause is asked once more; one that failed in another way is
+ * not, since the message may have arrived.
+ * @param {{ endpoint: string; token: string }} bridge @param {Record<string, unknown>} message
+ * @returns {Promise<string | undefined>}
+ */
+async function postSend({ endpoint, token }, message, retry = true) {
+  const res = await kettu.call('network.fetch', `${endpoint}/send`, {
+    method: 'POST',
+    headers: authHeaders(token, true),
+    body: JSON.stringify(message),
+    timeoutMs: 15_000,
+  })
+  /** @type {{ ok?: unknown; messageId?: unknown; error?: unknown } | null} */
+  let answer = null
+  try {
+    answer = JSON.parse(res.body)
+  } catch {
+    // The status says enough.
+  }
+  const limited = res.status === 429
+  const pauseMs = Math.max(1, Number(res.headers['retry-after']) || 0) * 1000
+  if (limited && retry && pauseMs <= RATE_LIMIT_MAX_WAIT_MS) {
+    await new Promise((resolve) => setTimeout(() => resolve(undefined), pauseMs))
+    return postSend({ endpoint, token }, message, false)
+  }
+  if (res.status < 200 || res.status >= 300 || answer?.ok === false) {
+    const reason = typeof answer?.error === 'string' ? answer.error.trim().slice(0, MAX_REASON_CHARS) : ''
+    throw new SendRefused(reason || `Bridge /send failed with HTTP ${res.status}`, limited)
+  }
+  const id = answer?.messageId
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : undefined
+}
+
 /** The line that tells the chat which files are missing. @param {string[]} names */
 async function unsentLine(names) {
   const locale = await kettu.call('app.locale').catch(() => 'en')
@@ -572,5 +620,60 @@ kettu.on('botChannel.reply', async (event) => {
     // The answer itself is there, so the reply did not fail.
     if (!hasText) throw error
     console.warn(`Could not say which files are missing: ${errorMessage(error)}`)
+  }
+})
+
+kettu.on('botChannel.send', async (event) => {
+  if (event.channel !== CHANNEL) return undefined
+  if (!event.connection) return { ok: false, error: 'No bridge connection to send on' }
+  try {
+    const conn = connections.get(event.connection)
+    const bridge = conn ?? (await readConfig(event.connection))
+    if (!bridge.endpoint) return { ok: false, error: 'Missing bridge endpoint URL' }
+    const health = conn?.healthRead ? conn.health : await checkHealth(bridge.endpoint, bridge.token)
+    if (!health.takesSends) {
+      const error = 'This bridge can only answer messages: its /health does not say "send": true.'
+      return { ok: false, code: 'unsupported', error }
+    }
+
+    const { files = [], ...payload } = event.payload
+    const place = {
+      connection: event.connection,
+      botId: event.botId,
+      chatId: event.chatId,
+      threadId: event.threadId,
+    }
+    const about = {
+      type: 'send',
+      ...place,
+      isDirect: event.isDirect,
+      botName: event.botName,
+      botHandle: event.botHandle,
+    }
+    if (files.length > 0 && !health.takesFiles) {
+      payload.body = `${payload.body}\n\n${await unsentLine(files.map((file) => file.name))}`
+    }
+    const messageId = await postSend(bridge, { ...about, ...payload })
+
+    /** @type {string[]} */
+    const unsent = []
+    for (const file of health.takesFiles ? files : []) {
+      try {
+        await sendFile(bridge, file, place)
+      } catch (error) {
+        console.warn(`Could not send ${file.name} to the bridge: ${errorMessage(error)}`)
+        unsent.push(file.name)
+      }
+    }
+    if (unsent.length > 0) {
+      // The message itself is there, so it did not fail.
+      await postSend(bridge, { ...about, body: await unsentLine(unsent) }).catch((error) =>
+        console.warn(`Could not say which files are missing: ${errorMessage(error)}`),
+      )
+    }
+    return { ok: true, messageId }
+  } catch (error) {
+    const limited = error instanceof SendRefused && error.limited
+    return { ok: false, error: errorMessage(error), ...(limited ? { code: 'rate_limited' } : {}) }
   }
 })

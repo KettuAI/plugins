@@ -3,7 +3,7 @@
 const CHANNEL = 'discord'
 const DISCORD_API = 'https://discord.com/api/v10'
 const DEFAULT_GATEWAY = 'wss://gateway.discord.gg'
-const USER_AGENT = 'DiscordBot (https://kettu.sh, 1.1.0)'
+const USER_AGENT = 'DiscordBot (https://kettu.sh, 1.2.0)'
 
 // Gateway Intents: GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | DIRECT_MESSAGES (1<<12) | MESSAGE_CONTENT (1<<15)
 const GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15)
@@ -13,7 +13,7 @@ const DISCORD_MAX_CHARS = 1900
 const MAX_FENCE_CHARS = 100
 const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
-const RATE_LIMIT_MAX_WAIT_MS = 5_000
+const RATE_LIMIT_MAX_WAIT_MS = 15_000
 const CHANNEL_TTL_MS = 10 * 60_000
 
 // Kettu 宿主对单个下载文件限制为 10 MB，单条消息最多携带 5 个文件。
@@ -394,8 +394,9 @@ async function discordAnswer(token, send, allowRetry = true) {
 
   if (response.status === 429 && allowRetry) {
     const retrySec = Number(parsed.retry_after ?? response.headers['retry-after'] ?? 1)
-    const waitMs = Math.min(RATE_LIMIT_MAX_WAIT_MS, Math.max(250, Math.ceil(retrySec * 1000)))
-    if (Number.isFinite(waitMs) && waitMs > 0) {
+    const waitMs = Math.max(250, Math.ceil(retrySec * 1000))
+    // Asking again before Discord allows it only fails again.
+    if (waitMs <= RATE_LIMIT_MAX_WAIT_MS) {
       await sleep(waitMs)
       return discordAnswer(token, send, false)
     }
@@ -1077,6 +1078,38 @@ kettu.on('botChannel.reply', async (event) => {
     }
   }
 
+  await deliver(token, event, messageId)
+})
+
+kettu.on('botChannel.send', async (event) => {
+  if (event.channel !== CHANNEL) return undefined
+  if (!event.connection) return { ok: false, error: 'No Discord connection to send on' }
+  try {
+    const token = connections.get(event.connection)?.token || (await readToken(event.connection))
+    if (!token) return { ok: false, error: 'Missing Discord bot token' }
+    return { ok: true, messageId: await deliver(token, event, null) }
+  } catch (error) {
+    const limited = error instanceof DiscordError && error.status === 429
+    return { ok: false, error: errorMessage(error), ...(limited ? { code: 'rate_limited' } : {}) }
+  }
+})
+
+/**
+ * Sends a message with its files to a channel or thread and gives the id of its first part.
+ * @param {string} token
+ * @param {Pick<import('../../types/index').BotChannelSendEvent, 'chatId' | 'threadId' | 'payload'>} event
+ * @param {string | null} messageId the message it answers
+ */
+async function deliver(token, event, messageId) {
+  const targetChannelId = event.threadId || event.chatId
+  /** @type {string | undefined} */
+  let first
+  /** @param {unknown} sent */
+  const sentAs = (sent) => {
+    const id = /** @type {{ id?: string } | null} */ (sent)?.id
+    if (first === undefined && typeof id === 'string') first = id
+  }
+
   const header = event.payload.title ? `**${event.payload.title}**\n` : ''
   const footer = event.payload.meta ? `\n\n*${event.payload.meta}*` : ''
   const full = `${header}${event.payload.body}${footer}`.trim()
@@ -1091,7 +1124,7 @@ kettu.on('botChannel.reply', async (event) => {
   /** @param {string} content */
   const sendText = async (content) => {
     const path = `/channels/${encodeURIComponent(targetChannelId)}/messages`
-    await discordRequest(token, 'POST', path, { content, ...base() })
+    sentAs(await discordRequest(token, 'POST', path, { content, ...base() }))
     quotes = false
   }
 
@@ -1101,14 +1134,14 @@ kettu.on('botChannel.reply', async (event) => {
   const unsent = []
   for (const file of files) {
     try {
-      await sendAttachment(token, targetChannelId, file, base())
+      sentAs(await sendAttachment(token, targetChannelId, file, base()))
       quotes = false
     } catch (error) {
       console.warn(`Could not send ${file.name} to Discord: ${errorMessage(error, token)}`)
       unsent.push(file.name)
     }
   }
-  if (unsent.length === 0) return
+  if (unsent.length === 0) return first
   try {
     await sendText(await unsentLine(unsent))
   } catch (error) {
@@ -1116,4 +1149,5 @@ kettu.on('botChannel.reply', async (event) => {
     if (!full) throw error
     console.warn(`Could not say which files are missing: ${errorMessage(error, token)}`)
   }
-})
+  return first
+}
