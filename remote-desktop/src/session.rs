@@ -8,11 +8,12 @@
 //! - Non-blocking bounded `try_send` for `video.ack` and graceful frame-only drop on credit timeout
 //! - Zero-copy `Arc<CapturedFrame>` + `Bytes` outbound packet framing and per-frame telemetry
 
+use crate::capture_feed::{CaptureFeed, CaptureTarget, FeedEvent};
 use crate::encoder::{
     encode_jpeg_software, resize_bgra_if_needed, AsyncEncodedOutput, EncodeOptions,
     EncodeSubmitResult, EncodedFrame, FrameEncodeMeta, OpenH264Encoder, VideoEncoder,
 };
-use crate::platform::{CaptureEvent, CaptureStream, CapturedFrame, InputResult, PlatformBackend};
+use crate::platform::{CapturedFrame, InputResult, PlatformBackend};
 use crate::screen_saver::{ScreenSaverAction, ScreenSaverGuard, ScreenSaverState};
 use crate::uipi::UipiNoticeTracker;
 use rd_abr::{
@@ -157,22 +158,25 @@ impl SessionManager {
         }
     }
 
-    /// Broadcasts updated display topology to all running viewer sessions.
-    pub async fn notify_displays_changed(&self, displays: Vec<DisplayInfo>) {
+    /// Tells each running viewer session whose list of displays is another one.
+    pub async fn notify_displays_changed(&self, displays: &[DisplayInfo]) {
         for viewer in self.running.values() {
             {
                 let mut st = viewer
                     .input_state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                st.displays = displays.clone();
+                if st.displays == displays {
+                    continue;
+                }
+                st.displays = displays.to_vec();
                 if !st.displays.iter().any(|d| d.index == st.active_display_index) {
                     st.active_display_index = st.displays.first().map(|d| d.index).unwrap_or(0);
                 }
             }
             let _ = viewer
                 .cmd_tx
-                .try_send(SessionCommand::DisplaysChanged(displays.clone()));
+                .try_send(SessionCommand::DisplaysChanged(displays.to_vec()));
         }
     }
 
@@ -1140,7 +1144,9 @@ struct ViewerPipeline {
     pending_frame: Option<Arc<CapturedFrame>>,
     /// Most recently captured/sent frame (zero-copy `Arc`) for unpause, keyframe replay, and static refine.
     last_frame: Option<Arc<CapturedFrame>>,
-    capture_stream: Option<Box<dyn CaptureStream>>,
+    feed: CaptureFeed,
+    /// When the shown display was asked for. Pictures captured before that are of an earlier one.
+    shown_since: Instant,
     next_due: Instant,
     tail_timer_deadline: Option<Instant>,
     static_refine_deadline: Option<Instant>,
@@ -1325,7 +1331,9 @@ impl ViewerPipeline {
             return true;
         }
 
-        let Some(encoded_frame) = out.frame else {
+        // The next frame is a keyframe after a switch, so leaving these out breaks no picture.
+        let of_shown_display = out.meta.captured_at >= self.shown_since;
+        let Some(encoded_frame) = out.frame.filter(|_| of_shown_display) else {
             if self.pending_frame.is_some() {
                 self.flush_pending_frame();
             }
@@ -1490,15 +1498,7 @@ impl ViewerPipeline {
         self.last_sent_avcc = None;
         self.abr.request_keyframe_with_reason(true, reason);
 
-        if let Some(ref mut stream) = self.capture_stream {
-            let _ = stream.reconfigure(
-                disp.id,
-                self.target_w,
-                self.target_h,
-                self.abr.target_fps(),
-                self.local_cursor,
-            );
-        }
+        self.apply_capture_target(disp.id);
         if dims_changed && self.codec == VideoCodec::H264 {
             let (reply_tx, reply_rx) = oneshot::channel();
             let _ = self
@@ -1518,6 +1518,43 @@ impl ViewerPipeline {
                 self.hardware_used = is_hw;
             }
         }
+    }
+
+    /// Has the feed capture `display_id` as this viewer is to see it now, and lets go of every
+    /// picture of the display shown before.
+    fn apply_capture_target(&mut self, display_id: u32) {
+        let asked_at = Instant::now();
+        let switched = self.feed.set_target(CaptureTarget {
+            display_id,
+            width: self.target_w,
+            height: self.target_h,
+            fps: self.abr.target_fps(),
+            local_cursor: self.local_cursor,
+        });
+        if switched {
+            self.shown_since = asked_at;
+            self.pending_frame = None;
+            self.last_frame = None;
+            self.tail_timer_deadline = None;
+            self.static_refine_deadline = None;
+            self.refined_since_last_motion = false;
+        }
+    }
+
+    /// The message is for clients that show unknown notices as they are. They keep showing it when
+    /// the picture is there, so it has to stay true.
+    fn notify_display_waiting(&self) {
+        let _ = self.ctrl_out_tx.try_send(PluginControlMessage::Notice {
+            code: NoticeCode::DisplayWaiting,
+            message: "This display gave no picture at first, so its capture is set up again.".into(),
+        });
+    }
+
+    fn notify_display_ready(&self) {
+        let _ = self.ctrl_out_tx.try_send(PluginControlMessage::Notice {
+            code: NoticeCode::DisplayReady,
+            message: String::new(),
+        });
     }
 
     /// The message is for clients that show unknown notices as they are.
@@ -1624,28 +1661,17 @@ async fn run_viewer_loop(
         return;
     }
 
-    let mut capture_rx: Option<mpsc::Receiver<CaptureEvent>> = None;
-    let mut capture_stream: Option<Box<dyn CaptureStream>> = None;
-    match backend.start_capture(
-        disp_id,
-        target_w,
-        target_h,
-        abr.target_fps(),
-        start.local_cursor,
-    ) {
-        Ok((stream, rx)) => {
-            capture_stream = Some(stream);
-            capture_rx = Some(rx);
-        }
-        Err(err) => {
-            let _ = ctrl_out_tx
-                .send(PluginControlMessage::Notice {
-                    code: NoticeCode::PermissionLost,
-                    message: err,
-                })
-                .await;
-        }
-    }
+    let shown_since = Instant::now();
+    let feed = CaptureFeed::new(
+        Arc::clone(&backend),
+        CaptureTarget {
+            display_id: disp_id,
+            width: target_w,
+            height: target_h,
+            fps: abr.target_fps(),
+            local_cursor: start.local_cursor,
+        },
+    );
 
     let mut pipeline = ViewerPipeline {
         bus,
@@ -1664,7 +1690,8 @@ async fn run_viewer_loop(
         last_sent_avcc: None,
         pending_frame: None,
         last_frame: None,
-        capture_stream,
+        feed,
+        shown_since,
         next_due: Instant::now(),
         tail_timer_deadline: None,
         static_refine_deadline: None,
@@ -1677,6 +1704,9 @@ async fn run_viewer_loop(
     let mut last_cursor_key: Option<(i32, i32, bool, CursorShape)> = None;
     let mut paused = false;
     let mut screen_saver = ScreenSaverGuard::default();
+    // Whether the shown display is late with its picture, and whether the viewer was told so.
+    let mut display_late = false;
+    let mut late_told = false;
 
     loop {
         let tail_deadline = pipeline.tail_timer_deadline;
@@ -1699,7 +1729,8 @@ async fn run_viewer_loop(
                             needs_reconfigure = true;
                         } else {
                             let next_active = pipeline.active_display();
-                            if next_active.width != prev_active.width
+                            if next_active.id != prev_active.id
+                                || next_active.width != prev_active.width
                                 || next_active.height != prev_active.height
                             {
                                 needs_reconfigure = true;
@@ -1732,15 +1763,7 @@ async fn run_viewer_loop(
                             if pipeline.local_cursor != local_cursor {
                                 pipeline.local_cursor = local_cursor;
                                 let disp = pipeline.active_display();
-                                if let Some(ref mut stream) = pipeline.capture_stream {
-                                    let _ = stream.reconfigure(
-                                        disp.id,
-                                        pipeline.target_w,
-                                        pipeline.target_h,
-                                        pipeline.abr.target_fps(),
-                                        local_cursor,
-                                    );
-                                }
+                                pipeline.apply_capture_target(disp.id);
                             }
                         }
                         HostControlMessage::VideoPause { paused: next } => {
@@ -1755,6 +1778,10 @@ async fn run_viewer_loop(
                                 pipeline.next_due = Instant::now();
                                 if let Some(cached) = pipeline.last_frame.clone() {
                                     pipeline.on_captured_frame(cached, true);
+                                }
+                                if display_late && !late_told && !screen_saver.is_told() {
+                                    late_told = true;
+                                    pipeline.notify_display_waiting();
                                 }
                             }
                         }
@@ -1823,22 +1850,21 @@ async fn run_viewer_loop(
             }
 
             // Priority 6: Inbound capture frames & cursor state updates from OS backend.
-            ev = async {
-                match capture_rx.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending::<Option<CaptureEvent>>().await,
-                }
-            } => {
+            ev = pipeline.feed.next() => {
                 match ev {
-                    Some(CaptureEvent::Frame(frame)) => {
+                    FeedEvent::Frame(frame) => {
+                        display_late = false;
+                        if std::mem::take(&mut late_told) {
+                            pipeline.notify_display_ready();
+                        }
                         if let ScreenSaverAction::Notify(code) = screen_saver.on_captured() {
                             pipeline.notify_screen_saver(code);
                         }
                         pipeline.on_captured_frame(frame, false);
                     }
                     // Nobody watches a paused viewer, so its screen saver is left alone.
-                    Some(CaptureEvent::Blocked) if paused => {}
-                    Some(CaptureEvent::Blocked) => {
+                    FeedEvent::Blocked if paused => {}
+                    FeedEvent::Blocked => {
                         let probe = Arc::clone(&backend);
                         let state = tokio::task::spawn_blocking(move || probe.screen_saver_state())
                             .await
@@ -1860,7 +1886,7 @@ async fn run_viewer_loop(
                             }
                         }
                     }
-                    Some(CaptureEvent::CursorState { x, y, visible, shape }) => {
+                    FeedEvent::CursorState { x, y, visible, shape } => {
                         let key = (
                             (x * 10_000.0).round() as i32,
                             (y * 10_000.0).round() as i32,
@@ -1877,16 +1903,19 @@ async fn run_viewer_loop(
                             });
                         }
                     }
-                    Some(CaptureEvent::PermissionLost(msg)) => {
-                        pipeline.capture_stream = None;
-                        capture_rx = None;
+                    FeedEvent::Lost(msg) => {
                         let _ = pipeline.ctrl_out_tx.try_send(PluginControlMessage::Notice {
                             code: NoticeCode::PermissionLost,
                             message: msg,
                         });
                     }
-                    None => {
-                        capture_rx = None;
+                    FeedEvent::Waiting => {
+                        display_late = true;
+                        // A screen saver that hides the desktop was already given as the reason.
+                        if !paused && !late_told && !screen_saver.is_told() {
+                            late_told = true;
+                            pipeline.notify_display_waiting();
+                        }
                     }
                 }
             }
@@ -1902,12 +1931,12 @@ async fn run_viewer_loop(
     // Release OS capture, encoder, and input resources cleanly on viewer exit.
     let _ = input_tx.try_send(InputTaskCommand::Stop);
     let _ = pipeline.encoder_worker.tx.try_send(EncoderWorkerCmd::Stop);
-    pipeline.capture_stream = None;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::{CaptureEvent, CaptureStream};
     use bytes::Bytes;
     use rd_ipc::{
         encode_bus_frame, encode_credit_payload, encode_open_payload, BusFrame, BusFrameDecoder,
@@ -2095,6 +2124,15 @@ mod tests {
 
         drop(server_io);
         let _ = tokio::time::timeout(Duration::from_secs(2), mgr_task).await;
+    }
+
+    /// Capture starts beside the session, so it can come a moment after `session.ready`.
+    async fn wait_for_capture(started: &Mutex<Option<mpsc::Sender<CaptureEvent>>>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "capture never started");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
     }
 
     /// A Windows-like host with an elevated window or an unprotected screen saver.
@@ -2316,6 +2354,7 @@ mod tests {
         assert_eq!(notices.read(&mut server_io, 200, false).await, []);
         backend.capture(CaptureEvent::Blocked);
         backend.capture(CaptureEvent::Frame(CapturedFrame::from_bgra(
+            1,
             vec![0x40; 64 * 64 * 4],
             64,
             64,
@@ -2359,7 +2398,6 @@ mod tests {
     impl CaptureStream for ControlledCaptureStream {
         fn reconfigure(
             &mut self,
-            _display_id: u32,
             _width: u32,
             _height: u32,
             _fps: u32,
@@ -2400,6 +2438,7 @@ mod tests {
             }
             if let Some(ref tx) = *self.frame_tx.lock().unwrap() {
                 let _ = tx.try_send(CaptureEvent::Frame(CapturedFrame::from_bgra(
+                    1,
                     data,
                     w,
                     h,
@@ -2563,6 +2602,7 @@ mod tests {
             }
         }
         assert!(saw_ready, "expected session.ready");
+        wait_for_capture(&backend.frame_tx).await;
 
         // 1. Push frame 1 (immediate IDR) + frames 2 & 3 rapidly (within 4ms -> coalesced in single-slot cache).
         backend.push_frame(1, 10_000);
@@ -2711,7 +2751,6 @@ mod tests {
     impl CaptureStream for RecordingCaptureStream {
         fn reconfigure(
             &mut self,
-            _display_id: u32,
             width: u32,
             height: u32,
             fps: u32,
@@ -2937,6 +2976,13 @@ mod tests {
                 }
             }
 
+            let wait_until = Instant::now() + Duration::from_secs(3);
+            while backend.capture_configs.lock().unwrap().last().map(|c| (c.0, c.1))
+                != Some(ready_dims)
+                && Instant::now() < wait_until
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             let enc_cfgs = backend.encoder_configs.lock().unwrap().clone();
             let cap_cfgs = backend.capture_configs.lock().unwrap().clone();
             drop(server_io);
@@ -2955,10 +3001,9 @@ mod tests {
                 (3840, 2160, 60, 10_000_000),
             ]
         );
-        assert_eq!(
-            lan_cap,
-            vec![(3840, 2160, 60), (1280, 720, 30), (3840, 2160, 60)]
-        );
+        // The capture starts beside the session, so it may see only where the quality ended up.
+        assert_eq!(lan_cap.first(), Some(&(3840, 2160, 60)));
+        assert_eq!(lan_cap.last(), Some(&(3840, 2160, 60)));
 
         // 2. P2P / Relay / omitted Auto cap at 2560x1440 @ 60 fps, 5 Mbps.
         for hint in [Some(TransportHint::P2p), Some(TransportHint::Relay), None] {

@@ -282,7 +282,8 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
     private var stream: SCStream?
     private var stopped = false
     private var startAttemptId: UInt64 = 0
-    private var targetDisplayId: CGDirectDisplayID
+    /// One session captures one display. Another display gets a session of its own.
+    private let targetDisplayId: CGDirectDisplayID
     private var targetWidth: Int
     private var targetHeight: Int
     private var targetFps: Int
@@ -337,7 +338,6 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
             }
             self.lock.lock()
             let stillActive = !self.stopped && self.startAttemptId == attempt
-            let desiredDisplayId = self.targetDisplayId
             self.lock.unlock()
             guard stillActive else {
                 sem.signal()
@@ -353,8 +353,12 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
                 sem.signal()
                 return
             }
-            let display = content.displays.first(where: { $0.displayID == desiredDisplayId })
-                ?? content.displays[0]
+            // One that is still waking up can be missing here. Another display must not stand in.
+            guard let display = content.displays.first(where: { $0.displayID == self.targetDisplayId }) else {
+                fputs("[kettu-remote-desktop] SCShareableContent does not list display \(self.targetDisplayId) yet\n", stderr)
+                sem.signal()
+                return
+            }
 
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let cfg = self.makeConfig()
@@ -413,12 +417,10 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         return ok
     }
 
-    func reconfigure(displayId: CGDirectDisplayID, width: Int, height: Int, fps: Int, showsCursor: Bool) -> Bool {
+    func reconfigure(width: Int, height: Int, fps: Int, showsCursor: Bool) -> Bool {
         lock.lock()
         let isStopped = stopped
         let currentStream = stream
-        let displayChanged = displayId != targetDisplayId
-        targetDisplayId = displayId
         targetWidth = max(width & ~1, 16)
         targetHeight = max(height & ~1, 16)
         targetFps = max(fps, 1)
@@ -428,11 +430,6 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
 
         if isStopped { return false }
         guard let currentStream else {
-            return start()
-        }
-
-        if displayChanged {
-            stopStreamOnly()
             return start()
         }
 
@@ -467,19 +464,6 @@ private final class SCCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate
         stream = nil
         lock.unlock()
 
-        if let current {
-            let sem = DispatchSemaphore(value: 0)
-            current.stopCapture { _ in sem.signal() }
-            _ = sem.wait(timeout: .now() + .seconds(2))
-        }
-    }
-
-    private func stopStreamOnly() {
-        lock.lock()
-        startAttemptId &+= 1
-        let current = stream
-        stream = nil
-        lock.unlock()
         if let current {
             let sem = DispatchSemaphore(value: 0)
             current.stopCapture { _ in sem.signal() }
@@ -622,7 +606,6 @@ public func kettu_rd_macos_capture_create(
 @_cdecl("kettu_rd_macos_capture_reconfigure")
 public func kettu_rd_macos_capture_reconfigure(
     _ handle: UnsafeMutableRawPointer?,
-    _ displayId: UInt32,
     _ width: UInt32,
     _ height: UInt32,
     _ fps: UInt32,
@@ -631,7 +614,6 @@ public func kettu_rd_macos_capture_reconfigure(
     guard let handle else { return false }
     let session = Unmanaged<SCCaptureSession>.fromOpaque(handle).takeUnretainedValue()
     return session.reconfigure(
-        displayId: displayId,
         width: Int(width),
         height: Int(height),
         fps: Int(fps),
