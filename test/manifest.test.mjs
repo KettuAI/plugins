@@ -32,6 +32,7 @@ const NAMES = [
   'sqlite-viewer',
   'notebook-viewer',
   'docker',
+  'toolbox',
   'http-requests',
   'gitlab',
   'notes',
@@ -92,6 +93,7 @@ const EXPECTED_CATEGORIES = {
   'sqlite-viewer': 'development',
   'notebook-viewer': 'development',
   docker: 'development',
+  toolbox: 'development',
   'http-requests': 'development',
   gitlab: 'development',
   notes: 'productivity',
@@ -128,7 +130,8 @@ for (const name of NAMES) {
         manifest.keywords.every((word) => typeof word === 'string' && word.trim().length > 0),
       `${name} keywords`,
     )
-    assert.deepEqual([entry.format, entry.api, entry.script], [1, 1, './sh.kettu/main.js'])
+    // The toolbox's page loads the script as well, and a page is given only the files of its own folder.
+    assert.deepEqual([entry.format, entry.api, entry.script], [1, 1, name === 'toolbox' ? './sh.kettu/ui/main.js' : './sh.kettu/main.js'])
     assert.match(entry.kettu ?? '', /^>=\d+\.\d+\.\d+\s*\|\|\s*0\.0\.0$/, `${name} kettu version range`)
     // 校验插件声明的 Marketplace v2 场景分类合法且准确。
     assert.ok(ALLOWED_CATEGORIES.has(entry.category), `${name} category ${entry.category}`)
