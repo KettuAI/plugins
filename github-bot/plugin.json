@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github-bot",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Let Kettu Bots answer in GitHub issues and pull requests",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/github-bot",
@@ -41,7 +41,8 @@
             "group": true,
             "pairing": false,
             "scopes": true,
-            "replyModes": ["summary", "full"]
+            "replyModes": ["summary", "full"],
+            "proactiveSend": true
           },
           "roles": [
             {

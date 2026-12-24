@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "discord-bot",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Chat with your Kettu Bots in Discord, no public server",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/discord-bot",
@@ -42,6 +42,7 @@
             "group": true,
             "pairing": true,
             "replyModes": ["summary", "full"],
+            "proactiveSend": true,
             "outboundFiles": true
           },
           "roles": [

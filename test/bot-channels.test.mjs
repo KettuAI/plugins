@@ -566,6 +566,7 @@ test('feishu-bot: group mentions come in per connection with names, group title,
   assert.equal(ask.threadId, null, 'a reply outside a thread opens no thread')
   assert.deepEqual(ask.quoted, { authorLabel: 'Bob Li', text: 'rollback failed on node 3' })
   assert.equal(thread.threadId, 'omt_77')
+  assert.deepEqual(plugin.storage.get('threads:c1'), { omt_77: 'om_thread' }, 'kept for a message of the Bot there')
   assert.equal(thread.text, '/stop', 'a command after the mention reaches Kettu as the command')
   assert.equal(thread.quoted, null)
   assert.equal(dm.isDirect, true)
