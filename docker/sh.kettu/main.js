@@ -1,0 +1,746 @@
+// @ts-check
+
+// Asks Docker's own program, only while a page of it is on screen, and keeps nothing. What a
+// container was started with, its environment above all, is never read: it may hold secrets.
+
+/** @typedef {import('../../types/index.d.ts').PageBlock} Block */
+/** @typedef {import('../../types/index.d.ts').ViewAction} Action */
+/**
+ * @typedef {object} Container
+ * @property {string} id
+ * @property {string} name
+ * @property {string} image
+ * @property {string} imageId
+ * @property {string} status `running`, `exited`, `paused`, `restarting`, `created` or `dead`
+ * @property {number} exit
+ * @property {boolean} oom
+ * @property {string} started
+ * @property {string} finished
+ * @property {string | null} health
+ * @property {string} project
+ * @property {string} service
+ * @property {string} folder
+ * @property {Record<string, { HostIp: string, HostPort: string }[] | null> | null} ports
+ * @property {{ Type: string, Name?: string, Source: string, Destination: string }[] | null} mounts
+ * @property {number} restarts
+ */
+/** @typedef {{ cpu: number, memory: number, limit: number, net: string, disk: string }} Use */
+
+const TEXT = {
+  en: {
+    running: 'Running', of: 'of {count}', cpu: 'Processor', memory: 'Memory', allCores: '100 % is one core',
+    noContainers: 'No containers yet', noContainersText: 'Containers show here once you or an agent start one.', single: 'Without a project',
+    stopped: 'Docker is not running', stoppedText: 'Start Docker Desktop, OrbStack or the docker service. This page fills by itself.',
+    missing: 'Docker was not found', missingText: 'Install Docker, or give the path of its program in the settings of this plugin.', guide: 'How to install Docker',
+    denied: 'You may not use Docker', deniedText: 'On Linux your account has to be in the group “docker”. Sign in again after you added it.',
+    stateRunning: 'Running', stateExited: 'Stopped', stateFailed: 'Exit code {code}', statePaused: 'Paused', stateRestarting: 'Restarting', stateCreated: 'Not started', stateDead: 'Dead', oom: 'Out of memory',
+    healthy: 'Healthy', unhealthy: 'Unhealthy', starting: 'Starting',
+    storage: 'Images and disk use', details: 'Details', logs: 'Logs', openPort: 'Open port {port}', start: 'Start', stop: 'Stop', restart: 'Restart', resume: 'Resume', remove: 'Remove',
+    confirmStop: 'Stop {name}?', confirmRemove: 'Remove the container {name}? What it wrote outside its volumes is lost.', stopFirst: 'Stop it first',
+    done_start: '{name} was started', done_stop: '{name} was stopped', done_restart: '{name} was restarted', done_unpause: '{name} goes on', done_rm: '{name} was removed',
+    project: 'Project {name}', projectText: '{running} of {count} containers run.', startAll: 'Start all', stopAll: 'Stop all', restartAll: 'Restart all', confirmStopAll: 'Stop the {count} containers of {name}?',
+    image: 'Image', service: 'Service', folder: 'Folder', startedAt: 'Started', finishedAt: 'Stopped', restarts: 'Restarts', ports: 'Ports', inside: '{port} (inside only)', volumes: 'Volumes and folders', about: 'About it', fullName: 'Name',
+    network: 'Network', disk: 'Disk', inOut: 'in / out', readWrite: 'read / written', ofLimit: 'of {limit}', lastLines: 'The last lines', allLogs: 'Follow the logs', noLog: 'It has written nothing yet',
+    gone: 'This container is no longer there', back: 'All containers', refused: 'Docker refused: {why}', failed: 'Docker did not answer as expected: {why}',
+    images: 'Images', containers: 'Containers', buildCache: 'Build cache', unusedShare: '{size} can be freed', reading: 'Adding it up…', count: '{count} in all', volumeList: 'Volumes',
+    size: 'Size', created: 'Created', usedBy: 'Used by', untagged: 'Without a name', inUse: 'A container uses it', noImages: 'No images', noVolumes: 'No volumes', cleanup: 'Free up space',
+    cleanDangling: 'Remove images without a name', cleanDanglingText: 'Left over from earlier builds.', confirmDangling: 'Remove all images without a name that no container uses?',
+    cleanCache: 'Clear the build cache', cleanCacheText: 'The next build takes longer.', confirmCache: 'Clear the build cache that is not in use?',
+    cleanStopped: 'Remove stopped containers', cleanStoppedText: '{count} are stopped.', confirmStopped: 'Remove all {count} stopped containers? What they wrote outside their volumes is lost.',
+    freed: 'Freed {size}', nothing: 'There was nothing to remove', confirmImage: 'Remove the image {name}? It has to be pulled or built again when it is needed.', confirmVolume: 'Delete the volume {name} with all data in it? This cannot be undone.', removed: '{name} was removed',
+  },
+  'zh-CN': {
+    running: '运行中', of: '共 {count} 个', cpu: '处理器', memory: '内存', allCores: '100% 相当于占满一个核心',
+    noContainers: '还没有容器', noContainersText: '你或智能体启动容器后，会显示在这里。', single: '不属于任何项目',
+    stopped: 'Docker 没有运行', stoppedText: '请启动 Docker Desktop、OrbStack 或 docker 服务，启动后这里会自动刷新。',
+    missing: '没有找到 Docker', missingText: '请先安装 Docker，或在这个插件的设置里填写 docker 程序的路径。', guide: '查看安装方法',
+    denied: '没有使用 Docker 的权限', deniedText: '在 Linux 上，你的账号需要加入 docker 用户组，加入后重新登录即可。',
+    stateRunning: '运行中', stateExited: '已停止', stateFailed: '退出码 {code}', statePaused: '已暂停', stateRestarting: '正在重启', stateCreated: '未启动', stateDead: '已失效', oom: '内存不足',
+    healthy: '健康', unhealthy: '不健康', starting: '启动中',
+    storage: '镜像和磁盘占用', details: '详情', logs: '日志', openPort: '打开端口 {port}', start: '启动', stop: '停止', restart: '重启', resume: '继续运行', remove: '删除',
+    confirmStop: '停止 {name}？', confirmRemove: '删除容器 {name}？没有写在数据卷里的内容会丢失。', stopFirst: '请先停止',
+    done_start: '已启动 {name}', done_stop: '已停止 {name}', done_restart: '已重启 {name}', done_unpause: '{name} 已继续运行', done_rm: '已删除 {name}',
+    project: '项目 {name}', projectText: '{count} 个容器中有 {running} 个在运行。', startAll: '全部启动', stopAll: '全部停止', restartAll: '全部重启', confirmStopAll: '停止 {name} 的 {count} 个容器？',
+    image: '镜像', service: '服务', folder: '目录', startedAt: '启动于', finishedAt: '停止于', restarts: '重启次数', ports: '端口', inside: '{port}（仅容器内部）', volumes: '数据卷和目录', about: '基本信息', fullName: '名称',
+    network: '网络', disk: '磁盘', inOut: '接收 / 发送', readWrite: '读取 / 写入', ofLimit: '上限 {limit}', lastLines: '最近的日志', allLogs: '查看实时日志', noLog: '还没有任何输出',
+    gone: '这个容器已经不在了', back: '全部容器', refused: 'Docker 拒绝了操作：{why}', failed: 'Docker 返回异常：{why}',
+    images: '镜像', containers: '容器', buildCache: '构建缓存', unusedShare: '可释放 {size}', reading: '正在统计…', count: '共 {count} 个', volumeList: '数据卷',
+    size: '大小', created: '创建于', usedBy: '使用者', untagged: '未命名', inUse: '有容器在使用', noImages: '没有镜像', noVolumes: '没有数据卷', cleanup: '释放空间',
+    cleanDangling: '删除未命名的镜像', cleanDanglingText: '以前构建留下的旧镜像。', confirmDangling: '删除所有没有被容器使用的未命名镜像？',
+    cleanCache: '清空构建缓存', cleanCacheText: '下一次构建会慢一些。', confirmCache: '清空没有在使用的构建缓存？',
+    cleanStopped: '删除已停止的容器', cleanStoppedText: '共有 {count} 个。', confirmStopped: '删除全部 {count} 个已停止的容器？没有写在数据卷里的内容会丢失。',
+    freed: '已释放 {size}', nothing: '没有可以删除的内容', confirmImage: '删除镜像 {name}？以后要用时需要重新拉取或构建。', confirmVolume: '删除数据卷 {name} 和里面的全部数据？删除后无法恢复。', removed: '已删除 {name}',
+  },
+}
+/** @typedef {keyof typeof TEXT.en} Word */
+/** @typedef {(key: Word, values?: Record<string, string | number>) => string} Say */
+/** @param {string} locale @returns {Say} */
+const words =
+  (locale) =>
+  (key, values = {}) =>
+    (locale === 'zh-CN' ? TEXT['zh-CN'] : TEXT.en)[key].replace(/\{(\w+)\}/g, (_all, name) => String(values[name] ?? ''))
+
+/** Docker cannot be asked at all, which a page shows in place of what it would. */
+class NoDocker extends Error {
+  /** @param {'stopped' | 'missing' | 'denied'} kind */
+  constructor(kind) {
+    super(kind)
+    this.kind = kind
+  }
+}
+
+const REFRESH_SECONDS = 5
+/** A reading of what the containers use takes Docker about two seconds. */
+const USE_FOR_MS = 4000
+const SIZES_FOR_MS = 60_000
+const ID = /^[a-f0-9]{12,64}$/
+const VOLUME = /^[a-zA-Z0-9][\w.-]*$/
+
+// ---- Docker's program
+
+const PLACES = [
+  'docker',
+  '/usr/local/bin/docker',
+  '/opt/homebrew/bin/docker',
+  '/Applications/Docker.app/Contents/Resources/bin/docker',
+  '/Applications/OrbStack.app/Contents/MacOS/xbin/docker',
+  '/snap/bin/docker',
+  'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe',
+]
+/** @type {string | null} */
+let program = null
+const chosenProgram = async () => String((await kettu.call('settings.get', 'program')) ?? '').trim()
+
+/** @param {string[]} args @param {number} [timeoutMs] */
+async function ask(args, timeoutMs = 25_000) {
+  const chosen = await chosenProgram()
+  for (const command of chosen ? [chosen] : program ? [program] : PLACES) {
+    let answer
+    try {
+      answer = await kettu.call('process.run', { command, args, timeoutMs })
+    } catch {
+      // There is no such program.
+      continue
+    }
+    if (!chosen) program = command
+    if (answer.exitCode !== 0) {
+      const said = answer.stderr
+      if (/permission denied/i.test(said) && /sock|daemon|api/i.test(said)) throw new NoDocker('denied')
+      if (/cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|docker desktop is not running|error during connect|connection refused|dial unix/i.test(said)) throw new NoDocker('stopped')
+    }
+    return answer
+  }
+  program = null
+  throw new NoDocker('missing')
+}
+/** The last line of what went wrong. @param {{ stderr: string, stdout: string, exitCode: number | null }} answer */
+const why = ({ stderr, stdout, exitCode }) => ((stderr || stdout).trim().split('\n').pop() || String(exitCode)).replace(/^Error response from daemon: /, '').slice(0, 300)
+
+/** What Docker printed, or an error with its words. @param {string[]} args @param {number} [timeoutMs] */
+async function docker(args, timeoutMs) {
+  const answer = await ask(args, timeoutMs)
+  if (answer.exitCode !== 0) throw new Error(why(answer))
+  return answer.stdout
+}
+/** One JSON value a line. @param {string} text @returns {any[]} */
+const jsonLines = (text) =>
+  text.split('\n').flatMap((line) => {
+    try {
+      return line.trim() ? [JSON.parse(line)] : []
+    } catch {
+      return []
+    }
+  })
+
+/** What compose wrote on a container; `with` because one may have no labels at all. @param {string} name */
+const label = (name) => `{{with .Config.Labels}}{{json (index . "com.docker.compose.${name}")}}{{else}}""{{end}}`
+/** Only what is shown is asked for, and nothing of the environment. */
+const CONTAINER = `{${[
+  '"id":{{json .Id}}',
+  '"name":{{json .Name}}',
+  '"image":{{json .Config.Image}}',
+  '"imageId":{{json .Image}}',
+  '"status":{{json .State.Status}}',
+  '"exit":{{json .State.ExitCode}}',
+  '"oom":{{json .State.OOMKilled}}',
+  '"started":{{json .State.StartedAt}}',
+  '"finished":{{json .State.FinishedAt}}',
+  // Without a check there is no such field, which `.State.Health` fails on.
+  '"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}',
+  `"project":${label('project')}`,
+  `"service":${label('service')}`,
+  `"folder":${label('project.working_dir')}`,
+  '"ports":{{json .NetworkSettings.Ports}}',
+  '"mounts":{{json .Mounts}}',
+  '"restarts":{{json .RestartCount}}',
+].join(',')}}`
+
+/** @param {string[]} ids @returns {Promise<Container[]>} */
+async function inspect(ids) {
+  if (ids.length === 0) return []
+  // One that was removed in between makes it fail, with the others answered all the same.
+  const answer = await ask(['container', 'inspect', '--format', CONTAINER, ...ids])
+  if (answer.exitCode !== 0 && !/no such (?:container|object)/i.test(answer.stderr)) throw new Error(why(answer))
+  return jsonLines(answer.stdout).map((container) => ({ ...container, project: container.project ?? '', service: container.service ?? '', name: String(container.name).replace(/^\//, '') }))
+}
+
+/** @returns {Promise<Container[]>} */
+async function containers() {
+  const ids = (await docker(['ps', '--all', '--quiet', '--no-trunc'])).split('\n').filter((id) => ID.test(id))
+  const found = await inspect(ids)
+  const rank = (/** @type {Container} */ { status }) => (status === 'running' || status === 'restarting' ? 0 : status === 'paused' ? 1 : 2)
+  return found.sort((a, b) => (a.project ? 0 : 1) - (b.project ? 0 : 1) || a.project.localeCompare(b.project) || rank(a) - rank(b) || titleOf(a).localeCompare(titleOf(b)))
+}
+/** @param {unknown} id @returns {Promise<Container | null>} */
+const containerOf = async (id) => (typeof id === 'string' && ID.test(id) ? ((await inspect([id]))[0] ?? null) : null)
+
+/** `1.5GB` of an image and `1.5GiB` of memory, in bytes. @param {string} text */
+function bytes(text) {
+  const [, amount, unit = ''] = /^([\d.]+)\s*([a-zA-Z]*)$/.exec(text.trim()) ?? []
+  const power = 'bkmgt'.indexOf(unit[0]?.toLowerCase() ?? 'b')
+  return Number(amount ?? 0) * (/ib$/i.test(unit) ? 1024 : 1000) ** Math.max(0, power)
+}
+/** @param {number} amount */
+function size(amount) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let unit = 0
+  for (; amount >= 1000 && unit < units.length - 1; unit += 1) amount /= 1000
+  return `${amount < 10 && unit > 1 ? amount.toFixed(1) : Math.round(amount)} ${units[unit]}`
+}
+
+/** @type {{ at: number, use: Map<string, Use> } | null} */
+let use = null
+/** @type {Promise<void> | null} */
+let measuring = null
+/** Reads in the background what the containers use, so that a page never waits for it. */
+function measure() {
+  if (measuring || (use && Date.now() - use.at < USE_FOR_MS)) return
+  measuring = docker(['stats', '--no-stream', '--no-trunc', '--format', '{{json .}}'])
+    .then(async (text) => {
+      const first = use === null
+      use = {
+        at: Date.now(),
+        use: new Map(
+          jsonLines(text).map(({ ID: id, Container: other, CPUPerc = '', MemUsage = '', NetIO = '', BlockIO = '' }) => {
+            const [memory = '', limit = ''] = MemUsage.split('/')
+            return [String(id ?? other), { cpu: parseFloat(CPUPerc) || 0, memory: bytes(memory), limit: bytes(limit), net: NetIO, disk: BlockIO }]
+          }),
+        ),
+      }
+      if (first) for (const view of ['containers', 'container']) await kettu.call('views.refresh', { view })
+    })
+    .catch(() => {})
+    .then(() => {
+      measuring = null
+    })
+}
+
+// ---- What a container is called and how it is doing
+
+/** A service by its name, and its second container as `web-2`. @param {Container} container */
+const titleOf = ({ project, service, name }) =>
+  !service ? name : !/[-_](?:[2-9]|\d{2,})$/.test(name) ? service : name.startsWith(project) ? name.slice(project.length + 1) : name
+/** @param {Container} container @param {Say} say @returns {{ text: string, tone: 'success' | 'neutral' | 'warning' | 'danger' }} */
+function stateOf({ status, exit, oom, health }, say) {
+  if (status === 'running') {
+    if (health === 'unhealthy') return { text: say('unhealthy'), tone: 'danger' }
+    if (health === 'starting') return { text: say('starting'), tone: 'warning' }
+    return { text: say(health === 'healthy' ? 'healthy' : 'stateRunning'), tone: 'success' }
+  }
+  if (status === 'paused') return { text: say('statePaused'), tone: 'warning' }
+  if (status === 'restarting') return { text: say('stateRestarting'), tone: 'warning' }
+  if (status === 'created') return { text: say('stateCreated'), tone: 'neutral' }
+  if (status === 'dead') return { text: say('stateDead'), tone: 'danger' }
+  if (oom) return { text: say('oom'), tone: 'danger' }
+  // 137 and 143: it was stopped, by force or not.
+  return [0, 137, 143, 130].includes(exit) ? { text: say('stateExited'), tone: 'neutral' } : { text: say('stateFailed', { code: exit }), tone: 'danger' }
+}
+/** Its ports: those open on this computer, once each, and those only other containers reach. @param {Container} container */
+function portsOf({ ports }) {
+  /** @type {Map<number, string>} */
+  const open = new Map()
+  /** @type {string[]} */
+  const inside = []
+  for (const [port, places] of Object.entries(ports ?? {})) {
+    if (!places?.length) inside.push(port.replace(/\/tcp$/, ''))
+    for (const { HostPort } of places ?? []) if (Number(HostPort)) open.set(Number(HostPort), port)
+  }
+  return { open: [...open].map(([port, to]) => ({ port, to })).sort((a, b) => a.port - b.port), inside }
+}
+/** Ports that speak something else than the web. */
+const NOT_WEB = new Set([22, 25, 53, 1433, 1521, 2181, 3306, 5432, 5672, 6379, 9042, 9092, 11211, 27017])
+/** @param {Container} container */
+const pagesOf = (container) => (container.status === 'running' ? portsOf(container).open.filter(({ to }) => to.endsWith('/tcp') && !NOT_WEB.has(parseInt(to, 10))) : [])
+
+const timeOf = (/** @type {string} */ text) => {
+  const at = Date.parse(text)
+  // Docker writes the year 1 for what has not happened.
+  return at > 0 ? at : null
+}
+
+/** @param {Container} container @param {Say} say @returns {Action[]} */
+function switches(container, say) {
+  const name = titleOf(container)
+  if (container.status === 'paused') return [{ id: 'unpause', label: say('resume'), icon: 'play' }]
+  if (container.status === 'running' || container.status === 'restarting') {
+    return [
+      { id: 'restart', label: say('restart'), icon: 'reload' },
+      { id: 'stop', label: say('stop'), destructive: true, confirm: say('confirmStop', { name }) },
+    ]
+  }
+  return [{ id: 'start', label: say('start'), icon: 'play' }]
+}
+
+/** @param {unknown} error @param {string} locale @returns {{ blocks: Block[], refreshSeconds: number }} */
+function trouble(error, locale) {
+  const say = words(locale)
+  if (!(error instanceof NoDocker)) throw new Error(say('failed', { why: error instanceof Error ? error.message : String(error) }))
+  return {
+    refreshSeconds: REFRESH_SECONDS,
+    blocks: [
+      {
+        type: 'empty',
+        icon: 'alert',
+        title: say(error.kind),
+        description: say(/** @type {Word} */ (`${error.kind}Text`)),
+        ...(error.kind === 'missing' ? { actions: [{ id: 'guide', label: say('guide'), icon: /** @type {const} */ ('globe') }] } : {}),
+      },
+    ],
+  }
+}
+
+// ---- Pages
+
+/** @param {string} locale */
+async function overview(locale) {
+  const say = words(locale)
+  const all = await containers()
+  measure()
+  if (all.length === 0) {
+    return {
+      refreshSeconds: REFRESH_SECONDS,
+      blocks: [
+        /** @type {Block} */ ({ type: 'empty', icon: 'database', title: say('noContainers'), description: say('noContainersText'), actions: [{ id: 'storage', label: say('storage'), icon: 'folder', open: { view: 'storage' } }] }),
+      ],
+    }
+  }
+  const running = all.filter(({ status }) => status === 'running')
+  const known = running.flatMap(({ id }) => use?.use.get(id) ?? [])
+  const sum = (/** @type {'cpu' | 'memory'} */ key) => known.reduce((total, one) => total + one[key], 0)
+  const projects = [...new Set(all.map(({ project }) => project))]
+  /** @type {Block[]} */
+  const blocks = [
+    {
+      type: 'stats',
+      items: [
+        { label: say('running'), value: running.length, note: say('of', { count: all.length }) },
+        { label: say('cpu'), value: known.length ? sum('cpu') / 100 : '—', format: 'percent', note: say('allCores') },
+        { label: say('memory'), value: known.length ? sum('memory') : '—', format: 'bytes' },
+      ],
+    },
+    {
+      type: 'list',
+      id: 'containers',
+      groups: projects.map((project) => {
+        const own = all.filter((container) => container.project === project)
+        return { id: project || ' ', title: project || say('single'), end: `${own.filter(({ status }) => status === 'running').length} / ${own.length}` }
+      }),
+      rows: all.slice(0, 1000).map((container) => {
+        const { id, image, project, status } = container
+        const state = stateOf(container, say)
+        const used = use?.use.get(id)
+        const { open } = portsOf(container)
+        const started = status === 'running' ? timeOf(container.started) : null
+        const [page] = pagesOf(container)
+        /** @type {Action[]} */
+        const actions = [
+          { id: 'details', label: say('details'), icon: 'info', open: { view: 'container', params: { id } } },
+          { id: 'logs', label: say('logs'), icon: 'list', open: { view: 'logs', params: { id } } },
+          ...(page ? [/** @type {Action} */ ({ id: `open-${page.port}`, label: say('openPort', { port: page.port }), icon: 'globe' })] : []),
+          ...switches(container, say).slice(-1),
+        ]
+        return {
+          id,
+          group: project || ' ',
+          title: titleOf(container),
+          subtitle: [image.replace(/@sha256:.*$/, ''), [open.map(({ port }) => `:${port}`).join(' '), status === 'running' && used ? `${used.cpu.toFixed(1)} % · ${size(used.memory)}` : ''].filter(Boolean).join(' · ')].filter(Boolean).join('\n'),
+          badges: [state],
+          ...(started ? { since: started } : {}),
+          actions,
+        }
+      }),
+    },
+    { type: 'buttons', actions: [{ id: 'storage', label: say('storage'), icon: 'folder', open: { view: 'storage' } }] },
+  ]
+  return { refreshSeconds: REFRESH_SECONDS, blocks }
+}
+
+/** @param {unknown} id @param {string} locale */
+async function details(id, locale) {
+  const say = words(locale)
+  const container = await containerOf(id)
+  if (!container) {
+    return { blocks: [/** @type {Block} */ ({ type: 'empty', icon: 'database', title: say('gone'), actions: [{ id: 'back', label: say('back'), open: { view: 'containers' } }] })] }
+  }
+  measure()
+  const [lines, others] = await Promise.all([logOf(container.id, 40), container.project ? containers() : []])
+  const used = container.status === 'running' ? use?.use.get(container.id) : undefined
+  const { open, inside } = portsOf(container)
+  const name = titleOf(container)
+  const own = others.filter(({ project }) => project === container.project)
+  const stopped = !['running', 'restarting', 'paused'].includes(container.status)
+  const started = timeOf(container.started)
+  const finished = timeOf(container.finished)
+  const mounts = (container.mounts ?? []).slice(0, 12)
+  /** @type {Block[]} */
+  const blocks = [
+    { type: 'heading', level: 1, text: name, badges: [stateOf(container, say)], description: container.image },
+    {
+      type: 'buttons',
+      actions: [
+        { id: 'logs', label: say('allLogs'), icon: 'list', primary: true, open: { view: 'logs', params: { id: container.id } } },
+        ...pagesOf(container).slice(0, 3).map(({ port }) => ({ id: `open-${port}`, label: say('openPort', { port }), icon: /** @type {const} */ ('globe') })),
+        ...switches(container, say),
+        { id: 'rm', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmRemove', { name }), disabled: !stopped, ...(stopped ? {} : { description: say('stopFirst') }) },
+      ],
+    },
+  ]
+  if (used) {
+    blocks.push({
+      type: 'stats',
+      items: [
+        { label: say('cpu'), value: used.cpu / 100, format: 'percent' },
+        { label: say('memory'), value: used.memory, format: 'bytes', note: say('ofLimit', { limit: size(used.limit) }), progress: { done: used.limit ? Math.min(100, Math.round((used.memory / used.limit) * 100)) : 0 } },
+        { label: say('network'), value: used.net, note: say('inOut') },
+        { label: say('disk'), value: used.disk, note: say('readWrite') },
+      ],
+    })
+  }
+  blocks.push(
+    { type: 'heading', level: 3, text: say('lastLines') },
+    lines ? { type: 'code', language: 'log', code: lines } : { type: 'text', muted: true, text: say('noLog') },
+    {
+      type: 'fields',
+      title: say('about'),
+      items: [
+        ...(name === container.name ? [] : [{ label: say('fullName'), value: container.name, mono: true }]),
+        ...(open.length + inside.length ? [{ label: say('ports'), value: [...open.map(({ port, to }) => `${port} → ${to}`), ...inside.map((port) => say('inside', { port }))].join('\n'), mono: true }] : []),
+        ...(started ? [{ label: say('startedAt'), value: started, format: /** @type {const} */ ('dateTime') }] : []),
+        ...(stopped && finished ? [{ label: say('finishedAt'), value: finished, format: /** @type {const} */ ('dateTime') }] : []),
+        ...(container.restarts ? [{ label: say('restarts'), value: container.restarts }] : []),
+        ...(container.folder ? [{ label: say('folder'), value: container.folder, mono: true }] : []),
+        ...(mounts.length ? [{ label: say('volumes'), value: mounts.map(({ Type, Name, Source, Destination }) => `${Type === 'volume' ? (Name ?? Source).slice(0, 40) : Source} → ${Destination}`).join('\n'), mono: true }] : []),
+      ],
+    },
+  )
+  if (own.length > 1) {
+    const running = own.filter(({ status }) => status === 'running').length
+    blocks.push(
+      { type: 'heading', level: 3, text: say('project', { name: container.project }), description: say('projectText', { running, count: own.length }) },
+      {
+        type: 'buttons',
+        actions: [
+          { id: 'all-start', label: say('startAll'), icon: 'play', disabled: running === own.length },
+          { id: 'all-restart', label: say('restartAll'), icon: 'reload' },
+          { id: 'all-stop', label: say('stopAll'), destructive: true, confirm: say('confirmStopAll', { name: container.project, count: own.length }), disabled: running === 0 },
+        ],
+      },
+    )
+  }
+  return { refreshSeconds: REFRESH_SECONDS, scope: [container.project || name], blocks }
+}
+
+/** @type {{ at: number, rows: any[] } | null} */
+let sizes = null
+let adding = false
+/** With many images Docker needs up to a minute to add up what they take. */
+function addUp() {
+  if (adding || (sizes && Date.now() - sizes.at < SIZES_FOR_MS)) return
+  adding = true
+  docker(['system', 'df', '--format', '{{json .}}'], 180_000)
+    .then((text) => (sizes = { at: Date.now(), rows: jsonLines(text) }))
+    .catch(() => {})
+    .then(() => {
+      adding = false
+      return kettu.call('views.refresh', { view: 'storage' })
+    })
+    .catch(() => {})
+}
+
+/** @param {string} locale */
+async function storage(locale) {
+  const say = words(locale)
+  const list = ['image', 'ls', '--no-trunc', '--format', '{{json .}}']
+  const [listed, nameless, volumes, all] = await Promise.all([
+    docker(list).then(jsonLines),
+    // Docker lists these by itself up to version 28 and leaves them out since.
+    docker([...list, '--filter', 'dangling=true']).then(jsonLines),
+    docker(['volume', 'ls', '--format', '{{json .}}']).then(jsonLines),
+    containers(),
+  ])
+  addUp()
+  const tile = (/** @type {string} */ type, /** @type {string} */ label) => {
+    const row = sizes?.rows.find(({ Type }) => Type === type)
+    const free = bytes(String(row?.Reclaimable ?? '').replace(/\s*\(.*$/, ''))
+    return { label, value: row ? bytes(String(row.Size)) : '—', format: /** @type {const} */ ('bytes'), note: !row ? say('reading') : free > 0 ? say('unusedShare', { size: size(free) }) : say('count', { count: row.TotalCount }) }
+  }
+  const usersOf = (/** @type {(container: Container) => boolean} */ uses) => all.filter(uses).map((container) => container.name)
+  const stopped = all.filter(({ status }) => status === 'exited' || status === 'created' || status === 'dead')
+  const images = [...listed.filter(({ ID: id }) => !nameless.some((image) => image.ID === id)), ...nameless]
+  /** @type {Block[]} */
+  const blocks = [
+    { type: 'stats', items: [tile('Images', say('images')), tile('Containers', say('containers')), tile('Local Volumes', say('volumeList')), tile('Build Cache', say('buildCache'))] },
+    { type: 'heading', level: 3, text: say('cleanup') },
+    {
+      type: 'buttons',
+      actions: [
+        { id: 'clean-images', label: say('cleanDangling'), description: say('cleanDanglingText'), destructive: true, confirm: say('confirmDangling'), disabled: nameless.length === 0 },
+        { id: 'clean-cache', label: say('cleanCache'), description: say('cleanCacheText'), destructive: true, confirm: say('confirmCache') },
+        { id: 'clean-containers', label: say('cleanStopped'), description: say('cleanStoppedText', { count: stopped.length }), destructive: true, confirm: say('confirmStopped', { count: stopped.length }), disabled: stopped.length === 0 },
+      ],
+    },
+    {
+      type: 'table',
+      id: 'images',
+      title: say('images'),
+      columns: [
+        { key: 'name', label: say('image'), sortable: true },
+        { key: 'size', label: say('size'), format: 'bytes', sortable: true },
+        { key: 'created', label: say('created'), format: 'ago', sortable: true },
+        { key: 'used', label: say('usedBy') },
+      ],
+      sort: { column: 'size', descending: true },
+      rows: images
+        .map((image) => ({ ...image, bytes: bytes(String(image.Size)) }))
+        .sort((a, b) => b.bytes - a.bytes)
+        .slice(0, 500)
+        .map(({ ID: id, Repository, Tag, CreatedAt, bytes: amount }) => {
+          const named = Repository !== '<none>'
+          const name = named ? `${Repository}${Tag === '<none>' ? '' : `:${Tag}`}` : say('untagged')
+          const users = usersOf(({ imageId }) => imageId === id)
+          return {
+            id: `${id} ${named && Tag !== '<none>' ? name : ''}`,
+            cells: { name: { value: name, note: String(id).replace('sha256:', '').slice(0, 12) }, size: amount, created: timeOf(String(CreatedAt).replace(/^(\S+) (\S+) ([+-]\d{2})(\d{2}).*$/, '$1T$2$3:$4')), used: users.slice(0, 3).join(', ') },
+            actions: [{ id: 'remove-image', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmImage', { name }), disabled: users.length > 0, ...(users.length ? { description: say('inUse') } : {}) }],
+          }
+        }),
+      empty: { title: say('noImages') },
+    },
+    {
+      type: 'table',
+      id: 'volumes',
+      title: say('volumeList'),
+      columns: [
+        { key: 'name', label: say('fullName'), sortable: true, mono: true },
+        { key: 'used', label: say('usedBy') },
+      ],
+      rows: volumes.slice(0, 500).map(({ Name }) => {
+        const users = usersOf(({ mounts }) => (mounts ?? []).some((mount) => mount.Name === Name))
+        return {
+          id: Name,
+          cells: { name: Name, used: users.slice(0, 3).join(', ') },
+          actions: [{ id: 'remove-volume', label: say('remove'), icon: 'trash', destructive: true, confirm: say('confirmVolume', { name: Name }), disabled: users.length > 0, ...(users.length ? { description: say('inUse') } : {}) }],
+        }
+      }),
+      empty: { title: say('noVolumes') },
+    },
+  ]
+  return { scope: [say('storage')], blocks }
+}
+
+// ---- Logs
+
+/** @param {string} text */
+const plain = (text) => text.replace(/\x1b(?:\[[\d;:]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\^_])/g, '').replace(/\r/g, '')
+/**
+ * The last lines of a log as text. Docker gives what went to each of the two outputs by itself, so
+ * they are put in order by their times.
+ * @param {string} id @param {number} count @param {number} [most]
+ */
+async function logOf(id, count, most = 45_000) {
+  const answer = await ask(['logs', '--timestamps', '--tail', String(count), id])
+  const lines = [answer.stdout, answer.exitCode === 0 ? answer.stderr : ''].flatMap((text) => text.split('\n')).filter((line) => /^\d{4}-/.test(line))
+  // Times are written with as many digits each, so they sort as text.
+  const at = (/** @type {string} */ line) => line.slice(0, line.indexOf(' '))
+  lines.sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0))
+  return plain(lines.slice(-count).map((line) => line.slice(line.indexOf(' ') + 1)).join('\n')).slice(-most)
+}
+
+/** The logs that pages follow, by the program that reads each. @type {Map<string, { frame: string, seen: number, container: string, locale: string, rest: Record<string, string> }>} */
+const followed = new Map()
+/** A page says every while that it is still there; a program without one has nobody to read for. */
+const SILENT_MS = 50_000
+let watching = false
+function watch() {
+  if (watching || followed.size === 0) return
+  watching = true
+  setTimeout(() => {
+    watching = false
+    for (const [id, { seen }] of followed) if (Date.now() - seen > SILENT_MS) stopFollowing(id)
+    watch()
+  }, 15_000)
+}
+/** @param {string} id */
+function stopFollowing(id) {
+  followed.delete(id)
+  kettu.call('process.kill', { id }).catch(() => {})
+}
+
+/** @param {string} frame @param {unknown} id @param {string} locale */
+async function follow(frame, id, locale) {
+  for (const [other, one] of followed) if (one.frame === frame) stopFollowing(other)
+  const say = words(locale)
+  const reply = (/** @type {object} */ message) => kettu.call('ui.postMessage', /** @type {any} */ (message), { frame })
+  try {
+    const container = await containerOf(id)
+    if (!container) return void (await reply({ type: 'error', text: say('gone') }))
+    await reply({ type: 'open', name: titleOf(container), state: stateOf(container, say) })
+    const { id: reader } = await kettu.call('process.start', {
+      command: (await chosenProgram()) || String(program),
+      args: ['logs', '--timestamps', '--follow', '--tail', '1000', container.id],
+    })
+    followed.set(reader, { frame, seen: Date.now(), container: container.id, locale, rest: { stdout: '', stderr: '' } })
+    watch()
+  } catch (error) {
+    await reply({ type: 'error', text: error instanceof NoDocker ? say(error.kind) : say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+  }
+}
+
+kettu.on('process.output', async ({ id, stream, text }) => {
+  const log = followed.get(id)
+  if (!log) return
+  const lines = (log.rest[stream] + text).split('\n')
+  log.rest[stream] = lines.pop() ?? ''
+  if (lines.length === 0) return
+  const pages = await kettu.call('ui.postMessage', { type: 'lines', stream, text: lines.join('\n') }, { frame: log.frame }).catch(() => 1)
+  if (pages === 0) stopFollowing(id)
+})
+kettu.on('process.exit', async ({ id }) => {
+  const log = followed.get(id)
+  followed.delete(id)
+  if (!log) return
+  for (const [stream, text] of Object.entries(log.rest)) if (text) await kettu.call('ui.postMessage', { type: 'lines', stream, text }, { frame: log.frame }).catch(() => 0)
+  const say = words(log.locale)
+  const container = await containerOf(log.container).catch(() => null)
+  await kettu.call('ui.postMessage', { type: 'end', state: container ? stateOf(container, say) : { text: say('gone'), tone: 'neutral' } }, { frame: log.frame }).catch(() => 0)
+})
+kettu.on('ui.message', async ({ view, frame, message, params, locale }) => {
+  if (view !== 'logs') return
+  const { type } = /** @type {{ type?: string }} */ (message ?? {})
+  if (type === 'open') return follow(frame, params?.id, locale)
+  if (type === 'here') for (const log of followed.values()) if (log.frame === frame) log.seen = Date.now()
+})
+
+// ---- What the user does
+
+kettu.on('view.data', async ({ view, params, locale }) => {
+  try {
+    if (view === 'containers') return await overview(locale)
+    if (view === 'container') return await details(params.id, locale)
+    if (view === 'storage') return await storage(locale)
+    if (view === 'log') {
+      const say = words(locale)
+      const container = await containerOf(params.id)
+      if (!container) return await details(params.id, locale)
+      const lines = await logOf(container.id, 400)
+      return {
+        refreshSeconds: REFRESH_SECONDS,
+        blocks: [
+          { type: 'heading', level: 1, text: titleOf(container), badges: [stateOf(container, say)] },
+          lines ? { type: 'code', language: 'log', code: lines } : { type: 'text', muted: true, text: say('noLog') },
+        ],
+      }
+    }
+  } catch (error) {
+    return trouble(error, locale)
+  }
+})
+
+/** Tells of what Docker removed. @param {string} text @param {Say} say */
+function freed(text, say) {
+  sizes = null
+  const amount = /(?:Total reclaimed space|Total):\s*([\d.]+\s*\w+)/.exec(text)?.[1]
+  return { notice: amount && bytes(amount) > 0 ? say('freed', { size: size(bytes(amount)) }) : say('nothing') }
+}
+
+/** @param {{ view: string, action: string, row?: string, params: Record<string, string>, locale: string }} request */
+async function act({ view, action, row, params, locale }) {
+  const say = words(locale)
+  if (action === 'guide') return void (await kettu.call('system.open', 'https://docs.docker.com/get-started/get-docker/'))
+  if (view === 'storage') {
+    if (action === 'clean-images') return freed(await docker(['image', 'prune', '--force'], 110_000), say)
+    if (action === 'clean-cache') return freed(await docker(['builder', 'prune', '--all', '--force'], 110_000), say)
+    if (action === 'clean-containers') return freed(await docker(['container', 'prune', '--force'], 110_000), say)
+    if (action === 'remove-image') {
+      // By its name, so that an image with a second one stays under that.
+      const [id = '', name = ''] = (row ?? '').split(' ')
+      if (!/^sha256:[a-f0-9]{64}$/.test(id) || name.startsWith('-')) return
+      await docker(['image', 'rm', name || id], 110_000)
+      sizes = null
+      return { notice: say('removed', { name: name || id.slice(7, 19) }) }
+    }
+    if (action === 'remove-volume' && row && VOLUME.test(row)) {
+      await docker(['volume', 'rm', row], 110_000)
+      sizes = null
+      return { notice: say('removed', { name: row }) }
+    }
+    return
+  }
+  const container = await containerOf(row ?? params.id)
+  if (!container) return { error: say('gone') }
+  if (action.startsWith('open-')) {
+    const port = Number(action.slice('open-'.length))
+    if (portsOf(container).open.some((one) => one.port === port)) await kettu.call('system.open', `http://localhost:${port}`)
+    return
+  }
+  if (['all-start', 'all-restart', 'all-stop'].includes(action) && container.project) {
+    const command = action.slice('all-'.length)
+    const own = (await containers()).filter(({ project, status }) => project === container.project && (command !== 'stop' || status !== 'exited'))
+    await docker([command, ...own.map(({ id }) => id)], 110_000)
+    use = null
+    return { notice: say(/** @type {Word} */ (`done_${command}`), { name: container.project }) }
+  }
+  if (!['start', 'stop', 'restart', 'unpause', 'rm'].includes(action)) return
+  await docker([action, container.id], 110_000)
+  return { notice: say(/** @type {Word} */ (`done_${action}`), { name: titleOf(container) }), ...(action === 'rm' ? { open: { view: 'containers' } } : {}) }
+}
+kettu.on('view.action', async ({ view, action, row, params, locale }) => {
+  const say = words(locale)
+  try {
+    return await act({ view, action, row, params: params ?? {}, locale })
+  } catch (error) {
+    return { error: error instanceof NoDocker ? say(error.kind) : say('refused', { why: error instanceof Error ? error.message : String(error) }) }
+  }
+})
+
+kettu.on('action.run', async ({ action }) => (action === 'open' ? { open: { view: 'containers' } } : undefined))
+
+// ---- `@` in a message: what a container is doing and what it wrote last
+
+kettu.on('mention.search', async ({ query, locale }) => {
+  const say = words(locale)
+  const typed = query.trim().toLowerCase()
+  try {
+    const all = (await containers()).filter(({ name, image, project }) => `${name} ${image} ${project}`.toLowerCase().includes(typed))
+    all.sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
+    return {
+      items: all.slice(0, 20).map((container) => ({
+        id: container.id,
+        title: titleOf(container).slice(0, 200),
+        subtitle: container.project ? `${container.project} · ${container.image}`.slice(0, 200) : container.image.slice(0, 200),
+        end: stateOf(container, say).text,
+        icon: /** @type {const} */ ('list'),
+        word: `${container.name}-logs`,
+      })),
+    }
+  } catch {
+    return { items: [] }
+  }
+})
+kettu.on('mention.content', async ({ item }) => {
+  const container = await containerOf(item)
+  if (!container) throw new Error(TEXT.en.gone)
+  const lines = await logOf(container.id, 200, 15_000)
+  const { text } = stateOf(container, words('en'))
+  return { title: `Logs of ${container.name}`.slice(0, 200), text: `Docker container ${container.name} (image ${container.image}). State: ${text}. Its last log lines:\n\n${lines || '(none)'}` }
+})
