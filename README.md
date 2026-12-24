@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-28%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="28 official plugins (26 Tier 2 + 2 Tier 3)"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-29%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="29 official plugins (27 Tier 2 + 2 Tier 3)"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox and Native Tier 3"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="Dual License: MIT (Tier 2) / AGPL-3.0 (Tier 3)"></a>
 </p>
@@ -38,11 +38,11 @@
 
 Plugins for [Kettu](https://github.com/KettuAI/Kettu). A plugin is a self-contained folder that brings an external service into Kettu: notices to your phone or group chat, issues you can mention in prompts, tools for your agents, side panels beside a session, or bidirectional Bot channels. Install it once and every coding agent you use gets it.
 
-These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, Notebook viewer, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
+These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, Notebook viewer, Docker, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
 
 <a id="official-plugins"></a>
 
-## Official Plugins (26 Tier 2 · MIT)
+## Official Plugins (27 Tier 2 · MIT)
 
 | Plugin                                   | Category      | What it does                                                                                                                                         |
 | :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -67,6 +67,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some o
 | [System monitor](system-monitor/README.md) | Development | Shows the load of the computer Kettu runs on, its processes, and which program holds which port, and stops the one in the way. |
 | [SQLite viewer](sqlite-viewer/README.md) | Development | Opens SQLite databases in the Files panel, read-only: tables, rows, search and structure, however large the file is. |
 | [Notebook viewer](notebook-viewer/README.md) | Development | Shows Jupyter notebooks in the Files panel as they were saved: text, formulas, code, plots, tables and errors. |
+| [Docker](docker/README.md) | Development | Lists the Docker containers by project, follows their logs, starts, stops and removes them, and frees up the space of old images. |
 | [To-do board](todo-board/README.md) | Productivity | A board of cards in the sidebar. Collect them from conversations, drag them along, and hand one to an agent. |
 | [Budget](budget/README.md) | Productivity | A daily and a monthly budget for your agents, with what is spent under the composer and a notification before it is all gone. |
 | [Read aloud](read-aloud/README.md) | Productivity | Reads replies and selected text with the voices of your computer, and leaves out code, tables and links. |
