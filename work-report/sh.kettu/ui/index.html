@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-shows="did">
+    <header class="top">
+      <div class="when">
+        <button id="previous" type="button" class="button quiet icon"></button>
+        <h1 id="title"></h1>
+        <button id="next" type="button" class="button quiet icon"></button>
+        <button id="today" type="button" class="button quiet" hidden></button>
+      </div>
+      <div id="kinds" class="choice" role="group"></div>
+      <button id="again" type="button" class="button quiet icon"></button>
+    </header>
+    <div id="sides" class="choice sides" role="group"></div>
+    <div id="problem" class="notice" role="alert" hidden></div>
+    <main>
+      <section class="did">
+        <div class="scroll">
+          <p id="figures" class="figures" role="status"></p>
+          <form id="whose" class="whose" hidden></form>
+          <p id="unread" class="notice" hidden></p>
+          <div id="groups"></div>
+          <div id="empty" class="empty" hidden></div>
+          <button id="change" type="button" class="link" hidden></button>
+        </div>
+        <form id="add" class="add">
+          <input id="more" class="field" maxlength="500" autocomplete="off" />
+          <button id="addit" type="submit" class="button"></button>
+        </form>
+      </section>
+      <section class="report">
+        <div class="bar">
+          <button id="write" type="button" class="button primary"></button>
+          <button id="copy" type="button" class="button"></button>
+          <button id="reset" type="button" class="button quiet" hidden></button>
+          <span id="state" class="state" role="status"></span>
+        </div>
+        <textarea id="text" class="text" spellcheck="false"></textarea>
+      </section>
+    </main>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

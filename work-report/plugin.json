@@ -1,0 +1,105 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "work-report",
+  "version": "1.0.0",
+  "description": "Your day, week or month as a report you can send",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/work-report",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["report", "standup", "daily", "weekly", "journal", "commits"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Work report", "zh-CN": "工作日报" },
+      "description": {
+        "en": "Your day, week or month as a report you can send",
+        "zh-CN": "把会话和提交整理成能直接交的日报、周报、月报"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["sessions.summary", "workspace.read", "git.read", "models.ask", "tools"],
+      "events": ["session.turnEnded"],
+      "settings": [
+        {
+          "key": "style",
+          "type": "text",
+          "title": { "en": "How a report should look", "zh-CN": "报告写法" },
+          "description": {
+            "en": "For Write it up: the sections, the tone, the length, or an example to follow. Left empty, it writes what was done, what is under way and what comes next.",
+            "zh-CN": "用于「帮我写」：可以写明分几部分、语气、长度，或贴一份范例。留空时按「完成、进行中、后续计划」来写。"
+          }
+        },
+        {
+          "key": "others",
+          "type": "boolean",
+          "title": { "en": "Include Bots and Routines", "zh-CN": "包含 Bot 和 Routines 的工作" },
+          "description": {
+            "en": "Sessions that a Bot or a Routine started count as your work too.",
+            "zh-CN": "由 Bot 或 Routine 发起的会话也算进报告。"
+          },
+          "default": true
+        }
+      ],
+      "views": [
+        {
+          "id": "report",
+          "kind": "custom",
+          "title": { "en": "Work report", "zh-CN": "工作日报" },
+          "description": {
+            "en": "What you did, and the report about it.",
+            "zh-CN": "你做了什么，以及对应的报告。"
+          },
+          "icon": "calendar",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "simple"
+        },
+        { "id": "simple", "kind": "page", "title": { "en": "Work report", "zh-CN": "工作日报" }, "icon": "calendar" }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open work report", "zh-CN": "打开工作日报" },
+          "description": { "en": "What you did today, as a report.", "zh-CN": "把今天做的事整理成报告。" },
+          "icon": "calendar"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "page",
+          "title": { "en": "Work report", "zh-CN": "工作日报" },
+          "icon": "calendar",
+          "view": "report"
+        }
+      ],
+      "tools": [
+        {
+          "name": "read_work_log",
+          "description": "Gives what the user worked on in a range of days, for a daily or weekly report: their sessions by title, their commits, finished workflow tasks, artifacts, and notes they wrote themselves, by project. The user's own report of those days comes with it when there is one.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "from": { "type": "string", "description": "The first day, as YYYY-MM-DD in the user's time zone. Today when left out." },
+              "to": { "type": "string", "description": "The last day, at most 31 days in all. The first day when left out." }
+            }
+          }
+        },
+        {
+          "name": "add_to_work_log",
+          "description": "Adds one line to the user's work log, for work that no session or commit shows, such as a meeting or a decision. Use it only when the user asks for it.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "text": { "type": "string", "description": "What was done, in one line of at most 500 characters." },
+              "day": { "type": "string", "description": "The day it was done, as YYYY-MM-DD. Today when left out." }
+            },
+            "required": ["text"]
+          }
+        }
+      ]
+    }
+  }
+}
