@@ -1,0 +1,141 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "service-status",
+  "version": "1.0.0",
+  "description": "Tells you when Claude, OpenAI, GitHub and more are down",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/service-status",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["status", "outage", "incident", "uptime", "claude", "openai", "github"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Service status", "zh-CN": "服务状态" },
+      "description": { "en": "Tells you when Claude, OpenAI, GitHub and more are down", "zh-CN": "Claude、OpenAI、GitHub 等服务出故障时提醒你" },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network:status.claude.com",
+        "network:status.openai.com",
+        "network:status.moonshot.cn",
+        "network:status.mistral.ai",
+        "network:groqstatus.com",
+        "network:status.cohere.com",
+        "network:status.factory.ai",
+        "network:ampcodestatus.com",
+        "network:www.githubstatus.com",
+        "network:status.npmjs.org",
+        "network:status.python.org",
+        "network:status.crates.io",
+        "network:www.dockerstatus.com",
+        "network:www.vercel-status.com",
+        "network:www.netlifystatus.com",
+        "network:status.supabase.com",
+        "network:status.sentry.io",
+        "network:linearstatus.com",
+        "background",
+        "system.notify",
+        "tools"
+      ],
+      "background": {
+        "every": "5m"
+      },
+      "settings": [
+        {
+          "key": "notify",
+          "type": "select",
+          "title": { "en": "Notify me of", "zh-CN": "提醒范围" },
+          "description": { "en": "For the services you follow. Which notifications show at all is set on this plugin’s page.", "zh-CN": "只针对你关注的服务。是否显示通知，在这个插件的页面里设置。" },
+          "default": "all",
+          "options": [
+            {
+              "value": "all",
+              "title": { "en": "Every problem", "zh-CN": "所有异常" }
+            },
+            {
+              "value": "major",
+              "title": { "en": "Only serious problems and outages", "zh-CN": "只提醒严重异常和故障" }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "service_status",
+          "description": "Says whether a service has an outage or a problem now, from its public status page: Claude, OpenAI, Kimi, Mistral, Groq, Cohere, Factory, Amp, GitHub, npm, PyPI, crates.io, Docker, Vercel, Netlify, Supabase, Sentry and Linear. Use it when requests to one of them fail, time out or are refused without a reason in the project, before looking for the mistake there.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "service": {
+                "type": "string",
+                "description": "One of them by name, such as GitHub, for its open and recent incidents and the parts that are affected. All of them in short when left out."
+              }
+            }
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "status",
+          "kind": "page",
+          "title": { "en": "Service status", "zh-CN": "服务状态" },
+          "description": { "en": "Which of the services you depend on have trouble now.", "zh-CN": "你依赖的服务现在是否正常。" },
+          "icon": "globe",
+          "pane": true
+        },
+        {
+          "id": "service",
+          "kind": "page",
+          "title": { "en": "Service", "zh-CN": "服务" },
+          "icon": "globe"
+        },
+        {
+          "id": "incident",
+          "kind": "page",
+          "title": { "en": "Incident", "zh-CN": "事件" },
+          "icon": "alert"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open service status", "zh-CN": "打开服务状态" },
+          "description": { "en": "Whether Claude, OpenAI, GitHub and others work.", "zh-CN": "看看 Claude、OpenAI、GitHub 等是否正常。" },
+          "icon": "globe"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "statusbar.item",
+          "id": "trouble",
+          "title": { "en": "Service trouble", "zh-CN": "服务异常" },
+          "description": { "en": "Shows only while a service you follow has a problem.", "zh-CN": "只在你关注的服务出现异常时显示。" },
+          "icon": "alert"
+        },
+        {
+          "slot": "tray.widget",
+          "id": "tray",
+          "title": { "en": "Service status", "zh-CN": "服务状态" },
+          "icon": "globe"
+        },
+        {
+          "slot": "notice.kind",
+          "id": "trouble-begins",
+          "title": { "en": "A service has a problem", "zh-CN": "服务出现异常" },
+          "icon": "alert"
+        },
+        {
+          "slot": "notice.kind",
+          "id": "trouble-ends",
+          "title": { "en": "A service works again", "zh-CN": "服务恢复正常" },
+          "icon": "check"
+        }
+      ]
+    }
+  }
+}
