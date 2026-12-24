@@ -38,7 +38,7 @@
 
 Plugins for [Kettu](https://github.com/KettuAI/Kettu). A plugin is a self-contained folder that brings an external service into Kettu: notices to your phone or group chat, issues you can mention in prompts, tools for your agents, side panels beside a session, or bidirectional Bot channels. Install it once and every coding agent you use gets it.
 
-These plugins are published to the Kettu Marketplace under `@kettu-labs`. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
+These plugins are published to the Kettu Marketplace under `@kettu-labs`. Ten of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
 
 <a id="official-plugins"></a>
 
