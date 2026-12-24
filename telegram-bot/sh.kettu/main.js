@@ -11,6 +11,8 @@ const RETRY_MAX_MS = 30_000
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 60_000
 const UPLOAD_TIMEOUT_MS = 60_000
+/** The longest pause Telegram may ask for that a message waits out. */
+const RATE_LIMIT_MAX_WAIT_MS = 15_000
 const MAX_TOPIC_NAMES = 500
 // The topic every forum starts with, which Telegram counts as the group itself.
 const GENERAL_TOPIC = 1
@@ -73,10 +75,11 @@ const connections = new Map()
 let generation = 0
 
 class TelegramError extends Error {
-  /** @param {string} message @param {number} code */
-  constructor(message, code) {
+  /** @param {string} message @param {number} code @param {number} [retryAfterMs] */
+  constructor(message, code, retryAfterMs = 0) {
     super(message)
     this.code = code
+    this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -246,7 +249,7 @@ async function tgAnswer(token, send) {
     // Never let the token reach a status line or a log.
     throw new TelegramError(errorMessage(error).split(token).join('<token>'), 0)
   }
-  /** @type {{ ok?: boolean; result?: unknown; description?: string; error_code?: number }} */
+  /** @type {{ ok?: boolean; result?: unknown; description?: string; error_code?: number; parameters?: { retry_after?: number } }} */
   let parsed = {}
   try {
     parsed = JSON.parse(response.body)
@@ -257,9 +260,26 @@ async function tgAnswer(token, send) {
     throw new TelegramError(
       parsed.description ?? `Telegram HTTP ${response.status}`,
       parsed.error_code ?? response.status,
+      Math.ceil((Number(parsed.parameters?.retry_after) || 0) * 1000),
     )
   }
   return parsed.result
+}
+
+/**
+ * Sends once more after the pause Telegram asks for. Only then: a message that failed in any other
+ * way may have arrived.
+ * @param {() => Promise<unknown>} send
+ */
+async function whenAllowed(send) {
+  try {
+    return await send()
+  } catch (error) {
+    const pause = error instanceof TelegramError && error.code === 429 ? error.retryAfterMs : 0
+    if (pause <= 0 || pause > RATE_LIMIT_MAX_WAIT_MS) throw error
+    await new Promise((resolve) => setTimeout(() => resolve(undefined), pause))
+    return send()
+  }
 }
 
 /** @param {string} token */
@@ -663,14 +683,13 @@ function topicOf(threadId, chatId) {
 async function sendFile(token, file, fields) {
   if (file.kind === 'image') {
     try {
-      await tgUpload(token, 'sendPhoto', 'photo', file, fields)
-      return
+      return await whenAllowed(() => tgUpload(token, 'sendPhoto', 'photo', file, fields))
     } catch (error) {
       const code = error instanceof TelegramError ? error.code : 0
       if (code !== 400 && code !== 413) throw error
     }
   }
-  await tgUpload(token, 'sendDocument', 'document', file, fields)
+  return whenAllowed(() => tgUpload(token, 'sendDocument', 'document', file, fields))
 }
 
 /** The line that tells the chat which files are missing. @param {string[]} names */
@@ -725,7 +744,6 @@ kettu.on('botChannel.reply', async (event) => {
   if (!token) throw new Error('Missing Telegram bot token')
 
   const replyTo = digits(event.messageId)
-  const topic = topicOf(event.threadId, event.chatId)
 
   if (event.payload.status === 'accepted' && replyTo !== undefined) {
     try {
@@ -740,6 +758,38 @@ kettu.on('botChannel.reply', async (event) => {
     }
   }
 
+  await deliver(token, event, replyTo)
+})
+
+kettu.on('botChannel.send', async (event) => {
+  if (event.channel !== CHANNEL) return undefined
+  if (!event.connection) return { ok: false, error: 'No Telegram connection to send on' }
+  try {
+    const token = connections.get(event.connection)?.token || (await readToken(event.connection))
+    if (!token) return { ok: false, error: 'Missing Telegram bot token' }
+    return { ok: true, messageId: await deliver(token, event) }
+  } catch (error) {
+    const limited = error instanceof TelegramError && error.code === 429
+    return { ok: false, error: errorMessage(error), ...(limited ? { code: 'rate_limited' } : {}) }
+  }
+})
+
+/**
+ * Sends a message with its files to a chat and gives the id of its first part.
+ * @param {string} token
+ * @param {Pick<import('../../types/index').BotChannelSendEvent, 'chatId' | 'threadId' | 'payload'>} event
+ * @param {number} [replyTo] the message it answers
+ */
+async function deliver(token, event, replyTo) {
+  const topic = topicOf(event.threadId, event.chatId)
+  /** @type {string | undefined} */
+  let first
+  /** @param {unknown} sent */
+  const sentAs = (sent) => {
+    const id = /** @type {{ message_id?: number } | undefined} */ (sent)?.message_id
+    if (first === undefined && id !== undefined) first = String(id)
+  }
+
   const header = event.payload.title ? `${event.payload.title}\n` : ''
   const footer = event.payload.meta ? `\n\n${event.payload.meta}` : ''
   const full = `${header}${event.payload.body}${footer}`.trim()
@@ -747,19 +797,16 @@ kettu.on('botChannel.reply', async (event) => {
   const quote = replyTo !== undefined ? { message_id: replyTo, allow_sending_without_reply: true } : null
 
   /** @param {string} text @param {boolean} quotes */
-  const sendText = (text, quotes) =>
-    tgRequest(
-      token,
-      'sendMessage',
-      {
-        chat_id: event.chatId,
-        text,
-        link_preview_options: { is_disabled: true },
-        ...(quotes ? { reply_parameters: quote } : {}),
-        ...(topic !== undefined ? { message_thread_id: topic } : {}),
-      },
-      15_000,
-    )
+  const sendText = async (text, quotes) => {
+    const body = {
+      chat_id: event.chatId,
+      text,
+      link_preview_options: { is_disabled: true },
+      ...(quotes ? { reply_parameters: quote } : {}),
+      ...(topic !== undefined ? { message_thread_id: topic } : {}),
+    }
+    sentAs(await whenAllowed(() => tgRequest(token, 'sendMessage', body, 15_000)))
+  }
 
   // The first message quotes the one it answers.
   let quotes = quote !== null
@@ -772,18 +819,20 @@ kettu.on('botChannel.reply', async (event) => {
   const unsent = []
   for (const file of files) {
     try {
-      await sendFile(token, file, {
-        chat_id: event.chatId,
-        ...(quotes ? { reply_parameters: JSON.stringify(quote) } : {}),
-        ...(topic !== undefined ? { message_thread_id: String(topic) } : {}),
-      })
+      sentAs(
+        await sendFile(token, file, {
+          chat_id: event.chatId,
+          ...(quotes ? { reply_parameters: JSON.stringify(quote) } : {}),
+          ...(topic !== undefined ? { message_thread_id: String(topic) } : {}),
+        }),
+      )
       quotes = false
     } catch (error) {
       console.warn(`Could not send ${file.name} to Telegram: ${errorMessage(error)}`)
       unsent.push(file.name)
     }
   }
-  if (unsent.length === 0) return
+  if (unsent.length === 0) return first
   try {
     await sendText(await unsentLine(unsent), quotes)
   } catch (error) {
@@ -791,4 +840,5 @@ kettu.on('botChannel.reply', async (event) => {
     if (!full) throw error
     console.warn(`Could not say which files are missing: ${errorMessage(error)}`)
   }
-})
+  return first
+}

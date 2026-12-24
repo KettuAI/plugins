@@ -412,28 +412,28 @@ test('required settings and page views match each plugin', () => {
 // Kettu copies a shared credential to a Bot's connection by key, so the keys are the old settings'.
 const CONNECTIONS = {
   'telegram-bot': {
-    version: '1.2.0',
+    version: '1.3.0',
     roles: { member: ['ignore'] },
     ownerIdentity: 'platform',
     fields: { botToken: 'secret' },
     required: ['botToken'],
   },
   'feishu-bot': {
-    version: '1.2.0',
+    version: '1.3.0',
     roles: { 'same-company': ['ask'], external: ['ignore'] },
     ownerIdentity: 'connection',
     fields: { domain: 'select', appId: 'string', appSecret: 'secret' },
     required: ['appId', 'appSecret'],
   },
   'discord-bot': {
-    version: '1.1.0',
+    version: '1.2.0',
     roles: { member: ['ignore'] },
     ownerIdentity: 'platform',
     fields: { botToken: 'secret' },
     required: ['botToken'],
   },
   'github-bot': {
-    version: '1.3.0',
+    version: '1.4.0',
     roles: { maintainer: ['ask'], other: ['ignore', ['ignore', 'ask']] },
     // GitHub has no way to add a file to a comment.
     outboundFiles: undefined,
@@ -445,7 +445,7 @@ const CONNECTIONS = {
     required: ['repos'],
   },
   'custom-bridge': {
-    version: '1.2.0',
+    version: '1.3.0',
     // The bridge lists its own.
     roles: {},
     ownerIdentity: 'connection',
@@ -460,7 +460,8 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
     const manifest = read(name)
     const entry = manifest.extensions['sh.kettu']
     assert.equal(manifest.version, want.version)
-    assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
+    // Kettu before 0.1.106 names an issue of its own choice when none was chosen.
+    assert.equal(entry.kettu, name === 'github-bot' ? '>=0.1.106 || 0.0.0' : BOT_V2, 'older apps must refuse it')
     const [channel] = entry.botChannels
     const { connection } = channel
     assert.ok(connection, 'declares a connection')

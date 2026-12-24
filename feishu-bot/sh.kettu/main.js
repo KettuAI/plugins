@@ -15,6 +15,12 @@ const CHAT_TTL_MS = 10 * 60_000
 const MAX_FILES = 5
 const DOWNLOAD_TIMEOUT_MS = 60_000
 const UPLOAD_TIMEOUT_MS = 60_000
+/** The longest pause Feishu may ask for that a message waits out. */
+const RATE_LIMIT_MAX_WAIT_MS = 15_000
+/** Too many requests of the app, and too many messages to one chat. */
+const RATE_LIMIT_CODES = [99991400, 230020]
+/** How many threads a connection remembers a message of. */
+const MAX_THREADS = 500
 /** What Feishu calls the kinds of file it can open, by extension; any other goes as a stream. */
 const FILE_TYPES = new Map([
   ['pdf', 'pdf'],
@@ -892,6 +898,7 @@ async function handleReceiveEvent(conn, envelope) {
   const files = fromBot ? [] : await filesOf(conn, msg.message_id, messageType, content)
   if (!text && files.length === 0) return
 
+  if (isGroup && msg.thread_id) await rememberThread(conn.id, msg.thread_id, msg.message_id)
   const chat = isGroup ? await chatInfoOf(conn, msg.chat_id) : null
   const eventId = envelope.header.event_id ?? msg.message_id
   await kettu.call('bots.inbound', {
@@ -1061,7 +1068,20 @@ async function postOpen(origin, token, url, body) {
     body: JSON.stringify(body),
     timeoutMs: 15_000,
   })
-  return { status: res.status, code: parseJson(res.body).code }
+  const json = parseJson(res.body)
+  const limited = res.status === 429 || RATE_LIMIT_CODES.includes(json.code)
+  const pauseMs = limited ? Math.max(1, Number(res.headers['x-ogw-ratelimit-reset']) || 0) * 1000 : 0
+  return { status: res.status, code: json.code, msg: json.msg, messageId: json.data?.message_id, limited, pauseMs }
+}
+
+/** Feishu refused a message; `limited` when only for now. */
+class MessageRefused extends Error {
+  /** @param {Awaited<ReturnType<typeof postOpen>>} sent */
+  constructor(sent) {
+    const reason = typeof sent.msg === 'string' && sent.msg ? `: ${sent.msg}` : ''
+    super(`Feishu answered ${sent.code ?? 'no code'} (HTTP ${sent.status})${reason}`)
+    this.limited = sent.limited
+  }
 }
 
 /** @param {{ status: number; code: unknown }} sent */
@@ -1137,8 +1157,52 @@ kettu.on('botChannel.reply', async (event) => {
     if (reacted && succeeded(reacted)) return
   }
 
+  await deliver(origin, token, event, messageId, inThread, event.payload.status)
+})
+
+/** @param {string} connectionId @returns {Promise<Record<string, string>>} thread id to a message in it */
+async function threadsOf(connectionId) {
+  const kept = await kettu.call('storage.get', `threads:${connectionId}`).catch(() => null)
+  return kept && typeof kept === 'object' ? /** @type {Record<string, string>} */ (kept) : {}
+}
+
+/**
+ * Keeps a message of a thread: Feishu takes a new one there only as a reply to one in it.
+ * @param {string} connectionId @param {string} threadId @param {string} messageId
+ */
+async function rememberThread(connectionId, threadId, messageId) {
+  const { [threadId]: _, ...others } = await threadsOf(connectionId)
+  const entries = [...Object.entries(others), [threadId, messageId]].slice(-MAX_THREADS)
+  await kettu.call('storage.set', `threads:${connectionId}`, Object.fromEntries(entries)).catch(() => {})
+}
+
+kettu.on('botChannel.send', async (event) => {
+  if (event.channel !== CHANNEL) return undefined
+  if (!event.connection) return { ok: false, error: 'No Feishu connection to send on' }
+  try {
+    const { origin, token } = await senderFor(event.connection)
+    // A thread nothing was heard from gets the message in its chat.
+    const inside = event.threadId ? ((await threadsOf(event.connection))[event.threadId] ?? null) : null
+    return { ok: true, messageId: await deliver(origin, token, event, inside, inside !== null) }
+  } catch (error) {
+    const limited = error instanceof MessageRefused && error.limited
+    return { ok: false, error: errorMessage(error), ...(limited ? { code: 'rate_limited' } : {}) }
+  }
+})
+
+/**
+ * Sends a message with its files to a chat and gives the id of its first part.
+ * @param {string} origin @param {string} token
+ * @param {Pick<import('../../types/index').BotChannelSendEvent, 'chatId' | 'payload'>} event
+ * @param {string | null} messageId the message it answers @param {boolean} inThread
+ * @param {import('../../types/index').BotChannelReplyEvent['payload']['status']} [status]
+ */
+async function deliver(origin, token, event, messageId, inThread, status) {
+  /** @type {string | undefined} */
+  let first
+
   /** @param {string} type @param {unknown} content @param {boolean} asReply */
-  const post = (type, content, asReply) =>
+  const postOnce = (type, content, asReply) =>
     messageId !== null && asReply
       ? postOpen(origin, token, `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
           msg_type: type,
@@ -1150,13 +1214,23 @@ kettu.on('botChannel.reply', async (event) => {
           msg_type: type,
           content: JSON.stringify(content),
         })
+  /** @param {string} type @param {unknown} content @param {boolean} asReply */
+  const post = async (type, content, asReply) => {
+    let sent = await postOnce(type, content, asReply)
+    if (sent.limited && sent.pauseMs <= RATE_LIMIT_MAX_WAIT_MS) {
+      await new Promise((resolve) => setTimeout(() => resolve(undefined), sent.pauseMs))
+      sent = await postOnce(type, content, asReply)
+    }
+    if (succeeded(sent) && typeof sent.messageId === 'string') first ??= sent.messageId
+    return sent
+  }
 
   const template =
-    event.payload.status === 'failed'
+    status === 'failed'
       ? 'red'
-      : event.payload.status === 'waiting_user'
+      : status === 'waiting_user'
         ? 'orange'
-        : event.payload.status === 'done'
+        : status === 'done'
           ? 'green'
           : 'blue'
   const files = event.payload.files ?? []
@@ -1189,11 +1263,13 @@ kettu.on('botChannel.reply', async (event) => {
 
     // The first part quotes the message; in a thread every part stays in it.
     const asReply = i === 0 || inThread
-    if (succeeded(await post('interactive', card, asReply))) continue
+    const asCard = await post('interactive', card, asReply)
+    if (succeeded(asCard)) continue
+    if (asCard.limited) throw new MessageRefused(asCard)
 
     const text = `${i === 0 && event.payload.title ? `${event.payload.title}\n` : ''}${chunks[i]}${i === chunks.length - 1 && event.payload.meta ? `\n${event.payload.meta}` : ''}`
     const fallback = await post('text', { text }, asReply)
-    if (!succeeded(fallback)) throw new Error(`Feishu reply failed with HTTP ${fallback.status}`)
+    if (!succeeded(fallback)) throw new MessageRefused(fallback)
   }
 
   /** @type {string[]} */
@@ -1202,14 +1278,15 @@ kettu.on('botChannel.reply', async (event) => {
     try {
       const message = await fileMessage(origin, token, file)
       const sent = await post(message.type, message.content, true)
-      if (!succeeded(sent)) throw new Error(`Feishu answered ${sent.code} (HTTP ${sent.status})`)
+      if (!succeeded(sent)) throw new MessageRefused(sent)
     } catch (error) {
       console.warn(`Could not send ${file.name} to Feishu: ${errorMessage(error)}`)
       unsent.push(file.name)
     }
   }
-  if (unsent.length === 0) return
+  if (unsent.length === 0) return first
   const noted = await post('text', { text: await unsentLine(unsent) }, !hasText || inThread).catch(() => null)
   // With text the answer itself is there, so the reply did not fail.
   if (!hasText && !(noted && succeeded(noted))) throw new Error(`Could not send ${unsent.join(', ')}`)
-})
+  return first
+}
