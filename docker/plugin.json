@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "docker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "See Docker containers, follow their logs, start and stop",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/docker",
@@ -35,14 +35,26 @@
       "views": [
         {
           "id": "containers",
-          "kind": "page",
+          "kind": "custom",
           "title": { "en": "Docker", "zh-CN": "Docker" },
           "description": {
             "en": "The containers of this computer, by project.",
             "zh-CN": "这台电脑上的容器，按项目分组。"
           },
           "icon": "database",
+          "entry": "./sh.kettu/ui/workbench.html",
+          "fallback": "overview",
           "pane": true
+        },
+        {
+          "id": "overview",
+          "kind": "page",
+          "title": { "en": "Docker", "zh-CN": "Docker" },
+          "description": {
+            "en": "The containers of this computer, by project.",
+            "zh-CN": "这台电脑上的容器，按项目分组。"
+          },
+          "icon": "database"
         },
         {
           "id": "container",
@@ -90,7 +102,7 @@
           "slot": "sidebar.page",
           "id": "containers",
           "title": { "en": "Docker", "zh-CN": "Docker" },
-          "icon": "database",
+          "icon": "./sh.kettu/docker.svg",
           "view": "containers"
         }
       ]
