@@ -1,0 +1,255 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "http-requests",
+  "version": "1.0.0",
+  "description": "Send the requests of your project's .http files",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/http-requests",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "http",
+    "rest",
+    "api",
+    "requests",
+    "client"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": {
+        "en": "HTTP requests",
+        "zh-CN": "HTTP 请求"
+      },
+      "description": {
+        "en": "Send the requests of your project's .http files",
+        "zh-CN": "发送项目里 .http 文件中的请求并查看响应"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "files.read",
+        "network:*",
+        "network.custom",
+        "tools",
+        "prompt.attach",
+        "sessions.summary"
+      ],
+      "settings": [
+        {
+          "type": "section",
+          "title": {
+            "en": "This computer and your network",
+            "zh-CN": "本机和内网"
+          },
+          "description": {
+            "en": "Public addresses work right away. Kettu lets a plugin reach this computer and private networks only at the addresses you enter here, with their port.",
+            "zh-CN": "公网地址可以直接使用。本机和内网的地址需要在这里填写（包括端口），Kettu 才允许插件访问。"
+          }
+        },
+        {
+          "key": "address1",
+          "type": "url",
+          "title": {
+            "en": "Address 1",
+            "zh-CN": "地址 1"
+          },
+          "description": {
+            "en": "Such as http://localhost:3000",
+            "zh-CN": "例如 http://localhost:3000"
+          }
+        },
+        {
+          "key": "address2",
+          "type": "url",
+          "title": {
+            "en": "Address 2",
+            "zh-CN": "地址 2"
+          }
+        },
+        {
+          "key": "address3",
+          "type": "url",
+          "title": {
+            "en": "Address 3",
+            "zh-CN": "地址 3"
+          }
+        },
+        {
+          "key": "address4",
+          "type": "url",
+          "title": {
+            "en": "Address 4",
+            "zh-CN": "地址 4"
+          }
+        },
+        {
+          "key": "address5",
+          "type": "url",
+          "title": {
+            "en": "Address 5",
+            "zh-CN": "地址 5"
+          }
+        },
+        {
+          "type": "section",
+          "title": {
+            "en": "Sending",
+            "zh-CN": "发送"
+          }
+        },
+        {
+          "key": "timeout",
+          "type": "number",
+          "title": {
+            "en": "Wait for an answer",
+            "zh-CN": "等待响应的时间"
+          },
+          "min": 1,
+          "max": 80,
+          "unit": {
+            "en": "seconds",
+            "zh-CN": "秒"
+          },
+          "default": 30
+        },
+        {
+          "key": "redirects",
+          "type": "boolean",
+          "title": {
+            "en": "Follow redirects",
+            "zh-CN": "跟随重定向"
+          },
+          "description": {
+            "en": "A request with # @no-redirect never does.",
+            "zh-CN": "带有 # @no-redirect 的请求不会跟随。"
+          },
+          "default": true
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_requests",
+          "description": "Lists the requests written in the .http and .rest files of the session's project, by file, with their names, and the environments there are. They are templates: {{name}} stands for a variable.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "Only those of this file, as a path in the project."
+              }
+            }
+          }
+        },
+        {
+          "name": "send_request",
+          "description": "Sends one request of a .http or .rest file of the session's project and gives its answer: status, headers and body. Use it to try an API the way the project has it written down. Values of private environment files and .env are filled in and not shown.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "type": "string",
+                "description": "The request's name, or its method and address as list_requests gives them."
+              },
+              "file": {
+                "type": "string",
+                "description": "The file it is in, as a path in the project. Needed when several have one like it."
+              },
+              "environment": {
+                "type": "string",
+                "description": "The environment to take variables from. The one the user picked, when left out."
+              },
+              "variables": {
+                "type": "string",
+                "description": "Values for variables, one name=value on each line. They come before those of the files."
+              }
+            },
+            "required": [
+              "request"
+            ]
+          }
+        }
+      ],
+      "mentions": [
+        {
+          "id": "answers",
+          "title": {
+            "en": "HTTP answers",
+            "zh-CN": "HTTP 响应"
+          },
+          "icon": "globe"
+        }
+      ],
+      "views": [
+        {
+          "id": "requests",
+          "kind": "page",
+          "title": {
+            "en": "HTTP requests",
+            "zh-CN": "HTTP 请求"
+          },
+          "description": {
+            "en": "The requests of your project's .http files.",
+            "zh-CN": "项目里 .http 文件中的请求。"
+          },
+          "icon": "globe",
+          "pane": true
+        },
+        {
+          "id": "request",
+          "kind": "page",
+          "title": {
+            "en": "Request",
+            "zh-CN": "请求"
+          },
+          "icon": "globe"
+        },
+        {
+          "id": "file",
+          "kind": "page",
+          "title": {
+            "en": "Requests",
+            "zh-CN": "请求"
+          },
+          "icon": "globe"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "file.preview",
+          "id": "file",
+          "title": {
+            "en": "Requests",
+            "zh-CN": "请求"
+          },
+          "icon": "globe",
+          "view": "file",
+          "when": {
+            "extensions": [
+              "http",
+              "rest"
+            ]
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "en": "HTTP requests",
+            "zh-CN": "HTTP 请求"
+          },
+          "description": {
+            "en": "Send the requests of your project's .http files.",
+            "zh-CN": "发送项目里 .http 文件中的请求。"
+          },
+          "icon": "globe"
+        }
+      ]
+    }
+  }
+}

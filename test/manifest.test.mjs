@@ -32,6 +32,7 @@ const NAMES = [
   'sqlite-viewer',
   'notebook-viewer',
   'docker',
+  'http-requests',
   'gitlab',
   'notes',
   'excalidraw',
@@ -59,6 +60,8 @@ const ICONS = new Set(
 const read = (name) => JSON.parse(readFileSync(path.join(ROOT, name, 'plugin.json'), 'utf8'))
 const entryOf = (name) => read(name).extensions['sh.kettu']
 const permission = /^(?:sessions\.summary|sessions\.content|sessions\.start|tools|prompt\.attach|requests\.check|requests\.answer|bots\.bridge|network\.custom|kettu\.connector|remote\.hosts|remote\.stream|remote\.forward|projects\.paths|desktop\.control|usage\.read|providers\.read|files\.read|files\.write|git\.read|git\.write|workspace\.read|process\.run|system\.open|system\.notify|background|network:(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/
+// Only these may ask for every public address: where they go is up to the user's own files.
+const ANYWHERE = new Set(['http-requests'])
 const SETTING_TYPES = new Set(['boolean', 'string', 'text', 'number', 'select', 'secret', 'url'])
 const REQUIRED_SETTING_TYPES = new Set(['string', 'secret', 'url'])
 // Marketplace v2 约定的官方插件场景分类映射。
@@ -89,6 +92,7 @@ const EXPECTED_CATEGORIES = {
   'sqlite-viewer': 'development',
   'notebook-viewer': 'development',
   docker: 'development',
+  'http-requests': 'development',
   gitlab: 'development',
   notes: 'productivity',
   excalidraw: 'productivity',
@@ -129,7 +133,7 @@ for (const name of NAMES) {
     // 校验插件声明的 Marketplace v2 场景分类合法且准确。
     assert.ok(ALLOWED_CATEGORIES.has(entry.category), `${name} category ${entry.category}`)
     assert.equal(entry.category, EXPECTED_CATEGORIES[name], `${name} expected category`)
-    assert.ok(entry.permissions.every((p) => permission.test(p)), entry.permissions.join())
+    assert.ok(entry.permissions.every((p) => permission.test(p) || (p === 'network:*' && ANYWHERE.has(name))), entry.permissions.join())
     // 校验不存在重复权限，也不存在已被同族通配符 `network:*.domain` 严格覆盖的子域名冗余权限。
     assert.equal(new Set(entry.permissions).size, entry.permissions.length, `${name} duplicate permissions`)
     const wildcards = entry.permissions
