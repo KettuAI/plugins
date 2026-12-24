@@ -686,7 +686,7 @@ struct PanelBody: View {
           .padding(.horizontal, Metrics.bodyInset)
           .padding(.vertical, 2)
       } else if let request = model.requests.first {
-        RequestCard(model: model, request: request)
+        RequestCard(model: model, request: request, measuring: staticSignals)
           .padding(.horizontal, Metrics.bodyInset)
           .padding(.vertical, 2)
       } else {
@@ -1238,6 +1238,8 @@ struct NoteView: View {
 struct RequestCard: View {
   @ObservedObject var model: IslandModel
   let request: IslandRequest
+  /// Laid out unseen to measure the panel.
+  var measuring = false
 
   var body: some View {
     let row = model.row(request.row)
@@ -1264,14 +1266,23 @@ struct RequestCard: View {
             .monospacedDigit()
         }
       }
-      Text(request.title)
-        .font(Fonts.ui(12.5, .semibold))
-        .foregroundColor(Theme.attention)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
-        .padding(.horizontal, 2)
+      // Another request's title comes in with a short move, so a change of card is not missed.
+      ZStack(alignment: .leading) {
+        Text(request.title)
+          .font(Fonts.ui(12.5, .semibold))
+          .foregroundColor(Theme.attention)
+          .id(request.key)
+          .transition(
+            .asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .identity))
+      }
+      .animation(model.reduceMotion ? nil : .easeOut(duration: 0.2), value: request.key)
+      .padding(.top, 10)
+      .padding(.bottom, 6)
+      .padding(.horizontal, 2)
       if !request.lines.isEmpty {
-        if request.code {
+        if request.whole != nil {
+          WholeText(model: model, request: request, measuring: measuring)
+        } else if request.code {
           Text(request.lines.joined(separator: "\n"))
             .font(Fonts.mono(11.5))
             .foregroundColor(Theme.text)
@@ -1303,6 +1314,8 @@ struct RequestCard: View {
             }
           }
         }
+        .disabled(model.holding)
+        .opacity(model.holding ? 0.6 : 1)
         .padding(.top, 8)
         HStack {
           footer
@@ -1356,9 +1369,14 @@ struct RequestCard: View {
       }
     } else {
       ForEach(request.options, id: \.id) { option in
+        // A text that fits is read as soon as it shows, so its buttons never look otherwise.
+        let unread =
+          request.whole != nil && option.style != "deny" && !model.readAll && !model.fits(request)
         ActionButton(label: option.label, style: option.style) {
           model.answer(request, option: option)
         }
+        .disabled(model.holding || unread)
+        .opacity(unread ? 0.4 : model.holding ? 0.6 : 1)
       }
     }
   }
