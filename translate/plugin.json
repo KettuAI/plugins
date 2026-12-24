@@ -1,0 +1,155 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "translate",
+  "version": "1.0.0",
+  "description": "Translate replies, selected text and your draft",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/translate",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["translate", "translation", "language", "writing"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Translate", "zh-CN": "翻译" },
+      "description": { "en": "Translate replies, selected text and your draft", "zh-CN": "翻译回复、选中的文字和正在写的消息" },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["models.ask", "providers.read"],
+      "settings": [
+        {
+          "key": "into",
+          "type": "select",
+          "title": { "en": "Translate messages into", "zh-CN": "消息译成" },
+          "description": { "en": "A text that is already in this language goes into the other one.", "zh-CN": "本来就是这种语言的文字，会译成下面那种语言。" },
+          "options": [
+            { "value": "auto", "title": { "en": "The language of Kettu", "zh-CN": "Kettu 的界面语言" } },
+            { "value": "en", "title": { "en": "English", "zh-CN": "English" } },
+            { "value": "zh-CN", "title": { "en": "简体中文", "zh-CN": "简体中文" } },
+            { "value": "zh-TW", "title": { "en": "繁體中文", "zh-CN": "繁體中文" } },
+            { "value": "ja", "title": { "en": "日本語", "zh-CN": "日本語" } },
+            { "value": "ko", "title": { "en": "한국어", "zh-CN": "한국어" } },
+            { "value": "es", "title": { "en": "Español", "zh-CN": "Español" } },
+            { "value": "fr", "title": { "en": "Français", "zh-CN": "Français" } },
+            { "value": "de", "title": { "en": "Deutsch", "zh-CN": "Deutsch" } },
+            { "value": "pt-BR", "title": { "en": "Português (Brasil)", "zh-CN": "Português (Brasil)" } },
+            { "value": "pt", "title": { "en": "Português", "zh-CN": "Português" } },
+            { "value": "it", "title": { "en": "Italiano", "zh-CN": "Italiano" } },
+            { "value": "nl", "title": { "en": "Nederlands", "zh-CN": "Nederlands" } },
+            { "value": "ru", "title": { "en": "Русский", "zh-CN": "Русский" } },
+            { "value": "uk", "title": { "en": "Українська", "zh-CN": "Українська" } },
+            { "value": "pl", "title": { "en": "Polski", "zh-CN": "Polski" } },
+            { "value": "cs", "title": { "en": "Čeština", "zh-CN": "Čeština" } },
+            { "value": "sv", "title": { "en": "Svenska", "zh-CN": "Svenska" } },
+            { "value": "da", "title": { "en": "Dansk", "zh-CN": "Dansk" } },
+            { "value": "nb", "title": { "en": "Norsk", "zh-CN": "Norsk" } },
+            { "value": "fi", "title": { "en": "Suomi", "zh-CN": "Suomi" } },
+            { "value": "hu", "title": { "en": "Magyar", "zh-CN": "Magyar" } },
+            { "value": "ro", "title": { "en": "Română", "zh-CN": "Română" } },
+            { "value": "el", "title": { "en": "Ελληνικά", "zh-CN": "Ελληνικά" } },
+            { "value": "tr", "title": { "en": "Türkçe", "zh-CN": "Türkçe" } },
+            { "value": "ar", "title": { "en": "العربية", "zh-CN": "العربية" } },
+            { "value": "he", "title": { "en": "עברית", "zh-CN": "עברית" } },
+            { "value": "fa", "title": { "en": "فارسی", "zh-CN": "فارسی" } },
+            { "value": "hi", "title": { "en": "हिन्दी", "zh-CN": "हिन्दी" } },
+            { "value": "bn", "title": { "en": "বাংলা", "zh-CN": "বাংলা" } },
+            { "value": "th", "title": { "en": "ไทย", "zh-CN": "ไทย" } },
+            { "value": "vi", "title": { "en": "Tiếng Việt", "zh-CN": "Tiếng Việt" } },
+            { "value": "id", "title": { "en": "Bahasa Indonesia", "zh-CN": "Bahasa Indonesia" } }
+          ],
+          "default": "auto"
+        },
+        {
+          "key": "drafts",
+          "type": "select",
+          "title": { "en": "Translate drafts into", "zh-CN": "草稿译成" },
+          "description": { "en": "For the button in the composer.", "zh-CN": "用于输入框里的翻译按钮。" },
+          "options": [
+            { "value": "en", "title": { "en": "English", "zh-CN": "English" } },
+            { "value": "zh-CN", "title": { "en": "简体中文", "zh-CN": "简体中文" } },
+            { "value": "zh-TW", "title": { "en": "繁體中文", "zh-CN": "繁體中文" } },
+            { "value": "ja", "title": { "en": "日本語", "zh-CN": "日本語" } },
+            { "value": "ko", "title": { "en": "한국어", "zh-CN": "한국어" } },
+            { "value": "es", "title": { "en": "Español", "zh-CN": "Español" } },
+            { "value": "fr", "title": { "en": "Français", "zh-CN": "Français" } },
+            { "value": "de", "title": { "en": "Deutsch", "zh-CN": "Deutsch" } },
+            { "value": "pt-BR", "title": { "en": "Português (Brasil)", "zh-CN": "Português (Brasil)" } },
+            { "value": "pt", "title": { "en": "Português", "zh-CN": "Português" } },
+            { "value": "it", "title": { "en": "Italiano", "zh-CN": "Italiano" } },
+            { "value": "nl", "title": { "en": "Nederlands", "zh-CN": "Nederlands" } },
+            { "value": "ru", "title": { "en": "Русский", "zh-CN": "Русский" } },
+            { "value": "uk", "title": { "en": "Українська", "zh-CN": "Українська" } },
+            { "value": "pl", "title": { "en": "Polski", "zh-CN": "Polski" } },
+            { "value": "cs", "title": { "en": "Čeština", "zh-CN": "Čeština" } },
+            { "value": "sv", "title": { "en": "Svenska", "zh-CN": "Svenska" } },
+            { "value": "da", "title": { "en": "Dansk", "zh-CN": "Dansk" } },
+            { "value": "nb", "title": { "en": "Norsk", "zh-CN": "Norsk" } },
+            { "value": "fi", "title": { "en": "Suomi", "zh-CN": "Suomi" } },
+            { "value": "hu", "title": { "en": "Magyar", "zh-CN": "Magyar" } },
+            { "value": "ro", "title": { "en": "Română", "zh-CN": "Română" } },
+            { "value": "el", "title": { "en": "Ελληνικά", "zh-CN": "Ελληνικά" } },
+            { "value": "tr", "title": { "en": "Türkçe", "zh-CN": "Türkçe" } },
+            { "value": "ar", "title": { "en": "العربية", "zh-CN": "العربية" } },
+            { "value": "he", "title": { "en": "עברית", "zh-CN": "עברית" } },
+            { "value": "fa", "title": { "en": "فارسی", "zh-CN": "فارسی" } },
+            { "value": "hi", "title": { "en": "हिन्दी", "zh-CN": "हिन्दी" } },
+            { "value": "bn", "title": { "en": "বাংলা", "zh-CN": "বাংলা" } },
+            { "value": "th", "title": { "en": "ไทย", "zh-CN": "ไทย" } },
+            { "value": "vi", "title": { "en": "Tiếng Việt", "zh-CN": "Tiếng Việt" } },
+            { "value": "id", "title": { "en": "Bahasa Indonesia", "zh-CN": "Bahasa Indonesia" } }
+          ],
+          "default": "en"
+        },
+        {
+          "key": "wishes",
+          "type": "text",
+          "title": { "en": "Wording", "zh-CN": "用词要求" },
+          "description": { "en": "Terms and tone to keep to, such as: “session” stays in English.", "zh-CN": "要遵守的译法和语气，例如：session 保留英文。" }
+        }
+      ],
+      "views": [
+        {
+          "id": "translate",
+          "kind": "page",
+          "title": { "en": "Translate", "zh-CN": "翻译" },
+          "description": { "en": "Translations and the texts they are of.", "zh-CN": "译文和对应的原文。" },
+          "icon": "globe",
+          "pane": true
+        },
+        {
+          "id": "translation",
+          "kind": "page",
+          "title": { "en": "Translation", "zh-CN": "译文" },
+          "icon": "globe"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open Translate", "zh-CN": "打开翻译" },
+          "description": { "en": "Translate a text, or read earlier translations.", "zh-CN": "翻译一段文字，或查看以前的译文。" },
+          "icon": "globe"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "message.action",
+          "id": "message",
+          "title": { "en": "Translate", "zh-CN": "翻译" },
+          "icon": "./sh.kettu/translate.svg"
+        },
+        {
+          "slot": "composer.action",
+          "id": "draft",
+          "title": { "en": "Translate the draft", "zh-CN": "翻译草稿" },
+          "description": { "en": "Puts the translation in place of what you typed. Undo takes it back.", "zh-CN": "用译文替换已输入的内容，撤销即可恢复。" },
+          "icon": "./sh.kettu/translate.svg"
+        }
+      ]
+    }
+  }
+}
