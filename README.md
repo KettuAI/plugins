@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-41%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="41 official plugins (39 Tier 2 + 2 Tier 3)"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-42%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="42 official plugins (40 Tier 2 + 2 Tier 3)"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox and Native Tier 3"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="Dual License: MIT (Tier 2) / AGPL-3.0 (Tier 3)"></a>
 </p>
@@ -38,11 +38,11 @@
 
 Plugins for [Kettu](https://github.com/KettuAI/Kettu). A plugin is a self-contained folder that brings an external service into Kettu: notices to your phone or group chat, issues you can mention in prompts, tools for your agents, side panels beside a session, or bidirectional Bot channels. Install it once and every coding agent you use gets it.
 
-These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, Notebook viewer, Docker, Service status, JSON and log viewer, Translate, Prompts, Dependency check, Send later, Jira, Work report, Toolbox, HTTP requests, GitLab, Notes, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
+These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, Notebook viewer, Docker, Model catalog, Service status, JSON and log viewer, Translate, Prompts, Dependency check, Send later, Jira, Work report, Toolbox, HTTP requests, GitLab, Notes, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
 
 <a id="official-plugins"></a>
 
-## Official Plugins (39 Tier 2 · MIT)
+## Official Plugins (40 Tier 2 · MIT)
 
 | Plugin                                   | Category      | What it does                                                                                                                                         |
 | :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,6 +68,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some o
 | [SQLite viewer](sqlite-viewer/README.md) | Development | Opens SQLite databases in the Files panel, read-only: tables, rows, search and structure, however large the file is. |
 | [Notebook viewer](notebook-viewer/README.md) | Development | Shows Jupyter notebooks in the Files panel as they were saved: text, formulas, code, plots, tables and errors. |
 | [Docker](docker/README.md) | Development | Lists the Docker containers by project, follows their logs, starts, stops and removes them, and frees up the space of old images. |
+| [Model catalog](model-catalog/README.md) | Development | Finds and compares AI models by price, context size and abilities, with the ID each provider uses, and lets your agents look them up. |
 | [Service status](service-status/README.md) | Development | Tells you when Claude, OpenAI, GitHub, npm and other services have an outage, and lets your agents check it. |
 | [JSON and log viewer](json-log-viewer/README.md) | Development | Opens JSON as a tree or a sortable table and logs by their entries, with search, filters by level and stack traces kept together, also for large files. |
 | [Translate](translate/README.md) | Productivity | Translate replies, selected text and your draft with a model you already use; code blocks stay untouched. |
