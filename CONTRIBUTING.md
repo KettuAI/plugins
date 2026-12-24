@@ -2,7 +2,7 @@
 
 [简体中文](./CONTRIBUTING.zh-CN.md)
 
-This repository holds only the official plugins that the Kettu team maintains (`@kettu-labs`). **It does not take pull requests from outside the team.**
+This repository holds only the official plugins that the Kettu team maintains (`@kettu-labs`, and some under `@amigoer`). **It does not take pull requests from outside the team.**
 
 Your own plugin belongs in a repository of your own. You keep the code, decide when to release, and publish it to the Kettu Marketplace under your own `@handle`.
 

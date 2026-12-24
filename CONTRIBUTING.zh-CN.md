@@ -2,7 +2,7 @@
 
 [English](./CONTRIBUTING.md)
 
-这个仓库只放 Kettu 团队自己维护的官方插件（`@kettu-labs`），**不接收团队以外的 Pull Request**。
+这个仓库只放 Kettu 团队自己维护的官方插件（`@kettu-labs`，部分由 `@amigoer` 发布），**不接收团队以外的 Pull Request**。
 
 你做的插件请放在自己的仓库里：代码归你管，什么时候发新版本由你定，并用你自己的 `@handle` 发布到 Kettu 市场。
 
