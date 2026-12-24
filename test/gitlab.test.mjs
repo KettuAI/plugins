@@ -109,6 +109,17 @@ test('takes the time stamps newer runners write out of a log', async () => {
   assert.match(await plugin.tool('read_job_log', { job: '5' }, here), /<gitlab-content>\n\$ make\none line\ndone\n</)
 })
 
+test('shows the end of a long log, in whole lines and as much as a page takes', async () => {
+  const log = Array.from({ length: 900 }, (_, n) => `${n + 1} ${'x'.repeat(200)}`).join('\n')
+  const plugin = gitlab({ fetch: (request) => (request.url.endsWith('/trace') ? { status: 200, body: log } : answer(request)) })
+  const { blocks } = await plugin.hook('view.data', { view: 'job', params: { project: P, id: '5' }, locale: 'en', context })
+  const { code } = blocks.at(-1)
+  assert.ok(code.length <= 50_000 && code.endsWith(`900 ${'x'.repeat(200)}`))
+  const [first] = code.split(' ')
+  assert.match(code, /^\d+ x{200}\n/)
+  assert.equal(blocks.at(-2).text, `The last ${901 - Number(first)} lines are shown.`)
+})
+
 test('changes issues, comments and opens merge requests', async () => {
   const plugin = gitlab()
   assert.equal(await plugin.tool('create_issue', { title: 'New', labels: 'bug', assignee: '@ann' }, here), `Created ${P}#12: https://gitlab.com/${P}/-/work_items/12`)
