@@ -1,0 +1,80 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "prompts",
+  "version": "1.0.0",
+  "description": "Save prompts you reuse and call them with / or @",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/prompts",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["prompts", "templates", "snippets", "slash commands"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Prompts", "zh-CN": "常用提示词" },
+      "description": {
+        "en": "Save prompts you reuse and call them with / or @",
+        "zh-CN": "保存常用的提示词，输入 / 或 @ 就能取用"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["extensions.register", "prompt.attach", "sessions.summary", "workspace.read"],
+      "views": [
+        {
+          "id": "prompts",
+          "kind": "custom",
+          "title": { "en": "Prompts", "zh-CN": "常用提示词" },
+          "description": { "en": "Your saved prompts, by project.", "zh-CN": "你保存的提示词，按项目整理。" },
+          "icon": "sparkles",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "list",
+          "pane": true
+        },
+        { "id": "list", "kind": "page", "title": { "en": "Prompts", "zh-CN": "常用提示词" }, "icon": "sparkles" },
+        { "id": "prompt", "kind": "page", "title": { "en": "Prompt", "zh-CN": "提示词" }, "icon": "sparkles" }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open prompts", "zh-CN": "打开常用提示词" },
+          "description": { "en": "Your saved prompts, by project.", "zh-CN": "你保存的提示词，按项目整理。" },
+          "icon": "sparkles"
+        },
+        {
+          "id": "new",
+          "title": { "en": "New prompt", "zh-CN": "新建提示词" },
+          "description": { "en": "Save a prompt to use again.", "zh-CN": "保存一条以后还要用的提示词。" },
+          "icon": "plus"
+        }
+      ],
+      "mentions": [{ "id": "prompts", "title": { "en": "Prompts", "zh-CN": "常用提示词" }, "icon": "sparkles" }],
+      "slots": [
+        {
+          "slot": "composer.action",
+          "id": "insert",
+          "title": { "en": "Insert a prompt", "zh-CN": "插入常用提示词" },
+          "description": {
+            "en": "Puts the prompt whose name you typed into the draft, or opens the list.",
+            "zh-CN": "把输入框里写着名字的提示词换成全文；没有写名字时打开列表。"
+          },
+          "icon": "sparkles"
+        },
+        {
+          "slot": "menu.item",
+          "id": "save",
+          "title": { "en": "Save as a prompt", "zh-CN": "存为常用提示词" },
+          "icon": "sparkles",
+          "when": { "in": ["message", "composer"] }
+        },
+        {
+          "slot": "search.source",
+          "id": "search",
+          "title": { "en": "Prompts", "zh-CN": "常用提示词" },
+          "icon": "sparkles"
+        }
+      ]
+    }
+  }
+}

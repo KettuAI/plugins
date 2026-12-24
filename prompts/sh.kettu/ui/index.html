@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-shows="list">
+    <aside class="side">
+      <header class="bar">
+        <input id="search" class="field" type="search" />
+        <button id="new" type="button" class="button primary"></button>
+      </header>
+      <div class="bar second"><select id="filter" class="field"></select></div>
+      <div id="scroll" class="scroll">
+        <ul id="list" class="list"></ul>
+        <p id="none" class="none" hidden></p>
+        <details id="more" class="more" hidden>
+          <summary id="more-title"></summary>
+          <ul id="examples" class="list"></ul>
+        </details>
+      </div>
+      <footer class="bar foot">
+        <button id="bring" type="button" class="button quiet"></button>
+        <button id="give" type="button" class="button quiet"></button>
+      </footer>
+    </aside>
+    <main class="main">
+      <header id="tools" class="bar" hidden>
+        <button id="back" type="button" class="button quiet icon"></button>
+        <select id="place" class="field"></select>
+        <span id="state" class="state" role="status"></span>
+        <button id="pin" type="button" class="button quiet icon"></button>
+        <button id="copy" type="button" class="button quiet icon"></button>
+        <button id="remove" type="button" class="button quiet icon"></button>
+      </header>
+      <section id="editor" class="editor" hidden>
+        <input id="title" class="name" maxlength="120" autocomplete="off" />
+        <textarea id="text" class="text" spellcheck="false"></textarea>
+        <div class="call">
+          <label class="command"><span id="command-label"></span><span class="slash">/</span><input id="command" class="field mono" maxlength="60" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="how" /></label>
+          <p id="how" class="how"></p>
+        </div>
+      </section>
+      <p id="nothing" class="none"></p>
+    </main>
+    <dialog id="paste" class="paste">
+      <form method="dialog">
+        <p id="paste-text"></p>
+        <textarea id="paste-field" class="field area" spellcheck="false"></textarea>
+        <p id="paste-problem" class="problem" role="alert"></p>
+        <div class="row">
+          <button id="paste-no" type="button" class="button"></button>
+          <button id="paste-yes" type="submit" class="button primary"></button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
