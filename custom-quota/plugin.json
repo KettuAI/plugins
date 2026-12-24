@@ -151,7 +151,7 @@
             "en": "Inspect the resolved quota URL, linked Model API, and test connectivity.",
             "zh-CN": "查看解析后的额度地址、关联的模型 API 并测试连通性。"
           },
-          "icon": "activity",
+          "icon": "chart",
           "page": true
         }
       ],

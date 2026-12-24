@@ -1,0 +1,151 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "todo-board",
+  "version": "1.0.0",
+  "description": "Collect to-dos on a board and hand them to an agent",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/todo-board",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["todo", "kanban", "board", "tasks", "planning"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "To-do board", "zh-CN": "待办看板" },
+      "description": {
+        "en": "Collect to-dos on a board and hand them to an agent",
+        "zh-CN": "把要做的事记成卡片，拖动流转，也可以直接交给智能体"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["sessions.start", "sessions.summary", "workspace.read", "projects.paths", "tools"],
+      "events": ["session.started", "session.turnEnded", "session.needsUser", "session.pullRequestChanged"],
+      "settings": [
+        {
+          "key": "follow",
+          "type": "boolean",
+          "title": { "en": "Move cards by themselves", "zh-CN": "自动流转卡片" },
+          "description": {
+            "en": "A card handed to an agent goes to In progress, and to In review when the agent is done.",
+            "zh-CN": "交给智能体的卡片会进入「进行中」，智能体完成后进入「审核中」。"
+          },
+          "default": true
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_cards",
+          "description": "Lists the cards of the user's to-do board: those of this session's project, or of all projects.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string",
+                "enum": ["backlog", "todo", "doing", "review", "done"],
+                "description": "Only this column; all but done when left out."
+              },
+              "all_projects": { "type": "boolean", "description": "Also the cards of other projects and of none." }
+            }
+          }
+        },
+        {
+          "name": "add_card",
+          "description": "Adds a card to the user's to-do board, for work that should not be done now or not in this session. It belongs to this session's project.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "What is to be done, in one short line." },
+              "body": { "type": "string", "description": "What somebody needs to know to do it, in Markdown." },
+              "column": {
+                "type": "string",
+                "enum": ["backlog", "todo"],
+                "description": "backlog for an idea, todo for what is ready to be done; todo when left out."
+              },
+              "priority": { "type": "string", "enum": ["low", "medium", "high"], "description": "Only when it matters." },
+              "labels": { "type": "string", "description": "Labels, separated by commas." }
+            },
+            "required": ["title"]
+          }
+        },
+        {
+          "name": "update_card",
+          "description": "Changes a card of the user's to-do board. Give only what changes.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "description": "The card's id, as list_cards gives it." },
+              "title": { "type": "string", "description": "New title." },
+              "body": { "type": "string", "description": "New description in Markdown, in place of the old one." },
+              "column": {
+                "type": "string",
+                "enum": ["backlog", "todo", "doing", "review", "done"],
+                "description": "Where to move it. Finished work goes to review; only the user says that it is done."
+              },
+              "priority": { "type": "string", "enum": ["none", "low", "medium", "high"], "description": "New priority." },
+              "labels": { "type": "string", "description": "Labels, separated by commas, in place of the ones it has." }
+            },
+            "required": ["id"]
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "board",
+          "kind": "custom",
+          "title": { "en": "To-do", "zh-CN": "待办" },
+          "description": {
+            "en": "Your cards in five columns, to drag along and hand to agents.",
+            "zh-CN": "五列看板，可以拖动卡片，也可以交给智能体。"
+          },
+          "icon": "list",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "cards",
+          "pane": true
+        },
+        {
+          "id": "cards",
+          "kind": "page",
+          "title": { "en": "To-do", "zh-CN": "待办" },
+          "icon": "list"
+        }
+      ],
+      "actions": [
+        { "id": "open", "title": { "en": "Open to-do board", "zh-CN": "打开待办看板" }, "icon": "list" },
+        { "id": "new", "title": { "en": "New to-do card", "zh-CN": "新建待办卡片" }, "icon": "plus" }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "board",
+          "title": { "en": "To-do", "zh-CN": "待办" },
+          "icon": "list",
+          "view": "board"
+        },
+        {
+          "slot": "message.action",
+          "id": "clip",
+          "title": { "en": "Add to to-do", "zh-CN": "加入待办" },
+          "icon": "list",
+          "when": { "on": ["selection"] }
+        },
+        {
+          "slot": "menu.item",
+          "id": "menu",
+          "title": { "en": "Add to to-do", "zh-CN": "加入待办" },
+          "icon": "list",
+          "when": { "in": ["message", "composer", "session"] }
+        },
+        {
+          "slot": "overview.card",
+          "id": "overview",
+          "title": { "en": "To-do", "zh-CN": "待办" },
+          "icon": "list",
+          "view": "cards",
+          "of": "board"
+        }
+      ]
+    }
+  }
+}

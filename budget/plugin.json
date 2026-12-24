@@ -1,0 +1,132 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "budget",
+  "version": "1.0.0",
+  "description": "Set daily and monthly budgets, with a warning in time",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/budget",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["budget", "cost", "usage", "spending", "alerts"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Budget", "zh-CN": "预算提醒" },
+      "description": {
+        "en": "Set daily and monthly budgets, with a warning in time",
+        "zh-CN": "给智能体设置每日和每月预算，快用完时提醒你"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["usage.read", "background", "system.notify"],
+      "background": { "every": "5m" },
+      "settings": [
+        {
+          "key": "daily",
+          "type": "number",
+          "title": { "en": "Daily budget", "zh-CN": "每日预算" },
+          "description": { "en": "Empty for none.", "zh-CN": "留空表示不设。" },
+          "min": 0,
+          "max": 1000000,
+          "unit": { "en": "USD", "zh-CN": "美元" }
+        },
+        {
+          "key": "monthly",
+          "type": "number",
+          "title": { "en": "Monthly budget", "zh-CN": "每月预算" },
+          "description": { "en": "For a calendar month. Empty for none.", "zh-CN": "按自然月计算，留空表示不设。" },
+          "min": 0,
+          "max": 1000000,
+          "unit": { "en": "USD", "zh-CN": "美元" }
+        },
+        {
+          "key": "warnAt",
+          "type": "number",
+          "title": { "en": "Warn me at", "zh-CN": "提前提醒" },
+          "description": {
+            "en": "The share of a budget that is spent when the first notification comes.",
+            "zh-CN": "花到预算的这个比例时，先提醒一次。"
+          },
+          "default": 80,
+          "min": 10,
+          "max": 100,
+          "step": 5,
+          "unit": { "en": "%", "zh-CN": "%" }
+        },
+        {
+          "key": "counts",
+          "type": "select",
+          "title": { "en": "Count", "zh-CN": "计入" },
+          "description": {
+            "en": "Everything is counted at API prices, a subscription's use too.",
+            "zh-CN": "全部按 API 价格估算，订阅的用量也是。"
+          },
+          "default": "all",
+          "options": [
+            { "value": "all", "title": { "en": "All use", "zh-CN": "全部用量" } },
+            { "value": "metered", "title": { "en": "Only accounts paid by use", "zh-CN": "只算按量付费的账号" } }
+          ]
+        }
+      ],
+      "views": [
+        {
+          "id": "budget",
+          "kind": "page",
+          "title": { "en": "Budget", "zh-CN": "预算" },
+          "description": {
+            "en": "What today and this month cost, against your budget.",
+            "zh-CN": "今天和本月的花费，以及离预算还有多远。"
+          },
+          "icon": "chart",
+          "pane": true
+        },
+        {
+          "id": "card",
+          "kind": "page",
+          "title": { "en": "Budget", "zh-CN": "预算" },
+          "icon": "chart"
+        }
+      ],
+      "actions": [
+        { "id": "open", "title": { "en": "Open budget", "zh-CN": "打开预算" }, "icon": "chart" }
+      ],
+      "slots": [
+        {
+          "slot": "statusbar.item",
+          "id": "status",
+          "title": { "en": "Budget", "zh-CN": "预算" },
+          "icon": "chart",
+          "view": "budget"
+        },
+        {
+          "slot": "usage.card",
+          "id": "usage",
+          "title": { "en": "Budget", "zh-CN": "预算" },
+          "icon": "chart",
+          "view": "card"
+        },
+        {
+          "slot": "tray.widget",
+          "id": "tray",
+          "title": { "en": "Budget", "zh-CN": "预算" },
+          "icon": "chart",
+          "view": "budget"
+        },
+        {
+          "slot": "notice.kind",
+          "id": "near",
+          "title": { "en": "Budget nearly spent", "zh-CN": "预算快用完" },
+          "icon": "alert"
+        },
+        {
+          "slot": "notice.kind",
+          "id": "over",
+          "title": { "en": "Budget spent", "zh-CN": "预算已用完" },
+          "icon": "alert"
+        }
+      ]
+    }
+  }
+}

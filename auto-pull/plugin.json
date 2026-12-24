@@ -1,0 +1,105 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "auto-pull",
+  "version": "1.0.0",
+  "description": "Keep repositories up to date, by fast-forward only",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/auto-pull",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["git", "pull", "sync", "fast-forward", "repositories"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Auto-pull", "zh-CN": "自动拉取" },
+      "description": {
+        "en": "Keep repositories up to date, by fast-forward only",
+        "zh-CN": "定时拉取你选中的仓库，只做快进更新，不合并也不变基"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "git.read",
+        "git.write",
+        "files.read",
+        "workspace.read",
+        "sessions.summary",
+        "background",
+        "system.notify"
+      ],
+      "background": { "every": "10m" },
+      "settings": [
+        {
+          "key": "minutes",
+          "type": "number",
+          "title": { "en": "Pull every", "zh-CN": "拉取间隔" },
+          "default": 10,
+          "min": 1,
+          "max": 1440,
+          "step": 1,
+          "unit": { "en": "minutes", "zh-CN": "分钟" }
+        },
+        {
+          "key": "wait",
+          "type": "boolean",
+          "title": { "en": "Wait while an agent works", "zh-CN": "智能体工作时先等待" },
+          "description": {
+            "en": "A project with a running session is pulled once the session is done.",
+            "zh-CN": "项目里有会话正在运行时，等它结束再拉取。"
+          },
+          "default": true
+        },
+        {
+          "key": "dirty",
+          "type": "boolean",
+          "title": { "en": "Pull with local changes too", "zh-CN": "有本地改动时也拉取" },
+          "description": {
+            "en": "Git keeps your changes, and refuses the pull when it would overwrite one of them.",
+            "zh-CN": "Git 会保留你的改动；如果会覆盖其中的文件，这次拉取会被拒绝。"
+          },
+          "default": true
+        },
+        {
+          "key": "notify",
+          "type": "boolean",
+          "title": { "en": "Notify me of new commits", "zh-CN": "有新提交时通知我" },
+          "default": false
+        }
+      ],
+      "views": [
+        {
+          "id": "repos",
+          "kind": "page",
+          "title": { "en": "Auto-pull", "zh-CN": "自动拉取" },
+          "description": {
+            "en": "The repositories that are pulled, and how each one stands.",
+            "zh-CN": "正在自动拉取的仓库，以及各自的状态。"
+          },
+          "icon": "branch",
+          "pane": true
+        }
+      ],
+      "actions": [
+        { "id": "open", "title": { "en": "Open auto-pull", "zh-CN": "打开自动拉取" }, "icon": "branch" },
+        { "id": "pull", "title": { "en": "Pull all chosen repositories now", "zh-CN": "立即拉取所有选中的仓库" }, "icon": "reload" }
+      ],
+      "slots": [
+        {
+          "slot": "board.status",
+          "id": "board",
+          "title": { "en": "Auto-pull", "zh-CN": "自动拉取" },
+          "icon": "branch",
+          "view": "repos"
+        },
+        {
+          "slot": "notice.kind",
+          "id": "pulled",
+          "title": { "en": "New commits pulled", "zh-CN": "拉取到新提交" },
+          "icon": "branch"
+        }
+      ]
+    }
+  }
+}
