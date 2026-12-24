@@ -73,6 +73,11 @@ impl ScreenSaverGuard {
         }
     }
 
+    /// Whether the viewer was told of a screen saver, and not yet that it is gone.
+    pub fn is_told(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Called when a picture of the desktop was captured.
     pub fn on_captured(&mut self) -> ScreenSaverAction {
         self.attempts = 0;

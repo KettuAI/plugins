@@ -1,0 +1,547 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gitlab",
+  "version": "1.0.0",
+  "description": "GitLab merge requests, issues and pipelines",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/gitlab",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "gitlab",
+    "merge requests",
+    "issues",
+    "pipelines",
+    "ci"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": {
+        "en": "GitLab",
+        "zh-CN": "GitLab"
+      },
+      "description": {
+        "en": "GitLab merge requests, issues and pipelines",
+        "zh-CN": "查看 GitLab 合并请求、议题、流水线和失败日志"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network:gitlab.com",
+        "network.custom",
+        "tools",
+        "prompt.attach",
+        "git.read",
+        "sessions.summary",
+        "system.open"
+      ],
+      "settings": [
+        {
+          "key": "token",
+          "type": "secret",
+          "title": {
+            "en": "Personal access token",
+            "zh-CN": "个人访问令牌"
+          },
+          "description": {
+            "en": "From GitLab, Preferences > Access tokens, with the scope api, or read_api to read only. Public projects can be read without one.",
+            "zh-CN": "在 GitLab「偏好设置 › 访问令牌」中创建，勾选 api；只需要查看时勾选 read_api。只看公开项目可以不填。"
+          }
+        },
+        {
+          "key": "server",
+          "type": "url",
+          "title": {
+            "en": "Your own GitLab server (optional)",
+            "zh-CN": "自建 GitLab 服务器（可选）"
+          },
+          "description": {
+            "en": "Its address, such as https://gitlab.example.com. Leave it empty for gitlab.com.",
+            "zh-CN": "服务器地址，例如 https://gitlab.example.com。使用 gitlab.com 时留空。"
+          }
+        },
+        {
+          "key": "defaultProject",
+          "type": "string",
+          "title": {
+            "en": "Default project (optional)",
+            "zh-CN": "默认项目（可选）"
+          },
+          "description": {
+            "en": "As group/project, for when the project in front is not on GitLab.",
+            "zh-CN": "格式为 group/project，当前项目不在 GitLab 上时使用。"
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_issues",
+          "description": "Lists the issues of a GitLab project, the latest changed first.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "opened",
+                  "closed",
+                  "all"
+                ],
+                "description": "Which ones; opened by default."
+              },
+              "query": {
+                "type": "string",
+                "description": "Words to look for in the issues."
+              },
+              "labels": {
+                "type": "string",
+                "description": "Label names, separated by commas."
+              },
+              "assignee": {
+                "type": "string",
+                "description": "Username of the user it is assigned to."
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "How many to return (20 by default)."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_issue",
+          "description": "Reads a GitLab issue with its comments.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's number such as 12, group/project#12, or its address."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              }
+            },
+            "required": [
+              "issue"
+            ]
+          }
+        },
+        {
+          "name": "create_issue",
+          "description": "Creates an issue in a GitLab project and gives its number and address.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Title."
+              },
+              "description": {
+                "type": "string",
+                "description": "Description in Markdown."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "labels": {
+                "type": "string",
+                "description": "Label names, separated by commas."
+              },
+              "assignee": {
+                "type": "string",
+                "description": "Username of the user to assign it to."
+              }
+            },
+            "required": [
+              "title"
+            ]
+          }
+        },
+        {
+          "name": "update_issue",
+          "description": "Changes a GitLab issue. Give only what changes.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's number, group/project#number, or its address."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "title": {
+                "type": "string",
+                "description": "New title."
+              },
+              "description": {
+                "type": "string",
+                "description": "New description in Markdown, in place of the old one."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "opened",
+                  "closed"
+                ],
+                "description": "New state."
+              },
+              "add_labels": {
+                "type": "string",
+                "description": "Labels to add, separated by commas."
+              },
+              "remove_labels": {
+                "type": "string",
+                "description": "Labels to take off, separated by commas."
+              },
+              "assignee": {
+                "type": "string",
+                "description": "Username of the user to assign it to; empty for nobody."
+              }
+            },
+            "required": [
+              "issue"
+            ]
+          }
+        },
+        {
+          "name": "list_merge_requests",
+          "description": "Lists the merge requests of a GitLab project, the latest changed first.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "opened",
+                  "merged",
+                  "closed",
+                  "all"
+                ],
+                "description": "Which ones; opened by default."
+              },
+              "query": {
+                "type": "string",
+                "description": "Words to look for in the title and description."
+              },
+              "source_branch": {
+                "type": "string",
+                "description": "Only those from this branch."
+              },
+              "target_branch": {
+                "type": "string",
+                "description": "Only those into this branch."
+              },
+              "author": {
+                "type": "string",
+                "description": "Username of the user who opened them."
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "How many to return (20 by default)."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_merge_request",
+          "description": "Reads a GitLab merge request: its description, pipeline, changed files and comments, with the diff on request.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "merge_request": {
+                "type": "string",
+                "description": "The merge request's number such as 34 or !34, group/project!34, or its address."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "diff": {
+                "type": "boolean",
+                "description": "Add the diff of each file, as much as fits."
+              }
+            },
+            "required": [
+              "merge_request"
+            ]
+          }
+        },
+        {
+          "name": "create_merge_request",
+          "description": "Opens a merge request on GitLab from a branch that is pushed already.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Title."
+              },
+              "source_branch": {
+                "type": "string",
+                "description": "The branch with the changes."
+              },
+              "target_branch": {
+                "type": "string",
+                "description": "The branch to merge into."
+              },
+              "description": {
+                "type": "string",
+                "description": "Description in Markdown."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "draft": {
+                "type": "boolean",
+                "description": "Open it as a draft."
+              }
+            },
+            "required": [
+              "title",
+              "source_branch",
+              "target_branch"
+            ]
+          }
+        },
+        {
+          "name": "add_comment",
+          "description": "Comments on a GitLab issue or merge request.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "on": {
+                "type": "string",
+                "description": "The issue (#12) or merge request (!34), with group/project before it where it is another one, or its address."
+              },
+              "body": {
+                "type": "string",
+                "description": "The comment in Markdown."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              }
+            },
+            "required": [
+              "on",
+              "body"
+            ]
+          }
+        },
+        {
+          "name": "list_pipelines",
+          "description": "Lists the latest pipelines of a GitLab project with their state.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "branch": {
+                "type": "string",
+                "description": "Only those of this branch or tag."
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "How many to return (20 by default)."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_pipeline",
+          "description": "Reads a GitLab pipeline: its jobs by stage, and the end of the log of those that failed. Use it to find out why a pipeline is red.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "pipeline": {
+                "type": "string",
+                "description": "The pipeline's number, or its address. The latest one of the session's branch when left out."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_job_log",
+          "description": "Reads the end of the log of a job of a GitLab pipeline.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "job": {
+                "type": "string",
+                "description": "The job's number, as read_pipeline gives it, or its address."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project as group/project. The session's own GitLab project, or the default one in the settings, when left out."
+              },
+              "lines": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 2000,
+                "description": "How many lines from the end (300 by default)."
+              }
+            },
+            "required": [
+              "job"
+            ]
+          }
+        }
+      ],
+      "mentions": [
+        {
+          "id": "items",
+          "title": {
+            "en": "GitLab",
+            "zh-CN": "GitLab"
+          },
+          "icon": "pull-request"
+        }
+      ],
+      "links": [
+        {
+          "id": "issue",
+          "patterns": [
+            "https://gitlab.com/*/*/-/issues/{number}/**",
+            "https://gitlab.com/*/*/*/-/issues/{number}/**",
+            "https://gitlab.com/*/*/*/*/-/issues/{number}/**",
+            "https://gitlab.com/*/*/*/*/*/-/issues/{number}/**",
+            "https://gitlab.com/*/*/-/work_items/{number}/**",
+            "https://gitlab.com/*/*/*/-/work_items/{number}/**",
+            "https://gitlab.com/*/*/*/*/-/work_items/{number}/**",
+            "https://gitlab.com/*/*/*/*/*/-/work_items/{number}/**"
+          ],
+          "icon": "tag"
+        },
+        {
+          "id": "merge",
+          "patterns": [
+            "https://gitlab.com/*/*/-/merge_requests/{number}/**",
+            "https://gitlab.com/*/*/*/-/merge_requests/{number}/**",
+            "https://gitlab.com/*/*/*/*/-/merge_requests/{number}/**",
+            "https://gitlab.com/*/*/*/*/*/-/merge_requests/{number}/**"
+          ],
+          "icon": "pull-request"
+        },
+        {
+          "id": "pipeline",
+          "patterns": [
+            "https://gitlab.com/*/*/-/pipelines/{number}/**",
+            "https://gitlab.com/*/*/*/-/pipelines/{number}/**",
+            "https://gitlab.com/*/*/*/*/-/pipelines/{number}/**",
+            "https://gitlab.com/*/*/*/*/*/-/pipelines/{number}/**"
+          ],
+          "icon": "rocket"
+        }
+      ],
+      "views": [
+        {
+          "id": "gitlab",
+          "kind": "page",
+          "title": {
+            "en": "GitLab",
+            "zh-CN": "GitLab"
+          },
+          "description": {
+            "en": "Merge requests, issues and pipelines of the project in front.",
+            "zh-CN": "当前项目的合并请求、议题和流水线。"
+          },
+          "icon": "pull-request",
+          "pane": true
+        },
+        {
+          "id": "item",
+          "kind": "detail",
+          "title": {
+            "en": "GitLab",
+            "zh-CN": "GitLab"
+          },
+          "icon": "tag"
+        },
+        {
+          "id": "pipeline",
+          "kind": "page",
+          "title": {
+            "en": "Pipeline",
+            "zh-CN": "流水线"
+          },
+          "icon": "rocket"
+        },
+        {
+          "id": "job",
+          "kind": "page",
+          "title": {
+            "en": "Job log",
+            "zh-CN": "任务日志"
+          },
+          "icon": "list"
+        },
+        {
+          "id": "new",
+          "kind": "page",
+          "title": {
+            "en": "New merge request",
+            "zh-CN": "新建合并请求"
+          },
+          "icon": "pull-request"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "en": "Open GitLab",
+            "zh-CN": "打开 GitLab"
+          },
+          "description": {
+            "en": "Merge requests, issues and pipelines of the project in front.",
+            "zh-CN": "当前项目的合并请求、议题和流水线。"
+          },
+          "icon": "pull-request"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "page",
+          "title": {
+            "en": "GitLab",
+            "zh-CN": "GitLab"
+          },
+          "icon": "pull-request",
+          "view": "gitlab"
+        }
+      ]
+    }
+  }
+}

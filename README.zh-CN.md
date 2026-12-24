@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-30%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="30 款官方插件（28 款 Tier 2 + 2 款 Tier 3）"></a>
+  <a href="#官方插件"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E6%8F%92%E4%BB%B6-31%20%E6%AC%BE-fa5615?style=flat-square&labelColor=3f3f46" alt="31 款官方插件（29 款 Tier 2 + 2 款 Tier 3）"></a>
   <a href="#开发新插件"><img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm 沙箱与 Tier 3 原生扩展"></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="双许可：MIT（Tier 2）/ AGPL-3.0（Tier 3）"></a>
 </p>
@@ -38,11 +38,11 @@
 
 本仓库存放 [Kettu](https://github.com/KettuAI/Kettu) 的官方插件。一个插件就是一个独立目录，把外部服务接入 Kettu：推送审批通知到手机或群聊、在对话中直接引用 Issue、为 Agent 提供工具、在会话旁展示面板，或接入双向 Bot 渠道。安装一次，即可赋能你使用的全部编码 Agent。
 
-这些插件以 `@kettu-labs` 身份发布在 Kettu Marketplace 中。其中推送通知、Gitee、自动拉取、系统监控、SQLite 查看器、Notebook 查看器、Docker、笔记、待办看板、预算提醒、朗读、Excalidraw 白板和额度状态栏由 `@amigoer` 发布，在市场里显示为社区插件；它们同样由 Kettu 团队维护，源码都在本仓库。所有插件都可在 Kettu 的 **Marketplace › Discover › Plugins** 中一键安装，并在 **Marketplace › Installed › Plugins** 统一管理。所有插件运行在独立的 WebAssembly 沙箱中，安装前会明确列出所需权限与可访问域名；更新时如申请更多权限，会再次征求你的同意。
+这些插件以 `@kettu-labs` 身份发布在 Kettu Marketplace 中。其中推送通知、Gitee、自动拉取、系统监控、SQLite 查看器、Notebook 查看器、Docker、GitLab、笔记、待办看板、预算提醒、朗读、Excalidraw 白板和额度状态栏由 `@amigoer` 发布，在市场里显示为社区插件；它们同样由 Kettu 团队维护，源码都在本仓库。所有插件都可在 Kettu 的 **Marketplace › Discover › Plugins** 中一键安装，并在 **Marketplace › Installed › Plugins** 统一管理。所有插件运行在独立的 WebAssembly 沙箱中，安装前会明确列出所需权限与可访问域名；更新时如申请更多权限，会再次征求你的同意。
 
 <a id="官方插件"></a>
 
-## 官方插件（28 款 Tier 2 · MIT）
+## 官方插件（29 款 Tier 2 · MIT）
 
 | 插件                                      | 分类          | 功能说明                                                                         |
 | :---------------------------------------- | :------------ | :------------------------------------------------------------------------------- |
@@ -68,6 +68,7 @@
 | [SQLite 查看器](sqlite-viewer/README.md) | Development | 在文件面板里只读打开 SQLite 数据库：浏览表和数据、搜索、查看结构，大文件也可以 |
 | [Notebook 查看器](notebook-viewer/README.md) | Development | 在文件面板里按保存时的样子查看 Jupyter Notebook：文字、公式、代码、图表、表格和报错 |
 | [Docker](docker/README.md) | Development | 按项目查看 Docker 容器、跟踪日志，启动、停止和删除容器，并清理旧镜像释放空间 |
+| [GitLab](gitlab/README.md) | Development | 查看 GitLab 项目的合并请求、议题和流水线，支持 gitlab.com 和自建服务器；可以读失败任务的日志并重新运行。 |
 | [笔记](notes/README.md) | Productivity | 在会话旁边为每个项目记 Markdown 笔记，保存对话里的重要内容，也能把笔记交给智能体 |
 | [待办看板](todo-board/README.md) | Productivity | 侧边栏里的卡片看板：从对话里收集待办，拖动推进，也可以直接交给智能体 |
 | [预算提醒](budget/README.md) | Productivity | 给智能体设每日和每月预算，在输入框下方显示已花多少，用完之前通知你 |
