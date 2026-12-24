@@ -8,7 +8,8 @@ import AppKit
 //   answer=STYLE   answer each new request once with its first option of STYLE, such as allow_once
 //   expand         say the island was expanded once the first view arrived
 //   drive          take `debug` messages on stdin, as a test script sends: their `kind` is expand,
-//                  click, collapse or answer (the first request's first option)
+//                  click, collapse, answer (the first request's option of the style `title` names,
+//                  or its first), whole (opens a long text) or scroll (moves it a page on)
 //   floating       draw the island as on a screen without a notch
 //   notch          keep to the screen with the notch, whichever display is in use
 //   pill           preview the floating pill cutout on any display
@@ -169,10 +170,13 @@ func handle(_ line: Data) {
     case "collapse": model.collapse()
     case "answer":
       if let request = store.requestOrder.first.flatMap({ store.requests[$0] }),
-        let option = request.options.first
+        let option = message.title.map({ style in request.options.first { $0.style == style } })
+          ?? request.options.first
       {
         model.answer(request, option: option)
       }
+    case "whole": model.showWhole()
+    case "scroll": controller.scrollText()
     default: log("Unknown debug action \(message.kind ?? "?")")
     }
   case "quit":

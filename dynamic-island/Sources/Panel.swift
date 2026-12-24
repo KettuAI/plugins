@@ -531,6 +531,18 @@ final class IslandController {
     }
   }
 
+  /// Moves an opened text most of a page on, for the development switch `drive`.
+  func scrollText() {
+    func find(_ view: NSView?) -> WholeTextScrollView? {
+      (view as? WholeTextScrollView) ?? view?.subviews.lazy.compactMap(find).first
+    }
+    guard let text = find(panel.contentView), let document = text.documentView else { return }
+    let page = text.contentView.bounds.height
+    let y = min(text.contentView.bounds.minY + page * 0.8, document.frame.height - page)
+    text.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
+    text.reflectScrolledClipView(text.contentView)
+  }
+
   // MARK: Showing
 
   /// 模式切换前优先扩展窗口（如进入 .grown 或 .open），保证动画首帧就有充足画布而不被裁切。
