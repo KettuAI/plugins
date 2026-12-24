@@ -22,7 +22,7 @@ use crate::uipi::ForegroundAccess;
 use rd_protocol::{
     CursorShape, DisplayInfo, PermissionKind, PermissionsState, RemoteDesktopInputEvent,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tokio::sync::mpsc;
 
@@ -40,6 +40,8 @@ pub enum FrameBacking {
 /// with zero redundant full-frame copies.
 #[derive(Debug)]
 pub struct CapturedFrame {
+    /// The display these pixels were captured from.
+    pub display_id: u32,
     pub backing: FrameBacking,
     pub width: u32,
     pub height: u32,
@@ -53,7 +55,9 @@ pub struct CapturedFrame {
 }
 
 impl CapturedFrame {
+    #[allow(clippy::too_many_arguments)]
     pub fn from_bgra(
+        display_id: u32,
         data: Vec<u8>,
         width: u32,
         height: u32,
@@ -63,6 +67,7 @@ impl CapturedFrame {
         dirty_hint: Option<bool>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            display_id,
             backing: FrameBacking::Bgra { data, stride },
             width,
             height,
@@ -99,11 +104,17 @@ pub enum CaptureEvent {
     Blocked,
 }
 
-/// Handle to a running display capture stream. Dropping it stops capture and frees OS resources.
+/// Microseconds on a clock all captures of this process share, for backends without one of their own.
+#[allow(dead_code)]
+pub fn capture_clock_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+/// Handle to the running capture of one display. Dropping it stops capture and frees OS resources.
 pub trait CaptureStream: Send {
     fn reconfigure(
         &mut self,
-        display_id: u32,
         width: u32,
         height: u32,
         fps: u32,
@@ -131,6 +142,7 @@ pub trait PlatformBackend: Send + Sync {
     fn request_permission(&self, permission: PermissionKind) -> (bool, PermissionsState);
     fn list_displays(&self) -> Vec<DisplayInfo>;
 
+    /// Captures `display_id` and no other display: an error when the OS does not offer it for now.
     fn start_capture(
         &self,
         display_id: u32,

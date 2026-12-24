@@ -32,6 +32,7 @@ const NAMES = [
   'sqlite-viewer',
   'notebook-viewer',
   'docker',
+  'gitlab',
   'notes',
   'excalidraw',
 ]
@@ -88,6 +89,7 @@ const EXPECTED_CATEGORIES = {
   'sqlite-viewer': 'development',
   'notebook-viewer': 'development',
   docker: 'development',
+  gitlab: 'development',
   notes: 'productivity',
   excalidraw: 'productivity',
 }

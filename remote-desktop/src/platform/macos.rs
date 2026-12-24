@@ -21,7 +21,7 @@ use rd_protocol::{
 };
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -83,7 +83,6 @@ extern "C" {
     ) -> *mut c_void;
     fn kettu_rd_macos_capture_reconfigure(
         handle: *mut c_void,
-        display_id: u32,
         width: u32,
         height: u32,
         fps: u32,
@@ -692,13 +691,13 @@ struct MacOsCaptureStream {
     handle: *mut c_void,
     ctx_ptr: *mut CaptureCallbackCtx,
     cursor_stop: Arc<AtomicBool>,
-    cursor_display_id: Arc<AtomicU32>,
     cursor_enabled: Arc<AtomicBool>,
 }
 
 unsafe impl Send for MacOsCaptureStream {}
 
 struct CaptureCallbackCtx {
+    display_id: u32,
     tx: mpsc::Sender<CaptureEvent>,
 }
 
@@ -741,6 +740,7 @@ extern "C" fn capture_trampoline(
         _ => None,
     };
     let frame = Arc::new(CapturedFrame {
+        display_id: ctx.display_id,
         backing: FrameBacking::MacPixelBuffer(pb),
         width,
         height,
@@ -756,19 +756,16 @@ extern "C" fn capture_trampoline(
 impl CaptureStream for MacOsCaptureStream {
     fn reconfigure(
         &mut self,
-        display_id: u32,
         width: u32,
         height: u32,
         fps: u32,
         local_cursor: bool,
     ) -> Result<(), String> {
-        self.cursor_display_id.store(display_id, Ordering::Relaxed);
         self.cursor_enabled.store(local_cursor, Ordering::Relaxed);
         let shows_cursor = !local_cursor;
         let ok = unsafe {
             kettu_rd_macos_capture_reconfigure(
                 self.handle,
-                display_id,
                 width,
                 height,
                 fps,
@@ -888,7 +885,7 @@ impl PlatformBackend for MacOsBackend {
         }
         let (tx, rx) = mpsc::channel(4);
         let cursor_tx = tx.clone();
-        let ctx_ptr = Box::into_raw(Box::new(CaptureCallbackCtx { tx }));
+        let ctx_ptr = Box::into_raw(Box::new(CaptureCallbackCtx { display_id, tx }));
         let shows_cursor = !local_cursor;
         let handle = unsafe {
             kettu_rd_macos_capture_create(
@@ -907,13 +904,11 @@ impl PlatformBackend for MacOsBackend {
         }
 
         let cursor_stop = Arc::new(AtomicBool::new(false));
-        let cursor_display_id = Arc::new(AtomicU32::new(display_id));
         let cursor_enabled = Arc::new(AtomicBool::new(local_cursor));
 
         // Lightweight cursor monitor emitting deduplicated `cursor.state` updates when
         // local-cursor mode (`showsCursor = false`) is active, even when screen pixels are idle.
         let stop_bg = Arc::clone(&cursor_stop);
-        let did_bg = Arc::clone(&cursor_display_id);
         let en_bg = Arc::clone(&cursor_enabled);
         let _ = std::thread::Builder::new()
             .name("kettu-rd-macos-cursor".into())
@@ -921,8 +916,7 @@ impl PlatformBackend for MacOsBackend {
                 let mut last: Option<(i32, i32, bool, CursorShape)> = None;
                 while !stop_bg.load(Ordering::Relaxed) {
                     if en_bg.load(Ordering::Relaxed) {
-                        let did = did_bg.load(Ordering::Relaxed);
-                        if let Some((x, y, visible, shape)) = query_macos_cursor(did) {
+                        if let Some((x, y, visible, shape)) = query_macos_cursor(display_id) {
                             let key = (
                                 (x * 10_000.0).round() as i32,
                                 (y * 10_000.0).round() as i32,
@@ -957,7 +951,6 @@ impl PlatformBackend for MacOsBackend {
                 handle,
                 ctx_ptr,
                 cursor_stop,
-                cursor_display_id,
                 cursor_enabled,
             }),
             rx,
@@ -1208,6 +1201,7 @@ mod tests {
         if let Some(mut vt_async) = VideoToolboxH264Encoder::new(w, h, 30, 1_000_000, Some(tx)) {
             for i in 0..10u64 {
                 let frame = CapturedFrame::from_bgra(
+                    1,
                     synthetic_bgra(w, h, i as u32 + 1),
                     w,
                     h,
@@ -1292,6 +1286,7 @@ mod tests {
                 (0..6u32)
                     .map(|tick| {
                         CapturedFrame::from_bgra(
+                            1,
                             synthetic_bgra(w, h, tick + 1),
                             w,
                             h,
@@ -1376,6 +1371,7 @@ mod tests {
             let frames: Vec<Arc<CapturedFrame>> = (0..5u32)
                 .map(|tick| {
                     CapturedFrame::from_bgra(
+                        1,
                         synthetic_bgra(w, h, tick + worker as u32 * 10 + 1),
                         w,
                         h,

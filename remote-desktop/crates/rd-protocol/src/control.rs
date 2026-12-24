@@ -172,6 +172,10 @@ pub enum NoticeCode {
     ScreenSaverActive,
     /// Ends the three screen saver notices above.
     ScreenSaverCleared,
+    /// The display this viewer looks at gives no picture yet. Its capture is being set up again.
+    DisplayWaiting,
+    /// Ends `DisplayWaiting`: the display gave a picture.
+    DisplayReady,
 }
 
 /// Cumulative IDR keyframe generation counts broken down by cause.
