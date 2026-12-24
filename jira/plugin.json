@@ -1,0 +1,369 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "jira",
+  "version": "1.0.0",
+  "description": "Jira issues beside your sessions and for agents",
+  "author": {
+    "name": "Kettu"
+  },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/jira",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": [
+    "jira",
+    "issues",
+    "sprint",
+    "atlassian",
+    "project management"
+  ],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": {
+        "en": "Jira",
+        "zh-CN": "Jira"
+      },
+      "description": {
+        "en": "Jira issues beside your sessions and for agents",
+        "zh-CN": "在会话旁处理 Jira 事项，智能体也能读写"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "network:*.atlassian.net",
+        "network.custom",
+        "tools",
+        "prompt.attach",
+        "git.read",
+        "sessions.summary",
+        "projects.paths",
+        "sessions.start"
+      ],
+      "settings": [
+        {
+          "key": "server",
+          "type": "url",
+          "required": true,
+          "title": {
+            "en": "Address of your Jira",
+            "zh-CN": "Jira 地址"
+          },
+          "description": {
+            "en": "Such as https://your-team.atlassian.net, or that of your own server.",
+            "zh-CN": "例如 https://your-team.atlassian.net，或自建服务器的地址。"
+          }
+        },
+        {
+          "key": "account",
+          "type": "string",
+          "title": {
+            "en": "Email address (Jira Cloud)",
+            "zh-CN": "账号邮箱（Jira Cloud）"
+          },
+          "description": {
+            "en": "The one you sign in to Jira Cloud with. Leave it empty for your own server with a personal access token.",
+            "zh-CN": "登录 Jira Cloud 使用的邮箱。自建服务器使用个人访问令牌时留空。"
+          }
+        },
+        {
+          "key": "token",
+          "type": "secret",
+          "title": {
+            "en": "Token",
+            "zh-CN": "令牌"
+          },
+          "description": {
+            "en": "Jira Cloud: an API token without scopes, from id.atlassian.com under Security. Your own server, 8.14 or later: a personal access token from your profile. Public projects can be read without one.",
+            "zh-CN": "Jira Cloud：在 id.atlassian.com 的「安全」中创建 API 令牌，选择不带范围（scopes）的那种。自建服务器（8.14 及以上）：在个人资料中创建个人访问令牌。只看公开项目可以不填。"
+          }
+        },
+        {
+          "key": "defaultProject",
+          "type": "string",
+          "title": {
+            "en": "Default project (optional)",
+            "zh-CN": "默认项目（可选）"
+          },
+          "description": {
+            "en": "Its key, such as SHOP, for projects you have picked none for on the Jira page.",
+            "zh-CN": "项目的键，例如 SHOP。没有在 Jira 页面为当前项目选择 Jira 项目时使用。"
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "search_issues",
+          "description": "Searches Jira issues, the latest changed first.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Words to look for, or an issue's key."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project by its key, such as SHOP. The one of the session's project when left out, and all projects when there is none."
+              },
+              "status": {
+                "type": "string",
+                "description": "open (the default), done, all, or the name of one status such as In Review."
+              },
+              "assignee": {
+                "type": "string",
+                "description": "me, or the name of a user."
+              },
+              "jql": {
+                "type": "string",
+                "description": "A search in Jira's query language, in place of all of the above."
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "How many to return (20 by default)."
+              }
+            }
+          }
+        },
+        {
+          "name": "read_issue",
+          "description": "Reads a Jira issue: its description, fields, related issues and comments.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's key such as SHOP-12, or its address. The one the session's branch is named after when left out."
+              }
+            }
+          }
+        },
+        {
+          "name": "create_issue",
+          "description": "Creates a Jira issue and gives its key and address.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Title."
+              },
+              "description": {
+                "type": "string",
+                "description": "Description in Markdown."
+              },
+              "project": {
+                "type": "string",
+                "description": "Project by its key, such as SHOP. The one of the session's project, or the default one in the settings, when left out."
+              },
+              "type": {
+                "type": "string",
+                "description": "Type of the issue, such as Bug, Task or Story. Task, or the first one of the project, when left out."
+              },
+              "priority": {
+                "type": "string",
+                "description": "Name of the priority, such as High."
+              },
+              "labels": {
+                "type": "string",
+                "description": "Labels, separated by commas."
+              },
+              "assignee": {
+                "type": "string",
+                "description": "me, or the name of the user to assign it to."
+              },
+              "parent": {
+                "type": "string",
+                "description": "Key of the issue it goes below. It becomes a subtask unless you name another type."
+              }
+            },
+            "required": [
+              "title"
+            ]
+          }
+        },
+        {
+          "name": "update_issue",
+          "description": "Changes a Jira issue. Give only what changes; its status is changed with move_issue.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's key such as SHOP-12, or its address."
+              },
+              "title": {
+                "type": "string",
+                "description": "New title."
+              },
+              "description": {
+                "type": "string",
+                "description": "New description in Markdown, in place of the old one."
+              },
+              "priority": {
+                "type": "string",
+                "description": "Name of the new priority."
+              },
+              "add_labels": {
+                "type": "string",
+                "description": "Labels to add, separated by commas."
+              },
+              "remove_labels": {
+                "type": "string",
+                "description": "Labels to take off, separated by commas."
+              },
+              "assignee": {
+                "type": "string",
+                "description": "me, or the name of the user to assign it to; empty for nobody."
+              },
+              "due": {
+                "type": "string",
+                "description": "Due date as 2026-12-31; empty for none."
+              }
+            },
+            "required": [
+              "issue"
+            ]
+          }
+        },
+        {
+          "name": "move_issue",
+          "description": "Moves a Jira issue to another status, such as In Progress or Done. It says which ones are possible when that one is not.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's key such as SHOP-12, or its address."
+              },
+              "to": {
+                "type": "string",
+                "description": "Name of the status."
+              },
+              "resolution": {
+                "type": "string",
+                "description": "Name of the resolution, where Jira asks for one."
+              }
+            },
+            "required": [
+              "issue",
+              "to"
+            ]
+          }
+        },
+        {
+          "name": "add_comment",
+          "description": "Comments on a Jira issue.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "string",
+                "description": "The issue's key such as SHOP-12, or its address."
+              },
+              "body": {
+                "type": "string",
+                "description": "The comment in Markdown."
+              }
+            },
+            "required": [
+              "issue",
+              "body"
+            ]
+          }
+        }
+      ],
+      "mentions": [
+        {
+          "id": "issues",
+          "title": {
+            "en": "Jira",
+            "zh-CN": "Jira"
+          },
+          "icon": "tag"
+        }
+      ],
+      "links": [
+        {
+          "id": "issue",
+          "patterns": [
+            "https://*.atlassian.net/browse/{key}/**"
+          ],
+          "icon": "tag"
+        }
+      ],
+      "views": [
+        {
+          "id": "jira",
+          "kind": "page",
+          "title": {
+            "en": "Jira",
+            "zh-CN": "Jira"
+          },
+          "description": {
+            "en": "Your issues, the sprint and the project's open issues.",
+            "zh-CN": "你的事项、当前冲刺和项目中未完成的事项。"
+          },
+          "icon": "tag",
+          "pane": true
+        },
+        {
+          "id": "issue",
+          "kind": "page",
+          "title": {
+            "en": "Issue",
+            "zh-CN": "事项"
+          },
+          "icon": "tag"
+        },
+        {
+          "id": "found",
+          "kind": "page",
+          "title": {
+            "en": "Search",
+            "zh-CN": "搜索"
+          },
+          "icon": "search"
+        },
+        {
+          "id": "new",
+          "kind": "page",
+          "title": {
+            "en": "New issue",
+            "zh-CN": "新建事项"
+          },
+          "icon": "plus"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "en": "Open Jira",
+            "zh-CN": "打开 Jira"
+          },
+          "description": {
+            "en": "Your issues, the sprint and the project's open issues.",
+            "zh-CN": "你的事项、当前冲刺和项目中未完成的事项。"
+          },
+          "icon": "tag"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "page",
+          "title": {
+            "en": "Jira",
+            "zh-CN": "Jira"
+          },
+          "icon": "tag",
+          "view": "jira"
+        }
+      ]
+    }
+  }
+}
