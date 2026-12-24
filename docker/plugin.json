@@ -1,0 +1,99 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "docker",
+  "version": "1.0.0",
+  "description": "See Docker containers, follow their logs, start and stop",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/docker",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["docker", "containers", "compose", "logs", "images"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Docker", "zh-CN": "Docker" },
+      "description": {
+        "en": "See Docker containers, follow their logs, start and stop",
+        "zh-CN": "查看 Docker 容器和实时日志，启动、停止和清理"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["process.run", "system.open", "prompt.attach"],
+      "settings": [
+        {
+          "key": "program",
+          "type": "string",
+          "title": { "en": "Docker program", "zh-CN": "Docker 程序" },
+          "description": {
+            "en": "The path of the docker command, such as /usr/local/bin/docker. Only needed when it is not found by itself.",
+            "zh-CN": "docker 命令的路径，例如 /usr/local/bin/docker。只有在没有自动找到时才需要填写。"
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "containers",
+          "kind": "page",
+          "title": { "en": "Docker", "zh-CN": "Docker" },
+          "description": {
+            "en": "The containers of this computer, by project.",
+            "zh-CN": "这台电脑上的容器，按项目分组。"
+          },
+          "icon": "database",
+          "pane": true
+        },
+        {
+          "id": "container",
+          "kind": "page",
+          "title": { "en": "Container", "zh-CN": "容器" },
+          "icon": "database"
+        },
+        {
+          "id": "logs",
+          "kind": "custom",
+          "title": { "en": "Container logs", "zh-CN": "容器日志" },
+          "icon": "list",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "log"
+        },
+        {
+          "id": "log",
+          "kind": "page",
+          "title": { "en": "Container log", "zh-CN": "容器日志" },
+          "icon": "list"
+        },
+        {
+          "id": "storage",
+          "kind": "page",
+          "title": { "en": "Images and disk use", "zh-CN": "镜像和磁盘占用" },
+          "icon": "folder"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open Docker", "zh-CN": "打开 Docker" },
+          "description": {
+            "en": "The containers of this computer.",
+            "zh-CN": "这台电脑上的容器。"
+          },
+          "icon": "database"
+        }
+      ],
+      "mentions": [
+        { "id": "logs", "title": { "en": "Container logs", "zh-CN": "容器日志" }, "icon": "list" }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "containers",
+          "title": { "en": "Docker", "zh-CN": "Docker" },
+          "icon": "database",
+          "view": "containers"
+        }
+      ]
+    }
+  }
+}
