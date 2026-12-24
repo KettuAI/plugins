@@ -13,7 +13,7 @@
 const GITHUB_API = 'https://api.github.com'
 const DEFAULT_CONNECTOR_URL = 'https://connectors.kettu.sh'
 const API_VERSION = '2022-11-28'
-const USER_AGENT = 'kettu-github-bot/1.3.0'
+const USER_AGENT = 'kettu-github-bot/1.4.0'
 const MAX_REPOS = 10
 const MAX_SEEN_IDS = 400
 const MAX_BODY_CHARS = 12_000
@@ -1283,30 +1283,46 @@ function formatReplyBody(payload) {
   return clip(`${header}${payload.body}${footer}`.trim(), MAX_REPLY_CHARS)
 }
 
+/** GitHub refused a comment; `code` is one Kettu knows. */
+class CommentRefused extends Error {
+  /** @param {{ status: number; headers: Record<string, string>; data: any }} res @param {string} context */
+  constructor(res, context) {
+    super(formatGitHubError(res.status, res.data, context))
+    const limited = rateLimitDelayMs(res.status, res.headers, res.data) !== null
+    this.code = limited ? 'rate_limited' : res.status === 404 ? 'not_found' : undefined
+  }
+}
+
 /**
- * Direct 模式下发布公开评论并附防死循环标记。
+ * Direct 模式下发布公开评论并附防死循环标记，返回评论 ID。
  * @param {string} token
  * @param {string} repo
  * @param {number} number
  * @param {import('../../types/index').BotChannelReplyEvent['payload']} payload
+ * @returns {Promise<string | undefined>}
  */
 async function postDirectIssueComment(token, repo, number, payload) {
   const content = formatReplyBody(payload)
-  if (!content) return
+  if (!content) return undefined
   const body = `${content}\n\n${REPLY_MARKER}`
 
   const path = `/repos/${repo}/issues/${number}/comments`
   const first = await githubRequest(token, path, { method: 'POST', body: { body } })
-  if (first.status >= 200 && first.status < 300) return
+  if (first.status >= 200 && first.status < 300) return commentId(first)
 
   const retryMs = rateLimitDelayMs(first.status, first.headers, first.data)
   if (retryMs !== null && retryMs <= 15_000) {
     await new Promise((resolve) => setTimeout(() => resolve(undefined), retryMs))
     const second = await githubRequest(token, path, { method: 'POST', body: { body } })
-    if (second.status >= 200 && second.status < 300) return
-    throw new Error(formatGitHubError(second.status, second.data, `${repo}#${number}`))
+    if (second.status >= 200 && second.status < 300) return commentId(second)
+    throw new CommentRefused(second, `${repo}#${number}`)
   }
-  throw new Error(formatGitHubError(first.status, first.data, `${repo}#${number}`))
+  throw new CommentRefused(first, `${repo}#${number}`)
+}
+
+/** @param {{ data: any }} res */
+function commentId(res) {
+  return res.data?.id === undefined ? undefined : `comment:${res.data.id}`
 }
 
 // ============================================================================================
@@ -1487,6 +1503,28 @@ kettu.on('botChannel.reply', async (event) => {
   }
 
   await postDirectIssueComment(token, target.repo, target.number, event.payload)
+})
+
+kettu.on('botChannel.send', async (event) => {
+  if (event.channel !== 'github') return undefined
+  if (!event.connection) return { ok: false, error: 'No GitHub connection to send on' }
+  try {
+    const running = directRuntimes.get(event.connection)?.config
+    const config = running ?? parseConfig(await readCredentials(event.connection))
+    if (config.mode !== 'direct') {
+      const error = 'The Kettu Cloud Connector can only answer messages. Add a GitHub token to post comments.'
+      return { ok: false, code: 'unsupported', error }
+    }
+    const thread = THREAD_PATTERN.exec(event.threadId ?? '')
+    if (!thread || thread[1].toLowerCase() !== event.chatId.toLowerCase()) {
+      const error = `GitHub takes a message only as a comment on an issue or pull request, and none of ${event.chatId} is chosen.`
+      return { ok: false, code: 'unsupported', error }
+    }
+    return { ok: true, messageId: await postDirectIssueComment(config.token, thread[1], Number(thread[2]), event.payload) }
+  } catch (error) {
+    const code = error instanceof CommentRefused ? error.code : undefined
+    return { ok: false, error: errorMessage(error), ...(code ? { code } : {}) }
+  }
 })
 
 // ============================================================================================

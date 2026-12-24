@@ -23,6 +23,9 @@ Send "fromBot":true for a message another bot wrote, so two bots never answer ea
 Files sent by the Bot
 With "files":true in /health, each file of a reply is posted to POST /files as multipart/form-data, after the reply's text: the file in the field file, and beside it kind (image or file), connection, botId, chatId and, where the reply has them, threadId, messageId and deliveryId. Answer with a 2xx status. Files are at most 10 MB. A bridge without it gets a line in the reply that names the files that could not be sent.
 
+Messages the Bot sends of its own
+With "send":true in /health, a message that answers nobody, such as the result of a Routine, is posted to POST /send in both modes: {"type":"send","connection":...,"botId":...,"botName":...,"botHandle":...,"chatId":...,"threadId":...,"isDirect":...,"title":...,"body":...,"meta":...}. threadId, title and meta may be missing or null. Answer with a 2xx status once the message is in the chat, optionally with {"messageId":"..."}. When it is not, answer with another status or {"ok":false}, and say why in "error": Kettu shows it. A 429 with a Retry-After of at most 15 seconds is tried once more; nothing else is, since the message may have arrived. Files follow as those of a reply do. Without "send", Kettu says that this bridge can only answer messages.
+
 Keys, roles and files sent by the Bot need a Kettu version that has them. On an older one the plugin works as before.
 
 A small example

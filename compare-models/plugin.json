@@ -1,0 +1,133 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "compare-models",
+  "version": "1.0.0",
+  "description": "Asks several models at once and shows where they differ",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/compare-models",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["models", "compare", "second opinion", "review"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Compare models", "zh-CN": "多模型对比" },
+      "description": {
+        "en": "Asks several models at once and shows where they differ",
+        "zh-CN": "同一个问题同时问多个模型，看清回答的异同"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["models.ask", "providers.read", "prompt.attach", "tools"],
+      "settings": [
+        {
+          "key": "verdict",
+          "type": "boolean",
+          "default": true,
+          "title": { "en": "Compare the answers", "zh-CN": "对比各个回答" },
+          "description": {
+            "en": "One more question to a model, once all have answered. It does not learn which model wrote what.",
+            "zh-CN": "全部回答后再问一次模型，它不会知道哪个回答出自哪个模型。"
+          }
+        },
+        {
+          "key": "agents",
+          "type": "boolean",
+          "default": true,
+          "title": { "en": "Agents may ask", "zh-CN": "允许智能体提问" },
+          "description": {
+            "en": "An agent can get other models’ opinions, at most 12 times an hour.",
+            "zh-CN": "智能体可以征求其他模型的意见，每小时最多 12 次。"
+          }
+        },
+        {
+          "key": "wishes",
+          "type": "text",
+          "title": { "en": "Told to every model", "zh-CN": "给所有模型的要求" },
+          "description": {
+            "en": "Goes along with every question, such as: answer briefly, in English.",
+            "zh-CN": "每次提问都会带上，例如：用中文简短回答。"
+          }
+        }
+      ],
+      "slots": [
+        {
+          "slot": "composer.action",
+          "id": "draft",
+          "title": { "en": "Ask several models", "zh-CN": "问多个模型" },
+          "description": {
+            "en": "Asks them what you typed, beside this session. The draft stays.",
+            "zh-CN": "把已输入的内容拿去问多个模型，结果显示在旁边，草稿不变。"
+          },
+          "icon": "./sh.kettu/compare.svg"
+        },
+        {
+          "slot": "message.action",
+          "id": "message",
+          "title": { "en": "Ask other models", "zh-CN": "问问其他模型" },
+          "icon": "./sh.kettu/compare.svg"
+        }
+      ],
+      "mentions": [
+        {
+          "id": "comparisons",
+          "title": { "en": "Compared answers", "zh-CN": "多模型对比" },
+          "icon": "list"
+        }
+      ],
+      "views": [
+        {
+          "id": "compare",
+          "kind": "page",
+          "title": { "en": "Compare models", "zh-CN": "多模型对比" },
+          "description": { "en": "One question, the answers of several models.", "zh-CN": "一个问题，多个模型的回答。" },
+          "icon": "list",
+          "pane": true
+        },
+        {
+          "id": "comparison",
+          "kind": "page",
+          "title": { "en": "Compared answers", "zh-CN": "回答对比" },
+          "icon": "list"
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open Compare models", "zh-CN": "打开多模型对比" },
+          "description": { "en": "Ask several models, or read earlier answers.", "zh-CN": "向多个模型提问，或查看以前的回答。" },
+          "icon": "list"
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_other_models",
+          "description": "Asks 2 to 4 other AI models, chosen by the user, the same question and compares their answers. Use it for a second opinion on a hard decision, a design, a plan or a bug you are not sure about, or when the user asks what other models think. The models see only what you write here: no files, no tools and nothing of this conversation. It costs the user money or quota, so ask once and well. It waits up to 25 seconds; when some are not done by then, get the rest with read_model_answers.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "The question with all that is needed to answer it: the situation, the code or error in question, the options and what matters. At most 40,000 characters."
+              }
+            },
+            "required": ["question"]
+          }
+        },
+        {
+          "name": "read_model_answers",
+          "description": "Reads the answers to a question that ask_other_models sent, and their comparison. Waits up to 25 seconds for the ones that are not done.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "description": "The id that ask_other_models gave." }
+            },
+            "required": ["id"]
+          }
+        }
+      ]
+    }
+  }
+}
