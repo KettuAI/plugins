@@ -2126,6 +2126,15 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(2), mgr_task).await;
     }
 
+    /// Capture starts beside the session, so it can come a moment after `session.ready`.
+    async fn wait_for_capture(started: &Mutex<Option<mpsc::Sender<CaptureEvent>>>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "capture never started");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
     /// A Windows-like host with an elevated window or an unprotected screen saver.
     #[derive(Default)]
     struct RestrictedBackend {
@@ -2593,6 +2602,7 @@ mod tests {
             }
         }
         assert!(saw_ready, "expected session.ready");
+        wait_for_capture(&backend.frame_tx).await;
 
         // 1. Push frame 1 (immediate IDR) + frames 2 & 3 rapidly (within 4ms -> coalesced in single-slot cache).
         backend.push_frame(1, 10_000);
