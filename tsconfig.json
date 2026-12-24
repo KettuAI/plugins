@@ -12,5 +12,5 @@
     "skipLibCheck": false
   },
   "files": ["types/index.d.ts"],
-  "include": ["*/sh.kettu/*.js"]
+  "include": ["*/sh.kettu/*.js", "*/sh.kettu/ui/main.js"]
 }
