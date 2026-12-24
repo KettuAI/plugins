@@ -460,7 +460,8 @@ for (const [name, want] of Object.entries(CONNECTIONS)) {
     const manifest = read(name)
     const entry = manifest.extensions['sh.kettu']
     assert.equal(manifest.version, want.version)
-    assert.equal(entry.kettu, BOT_V2, 'released apps without Bot v2 must refuse it')
+    // Kettu before 0.1.106 names an issue of its own choice when none was chosen.
+    assert.equal(entry.kettu, name === 'github-bot' ? '>=0.1.106 || 0.0.0' : BOT_V2, 'older apps must refuse it')
     const [channel] = entry.botChannels
     const { connection } = channel
     assert.ok(connection, 'declares a connection')
