@@ -1,0 +1,60 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "json-log-viewer",
+  "version": "1.0.0",
+  "description": "Browse JSON as a tree or table and filter long logs",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/json-log-viewer",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["json", "jsonl", "log", "logs", "viewer", "table", "preview"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "JSON and log viewer", "zh-CN": "JSON 与日志查看器" },
+      "description": {
+        "en": "Browse JSON as a tree or table and filter long logs",
+        "zh-CN": "用树或表格浏览 JSON，按级别和关键词筛选长日志"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["files.read"],
+      "views": [
+        {
+          "id": "file",
+          "kind": "custom",
+          "title": { "en": "Data", "zh-CN": "数据" },
+          "icon": "list",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "text"
+        },
+        {
+          "id": "text",
+          "kind": "page",
+          "title": { "en": "Data", "zh-CN": "数据" },
+          "icon": "list"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "file.preview",
+          "id": "json",
+          "title": { "en": "Tree and table", "zh-CN": "树和表格" },
+          "icon": "list",
+          "view": "file",
+          "when": { "extensions": ["json", "jsonc", "json5", "jsonl", "ndjson", "geojson", "webmanifest", "har"] }
+        },
+        {
+          "slot": "file.preview",
+          "id": "log",
+          "title": { "en": "Log", "zh-CN": "日志" },
+          "icon": "list",
+          "view": "file",
+          "when": { "extensions": ["log", "out", "err", "log.1", "log.2", "log.3", "log.4", "log.5"] }
+        }
+      ]
+    }
+  }
+}
