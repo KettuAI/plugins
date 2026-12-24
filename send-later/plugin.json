@@ -1,0 +1,93 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "send-later",
+  "version": "1.0.0",
+  "description": "Send a message at a set time or once a limit resets",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/send-later",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["schedule", "later", "timer", "reminder", "queue", "limit"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.99 || 0.0.0",
+      "title": { "en": "Send later", "zh-CN": "稍后发送" },
+      "description": {
+        "en": "Send a message at a set time or once a limit resets",
+        "zh-CN": "到点再把消息发给会话，也能等额度重置后发"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["sessions.summary", "sessions.control", "background", "usage.read", "tools"],
+      "events": ["session.turnEnded"],
+      "views": [
+        {
+          "id": "later",
+          "kind": "page",
+          "title": { "en": "Send later", "zh-CN": "稍后发送" },
+          "description": {
+            "en": "Messages that wait for their time.",
+            "zh-CN": "等着到点发出的消息。"
+          },
+          "icon": "clock",
+          "pane": true
+        },
+        { "id": "message", "kind": "page", "title": { "en": "Send later", "zh-CN": "稍后发送" }, "icon": "clock" }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Messages to send later", "zh-CN": "查看稍后发送的消息" },
+          "description": { "en": "What waits for its time, in every session.", "zh-CN": "所有会话里等着发出的消息。" },
+          "icon": "clock"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "composer.action",
+          "id": "later",
+          "title": { "en": "Send later", "zh-CN": "稍后发送" },
+          "description": {
+            "en": "Takes the draft and asks when to send it.",
+            "zh-CN": "取走草稿，再选什么时候发。"
+          },
+          "icon": "clock"
+        },
+        {
+          "slot": "statusbar.item",
+          "id": "next",
+          "title": { "en": "Next message", "zh-CN": "下一条消息" },
+          "description": {
+            "en": "When the next waiting message of this session goes out.",
+            "zh-CN": "这个会话的下一条消息什么时候发出。"
+          },
+          "icon": "clock",
+          "view": "later"
+        }
+      ],
+      "tools": [
+        {
+          "name": "send_later",
+          "description": "Sends a message to this very session later, so that you carry on by yourself then. Use it when the user asks you to look at something again after a while, such as a build, a deployment or a long job, or to go on at a certain time. End your turn afterwards. The user sees the waiting message and can change or delete it.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "What to tell yourself then: what to look at and what to do with it. At most 2,000 characters."
+              },
+              "at": {
+                "type": "string",
+                "description": "When, in the time zone of the user's computer: a while such as \"20 min\" or \"2 h\", or a time such as \"18:30\", \"tomorrow 9:00\" or \"2026-12-28 09:00\"."
+              }
+            },
+            "required": ["message", "at"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  }
+}
