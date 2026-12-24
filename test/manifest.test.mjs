@@ -32,6 +32,7 @@ const NAMES = [
   'sqlite-viewer',
   'notebook-viewer',
   'docker',
+  'notes',
   'excalidraw',
 ]
 /** Listed before the limit came: they are shortened with their next version. */
@@ -87,6 +88,7 @@ const EXPECTED_CATEGORIES = {
   'sqlite-viewer': 'development',
   'notebook-viewer': 'development',
   docker: 'development',
+  notes: 'productivity',
   excalidraw: 'productivity',
 }
 const ALLOWED_CATEGORIES = new Set(['bots', 'development', 'notifications', 'desktop-ui', 'productivity', 'automation'])
