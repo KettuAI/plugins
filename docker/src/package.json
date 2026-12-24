@@ -1,0 +1,20 @@
+{
+  "name": "kettu-docker-page",
+  "private": true,
+  "type": "module",
+  "description": "Builds the Docker workbench into ../sh.kettu/ui using React, Base UI, HugeIcons, and react-resizable-panels",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@hugeicons/core-free-icons": "1.2.1",
+    "@hugeicons/react": "1.1.10",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-resizable-panels": "4.14.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
