@@ -10,7 +10,7 @@
 </h1>
 
 <p>
-  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-35%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="35 official plugins (33 Tier 2 + 2 Tier 3)"></a>
+  <a href="#official-plugins"><img src="https://img.shields.io/badge/plugins-36%20official-fa5615?style=flat-square&labelColor=3f3f46" alt="36 official plugins (34 Tier 2 + 2 Tier 3)"></a>
   <a href="#writing-a-plugin"><img src="https://img.shields.io/badge/runtime-QuickJS%20Wasm%20%2B%20Native-0f766e?style=flat-square&labelColor=3f3f46" alt="QuickJS Wasm sandbox and Native Tier 3"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="Dual License: MIT (Tier 2) / AGPL-3.0 (Tier 3)"></a>
 </p>
@@ -38,11 +38,11 @@
 
 Plugins for [Kettu](https://github.com/KettuAI/Kettu). A plugin is a self-contained folder that brings an external service into Kettu: notices to your phone or group chat, issues you can mention in prompts, tools for your agents, side panels beside a session, or bidirectional Bot channels. Install it once and every coding agent you use gets it.
 
-These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, Notebook viewer, Docker, Jira, Work report, Toolbox, HTTP requests, GitLab, Notes, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
+These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some of them are under `@amigoer` instead, and the Marketplace shows those as community plugins: Push notifications, Gitee, Auto-pull, System monitor, SQLite viewer, Notebook viewer, Docker, Send later, Jira, Work report, Toolbox, HTTP requests, GitLab, Notes, To-do board, Budget, Read aloud, Excalidraw and Quota bar. The Kettu team maintains them all, and their code is in this repository. Open **Marketplace › Discover › Plugins** in Kettu to install them, and manage installed plugins under **Marketplace › Installed › Plugins**. Every plugin runs in an isolated WebAssembly sandbox and declares the exact capabilities and network origins it needs before installation (and asks again whenever an update requests more).
 
 <a id="official-plugins"></a>
 
-## Official Plugins (33 Tier 2 · MIT)
+## Official Plugins (34 Tier 2 · MIT)
 
 | Plugin                                   | Category      | What it does                                                                                                                                         |
 | :--------------------------------------- | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,6 +68,7 @@ These plugins are published to the Kettu Marketplace under `@kettu-labs`. Some o
 | [SQLite viewer](sqlite-viewer/README.md) | Development | Opens SQLite databases in the Files panel, read-only: tables, rows, search and structure, however large the file is. |
 | [Notebook viewer](notebook-viewer/README.md) | Development | Shows Jupyter notebooks in the Files panel as they were saved: text, formulas, code, plots, tables and errors. |
 | [Docker](docker/README.md) | Development | Lists the Docker containers by project, follows their logs, starts, stops and removes them, and frees up the space of old images. |
+| [Send later](send-later/README.md) | Productivity | Send a message at a time you pick, once a limit resets or when another session has finished; agents can set themselves a message too. |
 | [Jira](jira/README.md) | Development | Shows Jira issues beside your sessions, on Jira Cloud or your own server, starts a session on one, and lets agents search, write and move them. |
 | [Work report](work-report/README.md) | Productivity | Your day, week or month as a report you can send, put together from your sessions and commits; untick what does not belong, add what is missing, and let your model write it up. |
 | [Toolbox](toolbox/README.md) | Development | JSON, encodings, tokens, timestamps, cron, regular expressions, comparing, hashes and more in one page, all worked out on your computer without any permission. |
