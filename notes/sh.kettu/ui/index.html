@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-shows="list">
+    <aside class="side">
+      <header class="bar">
+        <input id="search" class="field" type="search" />
+        <button id="new" type="button" class="button primary"></button>
+      </header>
+      <div class="bar second"><select id="filter" class="field"></select></div>
+      <ul id="list" class="list"></ul>
+      <p id="none" class="none" hidden></p>
+    </aside>
+    <main class="main">
+      <header id="tools" class="bar" hidden>
+        <button id="back" type="button" class="button quiet icon"></button>
+        <select id="place" class="field"></select>
+        <span id="state" class="state" role="status"></span>
+        <button id="mode" type="button" class="button"></button>
+        <button id="pin" type="button" class="button quiet icon"></button>
+        <button id="copy" type="button" class="button quiet icon"></button>
+        <button id="remove" type="button" class="button quiet icon"></button>
+      </header>
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <textarea id="text" class="text" spellcheck="false" hidden></textarea>
+      <article id="reading" class="reading" hidden></article>
+      <p id="nothing" class="none"></p>
+    </main>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

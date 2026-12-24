@@ -1,0 +1,122 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "notes",
+  "version": "1.0.0",
+  "description": "Keep notes for each project beside your sessions",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/notes",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["notes", "markdown", "checklist", "scratchpad"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "productivity",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "Notes", "zh-CN": "笔记" },
+      "description": {
+        "en": "Keep notes for each project beside your sessions",
+        "zh-CN": "在会话旁边为每个项目记笔记，也能交给智能体"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["sessions.summary", "workspace.read", "tools", "prompt.attach", "system.open"],
+      "views": [
+        {
+          "id": "notes",
+          "kind": "custom",
+          "title": { "en": "Notes", "zh-CN": "笔记" },
+          "description": {
+            "en": "Your notes, by project.",
+            "zh-CN": "你的笔记，按项目整理。"
+          },
+          "icon": "file",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "list",
+          "pane": true
+        },
+        { "id": "list", "kind": "page", "title": { "en": "Notes", "zh-CN": "笔记" }, "icon": "file" },
+        { "id": "note", "kind": "page", "title": { "en": "Note", "zh-CN": "笔记" }, "icon": "file" }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open notes", "zh-CN": "打开笔记" },
+          "description": { "en": "Your notes, by project.", "zh-CN": "你的笔记，按项目整理。" },
+          "icon": "file"
+        },
+        {
+          "id": "new",
+          "title": { "en": "New note", "zh-CN": "新建笔记" },
+          "description": { "en": "Write a note for the project in front.", "zh-CN": "为当前项目写一条笔记。" },
+          "icon": "plus"
+        }
+      ],
+      "mentions": [{ "id": "notes", "title": { "en": "Notes", "zh-CN": "笔记" }, "icon": "file" }],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "page",
+          "title": { "en": "Notes", "zh-CN": "笔记" },
+          "icon": "file",
+          "view": "notes"
+        },
+        {
+          "slot": "message.action",
+          "id": "clip",
+          "title": { "en": "Save to notes", "zh-CN": "存为笔记" },
+          "icon": "file",
+          "when": { "on": ["selection"] }
+        },
+        {
+          "slot": "menu.item",
+          "id": "menu",
+          "title": { "en": "Save to notes", "zh-CN": "存为笔记" },
+          "icon": "file",
+          "when": { "in": ["message", "composer"] }
+        },
+        {
+          "slot": "search.source",
+          "id": "search",
+          "title": { "en": "Notes", "zh-CN": "笔记" },
+          "icon": "file"
+        }
+      ],
+      "tools": [
+        {
+          "name": "list_notes",
+          "description": "Lists the user's notes of this session's project and those for every project: ids, titles, open tasks. Read one with read_note.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string", "description": "Only notes with all of these words in their text." },
+              "all_projects": { "type": "boolean", "description": "Also the notes of other projects." }
+            }
+          }
+        },
+        {
+          "name": "read_note",
+          "description": "Gives the whole text of one of the user's notes, in Markdown.",
+          "inputSchema": {
+            "type": "object",
+            "properties": { "id": { "type": "string", "description": "The note's id, as list_notes gives it." } },
+            "required": ["id"]
+          }
+        },
+        {
+          "name": "write_note",
+          "description": "Writes a note for the user in Markdown: a new one of this session's project, or more text at the end of one. Use it when the user asks for a note, or for something they should find again after this session.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "text": { "type": "string", "description": "Markdown. The first line of a new note is its title." },
+              "id": { "type": "string", "description": "An existing note to write to; a new note when left out." },
+              "replace": { "type": "boolean", "description": "Puts the text in place of all that is in the note, rather than at its end. The user can bring the earlier text back." }
+            },
+            "required": ["text"]
+          }
+        }
+      ]
+    }
+  }
+}
