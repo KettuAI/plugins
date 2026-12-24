@@ -1,0 +1,61 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "system-monitor",
+  "version": "1.0.0",
+  "description": "See the load, processes, and what holds which port",
+  "author": { "name": "Kettu" },
+  "homepage": "https://github.com/KettuAI/plugins/tree/main/system-monitor",
+  "repository": "https://github.com/KettuAI/plugins",
+  "license": "MIT",
+  "keywords": ["ports", "processes", "cpu", "memory", "monitor"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "development",
+      "kettu": ">=0.1.98 || 0.0.0",
+      "title": { "en": "System monitor", "zh-CN": "系统监控" },
+      "description": {
+        "en": "See the load, processes, and what holds which port",
+        "zh-CN": "查看电脑的负载和进程，以及端口被哪个程序占用"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["process.run", "system.open"],
+      "views": [
+        {
+          "id": "monitor",
+          "kind": "page",
+          "title": { "en": "System monitor", "zh-CN": "系统监控" },
+          "description": {
+            "en": "Processor, memory and disks, the ports in use and the busiest processes.",
+            "zh-CN": "处理器、内存和磁盘，正在使用的端口，以及最忙的进程。"
+          },
+          "icon": "chart",
+          "pane": true
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": { "en": "Open system monitor", "zh-CN": "打开系统监控" },
+          "icon": "chart"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "monitor",
+          "title": { "en": "System monitor", "zh-CN": "系统监控" },
+          "icon": "chart",
+          "view": "monitor"
+        },
+        {
+          "slot": "tray.widget",
+          "id": "load",
+          "title": { "en": "This computer", "zh-CN": "这台电脑" },
+          "icon": "chart"
+        }
+      ]
+    }
+  }
+}

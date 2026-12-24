@@ -1,0 +1,13 @@
+{
+  "name": "kettu-excalidraw-page",
+  "private": true,
+  "type": "module",
+  "description": "Builds the page of the Excalidraw plugin into ../sh.kettu/ui",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": { "esbuild": "0.28.2" }
+}
