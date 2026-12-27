@@ -7,6 +7,7 @@ final class Store {
   private(set) var locale = "en"
   private(set) var colorMode = "light"
   private(set) var style: IslandStylePreference = .auto
+  private(set) var display: IslandDisplayPreference = .follow
   private(set) var stuckAfterMs: Double = 5 * 60_000
   private(set) var seq: Int?
   private(set) var rows: [String: IslandRow] = [:]
@@ -28,6 +29,7 @@ final class Store {
     if let locale = message.locale { self.locale = locale }
     if let colorMode = message.colorMode { self.colorMode = colorMode }
     if let rawStyle = message.style { setStyle(rawStyle) }
+    if let rawDisplay = message.display { setDisplay(rawDisplay) }
     if let stuck = message.stuckAfterMs { stuckAfterMs = stuck }
   }
 
@@ -42,6 +44,10 @@ final class Store {
 
   func setStyle(_ raw: String) {
     style = IslandStylePreference(rawValue: raw) ?? .auto
+  }
+
+  func setDisplay(_ message: IslandDisplayMessage) {
+    display = IslandDisplayPreference(from: message)
   }
 
   func view(_ message: MainMessage) {

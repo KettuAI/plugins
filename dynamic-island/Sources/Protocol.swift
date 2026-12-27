@@ -145,6 +145,11 @@ struct IslandSummary: Codable, Equatable {
   let today: Int?
 }
 
+struct IslandDisplayMessage: Decodable, Equatable {
+  let mode: String
+  let displayId: Int64?
+}
+
 /// What main sends. Fields a message type does not carry are nil.
 struct MainMessage: Decodable {
   let type: String
@@ -155,6 +160,8 @@ struct MainMessage: Decodable {
   let strings: [String: String]?
   let colorMode: String?
   let style: String?
+  let display: IslandDisplayMessage?
+  let displayId: Int64?
   let stuckAfterMs: Double?
   // view and change
   let seq: Int?
@@ -182,9 +189,9 @@ struct MainMessage: Decodable {
   let message: String?
 
   enum CodingKeys: String, CodingKey {
-    case type, version, locale, strings, colorMode, style, stuckAfterMs, seq, rows, requests, summary
-    case removedRows, order, removedRequests, requestOrder, row, kind, title, body, id, result
-    case message, notices, mark, percent, action, label
+    case type, version, locale, strings, colorMode, style, display, displayId, stuckAfterMs, seq
+    case rows, requests, summary, removedRows, order, removedRequests, requestOrder, row, kind
+    case title, body, id, result, message, notices, mark, percent, action, label
     case protocolVersion = "protocol"
   }
 }
