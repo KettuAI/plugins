@@ -1,0 +1,19 @@
+{
+  "name": "kettu-system-monitor-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@hugeicons/core-free-icons": "1.2.1",
+    "@hugeicons/react": "1.1.10",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-resizable-panels": "4.14.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

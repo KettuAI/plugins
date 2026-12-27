@@ -196,3 +196,45 @@ test('reads Windows through PowerShell', async () => {
   assert.deepEqual(await act(plugin, 'stop', 'ports', ports[0].id), { error: 'node could not be stopped: ERROR: Access is denied.' })
   assert.ok(ran.includes('taskkill /PID 70'))
 })
+
+test('workbench ui.message returns live snapshot, opens ports, and guards process stops', async () => {
+  let gone = false
+  const table = mac()['ps -axo']
+  const { plugin, ran } = computer(
+    mac({
+      'ps -axo': () => (gone ? table.replace(/^ {2}500 .*\n/m, '') : table),
+      'kill -TERM 500': () => ((gone = true), ''),
+    }),
+  )
+  await plugin.emit('ui.message', { view: 'monitor', frame: 'f1', message: { type: 'init' }, locale: 'en' })
+  const snap = plugin.posted.find((m) => m.frame === 'f1' && m.message?.type === 'snapshot')?.message
+  assert.ok(snap)
+  assert.equal(snap.system, 'mac')
+  assert.equal(snap.load.cpu, 35)
+  assert.equal(snap.load.cpuUser, 27)
+  assert.equal(snap.load.cpuSys, 8)
+  assert.ok(snap.load.memApp > 0 && snap.load.memWired > 0 && snap.load.memCompressed > 0)
+  assert.equal(snap.ports.length, 2)
+  assert.equal(snap.ports[0].program, 'node · vite')
+  assert.ok(!JSON.stringify(snap).includes('abc'))
+
+  await plugin.emit('ui.message', { view: 'monitor', frame: 'f1', message: { type: 'browse', port: 3000 }, locale: 'en' })
+  assert.deepEqual(plugin.opened, [{ kind: 'url', url: 'http://localhost:3000/' }])
+
+  const nodeProc = snap.processes.find((p) => p.pid === 500)
+  const kettuProc = snap.processes.find((p) => p.pid === 410)
+  assert.equal(kettuProc.isOwn, true)
+
+  const wait = async (work) => {
+    let done = false
+    work.finally(() => (done = true))
+    while (!done) await plugin.advance(500)
+    return work
+  }
+  await wait(plugin.emit('ui.message', { view: 'monitor', frame: 'f1', message: { type: 'stop', pid: kettuProc.pid, started: kettuProc.started }, locale: 'en' }))
+  assert.equal(plugin.posted.filter((m) => m.message?.type === 'toast').at(-1)?.message.tone, 'danger')
+
+  await wait(plugin.emit('ui.message', { view: 'monitor', frame: 'f1', message: { type: 'stop', pid: nodeProc.pid, started: nodeProc.started }, locale: 'en' }))
+  assert.equal(plugin.posted.filter((m) => m.message?.type === 'toast').at(-1)?.message.tone, 'success')
+  assert.ok(ran.includes('kill -TERM 500'))
+})

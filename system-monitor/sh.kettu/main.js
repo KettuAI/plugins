@@ -19,9 +19,14 @@
 /**
  * @typedef {object} Load
  * @property {number | null} cpu Percent of all cores.
+ * @property {number | null} [cpuUser]
+ * @property {number | null} [cpuSys]
  * @property {number} cores
  * @property {number} memory
  * @property {number} memoryTotal
+ * @property {number} [memApp]
+ * @property {number} [memWired]
+ * @property {number} [memCompressed]
  * @property {number} swap
  * @property {number} swapTotal
  * @property {number[]} average
@@ -219,20 +224,31 @@ async function sampleMac() {
     run('df', ['-kP'], true),
   ])
   const processes = readPs(ps)
-  const idle = Number(io.trim().split('\n').pop()?.trim().split(/\s+/)[2])
+  const ioCols = io.trim().split('\n').pop()?.trim().split(/\s+/) ?? []
+  const cpuUser = Number(ioCols[0])
+  const cpuSys = Number(ioCols[1])
+  const idle = Number(ioCols[2])
   const pageSize = Number(/page size of (\d+)/.exec(vm)?.[1] ?? 16384)
   const pages = (/** @type {string} */ name) => Number(new RegExp(`^"?${name}"?:\\s+(\\d+)`, 'm').exec(vm)?.[1] ?? 0)
   const value = (/** @type {string} */ name) => new RegExp(`^${name}:\\s*(.*)$`, 'm').exec(ctl)?.[1] ?? ''
   const swap = (/** @type {string} */ name) => Number(new RegExp(`${name} = ([\\d.]+)M`).exec(value('vm.swapusage'))?.[1] ?? 0) * 1024 ** 2
   const disks = readDf(df).filter(({ mount }) => mount === '/' || /^\/Volumes\/[^/]+$/.test(mount))
+  const memApp = Math.max(0, pages('Anonymous pages') - pages('Pages purgeable')) * pageSize
+  const memWired = pages('Pages wired down') * pageSize
+  const memCompressed = pages('Pages occupied by compressor') * pageSize
   return {
     ...known(processes, processes.find(({ name, started }) => name === 'ps' && Date.now() - started < 10_000)),
     load: {
       cpu: Number.isFinite(idle) ? 100 - idle : null,
+      cpuUser: Number.isFinite(cpuUser) ? cpuUser : null,
+      cpuSys: Number.isFinite(cpuSys) ? cpuSys : null,
       cores: Number(value('hw.ncpu')) || 1,
       // What Activity Monitor calls the memory used: of programs, of the system, and compressed.
-      memory: (pages('Anonymous pages') - pages('Pages purgeable') + pages('Pages wired down') + pages('Pages occupied by compressor')) * pageSize,
+      memory: memApp + memWired + memCompressed,
       memoryTotal: Number(value('hw.memsize')),
+      memApp,
+      memWired,
+      memCompressed,
       swap: swap('used'),
       swapTotal: swap('total'),
       average: (value('vm.loadavg').match(/[\d.]+/g) ?? []).map(Number),
@@ -736,8 +752,123 @@ async function stop(pid, started, force, locale) {
   return { notice: say('still', { name }) }
 }
 
-kettu.on('view.data', async ({ view, locale }) => {
+// ---- Custom workbench snapshot
+
+/** @param {string} frame @param {string} locale @param {boolean} [forceFresh] */
+async function sendWorkbenchSnapshot(frame, locale, forceFresh = false) {
+  const reply = (/** @type {object} */ msg) => kettu.call('ui.postMessage', /** @type {any} */ (msg), { frame }).catch(() => 0)
+  try {
+    if (forceFresh) {
+      latest = null
+      latestPorts = null
+    }
+    const [on, { load, processes, own }, rawPorts] = await Promise.all([systemOf(), sample(), portsOf()])
+    const byId = new Map(processes.map((process) => [process.pid, process]))
+    const home = rawPorts.find(({ folder }) => folder && /^\/(Users|home)\/[^/]+/.test(folder))?.folder?.match(/^\/(Users|home)\/[^/]+/)?.[0]
+    const short = (/** @type {string} */ folder) => (home && folder.startsWith(home) ? `~${folder.slice(home.length)}` : folder)
+    /** @type {Map<number, number[]>} */
+    const portsByPid = new Map()
+    const serializedPorts = rawPorts.map(({ port, addresses, pid, name, folder, line }) => {
+      const proc = pid === null ? undefined : byId.get(pid)
+      const label = program(proc?.name ?? name, line)
+      const local = addresses.every((address) => /^(127\.|::1$|localhost$)/.test(address))
+      if (pid !== null) {
+        const list = portsByPid.get(pid) ?? []
+        if (!list.includes(port)) list.push(port)
+        portsByPid.set(pid, list)
+      }
+      return {
+        id: `${port}@${proc ? keyOf(proc) : pid}`,
+        port,
+        addresses,
+        local,
+        pid,
+        started: proc ? Math.round(proc.started) : null,
+        program: label || '',
+        folder: folder && folder !== '/' ? folder : null,
+        shortFolder: folder && folder !== '/' ? short(folder) : null,
+        folderName: folder && folder !== '/' ? lastPart(folder) : null,
+        isOwn: pid !== null && own.has(pid),
+        isInit: pid === 1,
+        cpu: proc ? proc.cpu : null,
+        memory: proc ? proc.memory : null,
+      }
+    })
+
+    // Include top CPU, top memory, and any process holding a port or parent of one.
+    const portPids = new Set(rawPorts.map((p) => p.pid).filter((pid) => pid !== null))
+    const picked = new Set([
+      ...[...processes].sort((a, b) => b.cpu - a.cpu).slice(0, MOST_ROWS),
+      ...[...processes].sort((a, b) => b.memory - a.memory).slice(0, MOST_ROWS),
+      ...processes.filter((p) => portPids.has(p.pid)),
+    ])
+    const serializedProcesses = [...picked]
+      .sort((a, b) => b.cpu - a.cpu || b.memory - a.memory)
+      .map((proc) => ({
+        id: keyOf(proc),
+        pid: proc.pid,
+        parent: proc.parent,
+        name: proc.name,
+        cpu: Math.round(proc.cpu * 10) / 10,
+        memory: proc.memory,
+        started: Math.round(proc.started),
+        isOwn: own.has(proc.pid),
+        isInit: proc.pid === 1,
+        ports: (portsByPid.get(proc.pid) ?? []).sort((a, b) => a - b),
+      }))
+
+    await reply({
+      type: 'snapshot',
+      system: on,
+      now: Date.now(),
+      load: {
+        ...load,
+        cpu: load.cpu === null ? null : Math.min(100, Math.round(load.cpu * 10) / 10),
+      },
+      points: points.slice(-MOST_POINTS),
+      ports: serializedPorts,
+      processes: serializedProcesses,
+      totalProcesses: processes.length,
+    })
+  } catch (error) {
+    await reply({ type: 'error', text: words(locale)('failed', { why: reason(error) }) })
+  }
+}
+
+kettu.on('ui.message', async ({ view, frame, message, locale }) => {
   if (view !== 'monitor') return
+  const msg = /** @type {Record<string, any>} */ (message ?? {})
+  const reply = (/** @type {object} */ payload) => kettu.call('ui.postMessage', /** @type {any} */ (payload), { frame }).catch(() => 0)
+  if (msg.type === 'init' || msg.type === 'refresh') {
+    await sendWorkbenchSnapshot(frame, locale, Boolean(msg.force))
+    return
+  }
+  if (msg.type === 'browse') {
+    const port = Number(msg.port)
+    if (Number.isSafeInteger(port) && port >= 1 && port <= 65535) {
+      await kettu.call('system.open', `http://localhost:${port}`).catch(() => {})
+    }
+    return
+  }
+  if (msg.type === 'stop' || msg.type === 'force') {
+    const pid = Number(msg.pid)
+    const started = Number(msg.started)
+    if (!Number.isSafeInteger(pid) || pid < 1 || !Number.isSafeInteger(started)) {
+      await reply({ type: 'toast', tone: 'danger', text: words(locale)('gone') })
+      return
+    }
+    const result = await stop(pid, started, msg.type === 'force', locale)
+    if ('error' in result && result.error) {
+      await reply({ type: 'toast', tone: 'danger', text: result.error })
+    } else if ('notice' in result && result.notice) {
+      await reply({ type: 'toast', tone: 'success', text: result.notice })
+    }
+    await sendWorkbenchSnapshot(frame, locale, true)
+  }
+})
+
+kettu.on('view.data', async ({ view, locale }) => {
+  if (view !== 'monitor' && view !== 'summary') return
   try {
     return await page(locale)
   } catch (error) {
@@ -746,7 +877,7 @@ kettu.on('view.data', async ({ view, locale }) => {
 })
 
 kettu.on('view.action', async ({ view, action, block, row = '', locale }) => {
-  if (view !== 'monitor') return
+  if (view !== 'monitor' && view !== 'summary') return
   const parts = (block === 'ports' ? row.slice(row.indexOf('@') + 1) : row).split('@').map(Number)
   if (action === 'browse') {
     await kettu.call('system.open', `http://localhost:${Number(row.split('@')[0])}`)

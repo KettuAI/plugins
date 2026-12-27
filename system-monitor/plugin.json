@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "system-monitor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "See the load, processes, and what holds which port",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/system-monitor",
@@ -24,6 +24,19 @@
       "views": [
         {
           "id": "monitor",
+          "kind": "custom",
+          "entry": "./sh.kettu/ui/workbench.html",
+          "fallback": "summary",
+          "title": { "en": "System monitor", "zh-CN": "系统监控" },
+          "description": {
+            "en": "Processor, memory and disks, the ports in use and the busiest processes.",
+            "zh-CN": "处理器、内存和磁盘，正在使用的端口，以及最忙的进程。"
+          },
+          "icon": "chart",
+          "pane": true
+        },
+        {
+          "id": "summary",
           "kind": "page",
           "title": { "en": "System monitor", "zh-CN": "系统监控" },
           "description": {
@@ -46,7 +59,7 @@
           "slot": "sidebar.page",
           "id": "monitor",
           "title": { "en": "System monitor", "zh-CN": "系统监控" },
-          "icon": "chart",
+          "icon": "./sh.kettu/monitor.svg",
           "view": "monitor"
         },
         {
