@@ -17,7 +17,7 @@ final class IslandPanel: NSPanel {
   }
 }
 
-/// 将灵动岛锚定在内建挖孔屏（没有时为活动屏幕）顶部并处理指针、点击与键盘交互。
+/// 将灵动岛锚定在用户选定的目标屏幕（默认跟随焦点屏幕，也支持跟随鼠标指针或固定指定显示器）顶部，并处理指针、点击与键盘交互。
 /// 收起与通知态下动态将 NSPanel 紧贴可见胶囊尺寸，仅在展开态扩展至完整大窗，避免常驻超大透明合成层。
 final class IslandController {
   private let model: IslandModel
@@ -26,12 +26,16 @@ final class IslandController {
   private var top = CGPoint.zero
   /// 当前所在屏幕的像素缩放倍率，用于像素级锁定顶部锚点。
   private var screenScale: CGFloat = 2
+  /// 当前所在屏幕的 CGDirectDisplayID，用于快速检测跨屏与避免重复定位。
+  private var currentDisplayID: CGDirectDisplayID?
   private var monitors: [Any] = []
   private var moveMonitors: [Any] = []
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
   private var hoverTimer: Timer?
   private var leaveTimer: Timer?
   private var pollTimer: Timer?
+  /// 多屏鼠标指针跟随模式下的低频跨屏检测定时器（仅在 cursor 模式且多屏在线时运行）。
+  private var cursorScreenTimer: Timer?
   private var inside = false
   /// The pointer's latest place and time, and its speed in points per ms, smoothed.
   private var lastPoint: CGPoint?
@@ -40,11 +44,21 @@ final class IslandController {
   private var hideWork: DispatchWorkItem?
   /// 收起/收窄动画收敛后再将 NSPanel 缩回紧凑尺寸的延迟任务。
   private var shrinkWork: DispatchWorkItem?
+  /// 全局点击/拖窗松手后延迟复检 `NSScreen.main` 的防抖任务。
+  private var focusCheckWork: DispatchWorkItem?
+  /// 展开态期间收到切屏事件，待收起后立即补刷定位，避免滞留在旧屏。
+  private var needsPlaceAfterCollapse = false
   private let floating: Bool
   private let notchScreen: Bool
   private let pillPreview: Bool
   /// 用户在插件设置中指定的挖孔样式偏好（auto / notch / pill）。
   private var stylePreference: IslandStylePreference = .auto
+  /// 用户在插件设置中指定的显示屏幕偏好（follow / cursor / fixed）。
+  private var displayPreference: IslandDisplayPreference = .follow
+  /// Kettu 主进程上报的前台主窗口所在屏幕 ID（用于 Kettu 保持前台拖窗跨屏时即时跟随）。
+  private var hostWindowDisplayID: CGDirectDisplayID?
+  /// 启动本 helper 的 Kettu 主进程 PID，用于区分 Kettu 前台窗口提示与其他应用焦点。
+  private let hostProcessID: pid_t = getppid()
 
   /// 缓存本机 `hw.model`，避免切屏时重复调用 sysctl。
   private static let hardwareModel: String? = {
@@ -103,14 +117,17 @@ final class IslandController {
     place()
     watch()
     syncPointerTracking()
+    syncCursorScreenTracking()
   }
 
   deinit {
     hoverTimer?.invalidate()
     leaveTimer?.invalidate()
     pollTimer?.invalidate()
+    cursorScreenTimer?.invalidate()
     hideWork?.cancel()
     shrinkWork?.cancel()
+    focusCheckWork?.cancel()
     for m in moveMonitors { NSEvent.removeMonitor(m) }
     for m in monitors { NSEvent.removeMonitor(m) }
     for (center, token) in observers { center.removeObserver(token) }
@@ -123,6 +140,29 @@ final class IslandController {
     guard stylePreference != preference else { return }
     stylePreference = preference
     place()
+  }
+
+  /// 更新用户设置的显示屏幕偏好并立即同步定时器与定位。
+  func setDisplay(_ preference: IslandDisplayPreference) {
+    guard displayPreference != preference else { return }
+    displayPreference = preference
+    syncCursorScreenTracking()
+    if model.mode == .open {
+      needsPlaceAfterCollapse = true
+    } else {
+      place()
+    }
+  }
+
+  /// 接收 Kettu 主进程上报的主窗口跨屏变化，使 Kettu 保持前台拖窗时立即跟随。
+  func setHostWindowDisplay(_ displayID: CGDirectDisplayID) {
+    hostWindowDisplayID = displayID
+    guard displayPreference == .follow else { return }
+    if model.mode == .open {
+      needsPlaceAfterCollapse = true
+    } else {
+      place()
+    }
   }
 
   /// 通过运行期选择器探测 macOS 27+ `NSScreen.touchCapabilities`（兼容旧版 SDK 编译）。
@@ -146,6 +186,7 @@ final class IslandController {
 
   private static func snapshot(of screen: NSScreen) -> ScreenCutoutSnapshot {
     ScreenCutoutSnapshot(
+      displayID: displayID(of: screen) ?? 0,
       frame: screen.frame,
       visibleFrame: screen.visibleFrame,
       safeAreaTop: screen.safeAreaInsets.top,
@@ -156,8 +197,8 @@ final class IslandController {
       hardwareModel: hardwareModel)
   }
 
-  /// The built-in screen with a cutout while it is on; without one, the screen with the menu bar,
-  /// or the one in use when every display has a menu bar.
+  /// Picks the screen according to `displayPreference`: follow window focus by default, follow the
+  /// mouse cursor, or pin to a specific display (falling back to focus when disconnected).
   private func screen() -> (screen: NSScreen, snapshot: ScreenCutoutSnapshot)? {
     let screens = NSScreen.screens
     let snapshots = screens.map(Self.snapshot(of:))
@@ -165,11 +206,30 @@ final class IslandController {
       return (screens[notched], snapshots[notched])
     }
     var active: Int?
-    if NSScreen.screensHaveSeparateSpaces, let main = NSScreen.main {
-      let id = Self.displayID(of: main)
-      active = screens.firstIndex { Self.displayID(of: $0) == id }
+    var hostHint: UInt32?
+    if NSScreen.screensHaveSeparateSpaces {
+      if let main = NSScreen.main {
+        let id = Self.displayID(of: main)
+        active = screens.firstIndex { Self.displayID(of: $0) == id }
+      }
+      if let hint = hostWindowDisplayID,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == hostProcessID
+      {
+        hostHint = hint
+      }
     }
-    guard let index = IslandScreenChoice.index(in: snapshots, active: active) else { return nil }
+    let cursorIndex: Int? =
+      displayPreference == .cursor
+      ? IslandScreenChoice.screenIndex(containing: NSEvent.mouseLocation, in: snapshots)
+      : nil
+    guard
+      let index = IslandScreenChoice.index(
+        in: snapshots,
+        preference: displayPreference,
+        active: active,
+        cursor: cursorIndex,
+        preferredHostDisplayID: hostHint)
+    else { return nil }
     return (screens[index], snapshots[index])
   }
 
@@ -191,6 +251,8 @@ final class IslandController {
     let geometryChanged = model.geometry != g
     top = nextTop
     screenScale = nextScale
+    currentDisplayID = snapshot.displayID
+    if modeOverride == nil { needsPlaceAfterCollapse = false }
     if geometryChanged { model.geometry = g }
     let activeMode = modeOverride ?? model.mode
     syncPanelFrame(
@@ -275,7 +337,11 @@ final class IslandController {
         center,
         center.addObserver(
           forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.place() }
+        ) { [weak self] _ in
+          guard let self else { return }
+          self.syncCursorScreenTracking()
+          self.place()
+        }
       ))
     // With a menu bar on every display, the one in use changes with the active app and Space.
     // Waking checks again, for a display that came or went during sleep.
@@ -286,8 +352,18 @@ final class IslandController {
       observers.append(
         (
           workspace,
-          workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.model.mode != .open else { return }
+          workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+            guard let self else { return }
+            if name == NSWorkspace.didActivateApplicationNotification,
+              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.processIdentifier != self.hostProcessID
+            {
+              self.hostWindowDisplayID = nil
+            }
+            if self.model.mode == .open {
+              self.needsPlaceAfterCollapse = true
+              return
+            }
             self.place()
           }
         ))
@@ -304,16 +380,31 @@ final class IslandController {
       ))
 
     // 点击与按键监听事件频率极低，常驻注册；高频鼠标移动监听按需在顶部预热区或展开态挂载。
+    // 同时监听 leftMouseUp，捕获同应用跨屏点击或拖拽窗口松手后的屏幕焦点切换。
     if let m = NSEvent.addGlobalMonitorForEvents(
-      matching: [.leftMouseDown, .rightMouseDown],
+      matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp],
       handler: { [weak self] event in
         guard let self else { return }
-        if self.model.mode == .open {
-          self.model.collapse()
-        } else if self.model.mode == .rest, self.inside, event.type == .leftMouseDown {
-          // The island in the notch lets clicks through, so a click on the notch comes here.
-          self.model.expand(byClick: true)
+        if event.type != .leftMouseUp {
+          if self.model.mode == .open {
+            self.model.collapse()
+          } else if self.model.mode == .rest, self.inside, event.type == .leftMouseDown {
+            // The island in the notch lets clicks through, so a click on the notch comes here.
+            self.model.expand(byClick: true)
+          }
+          // 若用户在另一块屏上按下鼠标（例如点击外接屏菜单栏或桌面），清除旧的 Kettu 窗口屏提示。
+          if let hint = self.hostWindowDisplayID {
+            let screens = NSScreen.screens
+            let snapshots = screens.map(Self.snapshot(of:))
+            if let idx = IslandScreenChoice.screenIndex(
+              containing: NSEvent.mouseLocation, in: snapshots),
+              snapshots[idx].displayID != hint
+            {
+              self.hostWindowDisplayID = nil
+            }
+          }
         }
+        self.scheduleFocusCheck()
       })
     {
       monitors.append(m)
@@ -385,6 +476,68 @@ final class IslandController {
   private func stopWarmPoll() {
     pollTimer?.invalidate()
     pollTimer = nil
+  }
+
+  /// 全局点击或拖窗松手后稍作延迟复检 `NSScreen.main`，处理同应用跨屏切窗与拖窗（系统不发应用激活通知）。
+  private func scheduleFocusCheck() {
+    guard displayPreference == .follow, NSScreen.screens.count > 1 else { return }
+    focusCheckWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.focusCheckWork = nil
+      if self.model.mode == .open {
+        self.needsPlaceAfterCollapse = true
+      } else {
+        self.place()
+      }
+    }
+    focusCheckWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+  }
+
+  /// 仅在「跟随鼠标指针」模式且多屏连接时开启轻量低频轮询；单屏或隐藏时彻底停用零唤醒。
+  private func syncCursorScreenTracking() {
+    let shouldPoll =
+      displayPreference == .cursor && model.mode != .hidden && NSScreen.screens.count > 1
+    if shouldPoll {
+      guard cursorScreenTimer == nil else { return }
+      let timer = Timer(
+        timeInterval: Self.warmPollInterval,
+        repeats: true,
+        block: { [weak self] _ in
+          self?.checkCursorScreen()
+        })
+      timer.tolerance = Self.warmPollTolerance
+      RunLoop.main.add(timer, forMode: .common)
+      cursorScreenTimer = timer
+    } else {
+      cursorScreenTimer?.invalidate()
+      cursorScreenTimer = nil
+    }
+  }
+
+  private func checkCursorScreen() {
+    guard displayPreference == .cursor, model.mode != .hidden else {
+      syncCursorScreenTracking()
+      return
+    }
+    guard model.mode != .open else {
+      needsPlaceAfterCollapse = true
+      return
+    }
+    let screens = NSScreen.screens
+    guard screens.count > 1 else {
+      syncCursorScreenTracking()
+      return
+    }
+    let snapshots = screens.map(Self.snapshot(of:))
+    guard
+      let idx = IslandScreenChoice.screenIndex(
+        containing: NSEvent.mouseLocation, in: snapshots)
+    else { return }
+    if snapshots[idx].displayID != currentDisplayID {
+      place()
+    }
   }
 
   private func pollWarmZone() {
@@ -589,8 +742,16 @@ final class IslandController {
       if panel.isKeyWindow { panel.resignKey() }
     }
     if !shouldOrderOut {
-      syncPanelFrame(for: mode, anchorChanged: false, allowImmediateShrink: false)
+      if mode != .open && needsPlaceAfterCollapse {
+        place(for: mode)
+      } else {
+        syncPanelFrame(for: mode, anchorChanged: false, allowImmediateShrink: false)
+      }
+    } else if mode != .open && needsPlaceAfterCollapse {
+      // 展开态期间切到另一块屏（例如从无刘海外接屏回到刘海内建屏）时，收起后立即重算定位与可达状态。
+      place(for: mode)
     }
+    syncCursorScreenTracking()
     pointerMoved()
   }
 
