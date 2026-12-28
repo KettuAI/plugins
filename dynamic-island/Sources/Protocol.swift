@@ -237,8 +237,9 @@ enum HelperMessage {
   }
 }
 
-/// What this helper can do beyond the protocol, which an older Kettu ignores. `wholeText`: it draws
-/// a request's whole text and lets it be allowed only once all of it was on screen.
-let helperFeatures = ["wholeText"]
+/// What this helper can do beyond the protocol, which an older Kettu ignores.
+/// - `wholeText`: draws a request's whole text and lets it be allowed only once all of it was on screen.
+/// - `display`: supports `follow`, `cursor`, and `fixed` display modes plus host `windowDisplay` updates.
+let helperFeatures = ["wholeText", "display"]
 
-let helperVersion = "1.1.0"
+let helperVersion = "1.2.0"

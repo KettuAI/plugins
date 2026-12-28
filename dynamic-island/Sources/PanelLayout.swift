@@ -73,14 +73,22 @@ enum IslandPanelLayout {
       height: contentSize.height)
   }
 
-  /// 判断指针是否位于顶部预热区（包含药丸屏顶部悬空间隙偏移）。
+  /// 判断指针是否位于顶部预热区（包含药丸屏顶部悬空间隙偏移，并限定在当前屏幕水平与顶边范围内，避免上下/左右双屏误触发）。
   static func inWarmZone(
     _ point: CGPoint,
     anchorTop: CGPoint,
     geometry: IslandGeometry,
-    margin: CGFloat
+    margin: CGFloat,
+    screenFrame: CGRect? = nil
   ) -> Bool {
-    point.y >= anchorTop.y - geometry.topInset - margin
+    guard point.y >= anchorTop.y - geometry.topInset - margin else { return false }
+    if let screenFrame {
+      guard point.y <= screenFrame.maxY + 2 else { return false }
+      guard point.x >= screenFrame.minX - margin && point.x <= screenFrame.maxX + margin else {
+        return false
+      }
+    }
+    return true
   }
 
   /// 围绕屏幕顶部锚点生成 NSPanel 的屏幕坐标矩形。

@@ -81,7 +81,9 @@ extension IslandTestRunner {
   private static func testAnswersToEitherKettu() {
     let ready = HelperMessage.ready.json
     expect(ready["protocol"] as? Int == 4, "the protocol stays the one an older Kettu takes")
-    expect(ready["features"] as? [String] == ["wholeText"], "the helper says it draws whole texts")
+    let features = ready["features"] as? [String] ?? []
+    expect(features.contains("wholeText"), "the helper says it draws whole texts")
+    expect(features.contains("display"), "the helper says it supports display placement modes")
 
     // An older Kettu sends no `whole`, and offers to allow only what fits its card.
     let old = Island()
