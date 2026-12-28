@@ -30,6 +30,8 @@ final class IslandController {
   private var currentDisplayID: CGDirectDisplayID?
   /// 当前所在屏幕的完整 AppKit 坐标矩形，用于限定顶部预热区边界（避免上下/左右双屏误触发）。
   private var currentScreenFrame: CGRect?
+  /// 当前所在屏幕的菜单栏高度，用于决定无挖孔外接屏在 `.rest` 态的顶边悬停唤醒区高度。
+  private var currentMenuBarHeight: CGFloat = 0
   private var monitors: [Any] = []
   private var moveMonitors: [Any] = []
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -286,6 +288,7 @@ final class IslandController {
     screenScale = nextScale
     currentDisplayID = snapshot.displayID
     currentScreenFrame = snapshot.frame
+    currentMenuBarHeight = snapshot.menuBarHeight
     if modeOverride == nil { needsPlaceAfterCollapse = false }
     if geometryChanged { model.geometry = g }
     let activeMode = modeOverride ?? model.mode
@@ -293,14 +296,18 @@ final class IslandController {
       for: activeMode,
       anchorChanged: anchorChanged || geometryChanged,
       allowImmediateShrink: anchorChanged || geometryChanged || !panel.isVisible)
-    // 切换屏幕或形态后，若处于静息可达态且窗口此前已隐藏，需重新挂回以便悬停预测量；反之则移出窗口列表。
+    // 切换屏幕或形态后，按当前可达与窗口需求同步挂回或移出窗口列表。
     if modeOverride == nil {
-      if isReachable() {
+      if shouldKeepPanelOrderedIn() {
         hideWork?.cancel()
         hideWork = nil
         if !panel.isVisible { panel.orderFrontRegardless() }
       } else if panel.isVisible, model.mode == .rest {
         panel.orderOut(nil)
+      }
+      if anchorChanged && inside {
+        pointerMoved()
+        return
       }
     }
     syncPointerTracking()
@@ -424,7 +431,9 @@ final class IslandController {
         if event.type != .leftMouseUp {
           if self.model.mode == .open {
             self.model.collapse()
-          } else if self.model.mode == .rest, self.inside, event.type == .leftMouseDown {
+          } else if self.model.mode == .rest, self.inside, self.model.geometry.hasPhysicalCutout,
+            event.type == .leftMouseDown
+          {
             // The island in the notch lets clicks through, so a click on the notch comes here.
             self.model.expand(byClick: true)
           }
@@ -459,7 +468,24 @@ final class IslandController {
   // MARK: Pointer and keys
 
   private func isReachable() -> Bool {
-    model.mode != .hidden && (model.mode != .rest || model.geometry.hasPhysicalCutout)
+    model.mode != .hidden
+  }
+
+  /// 是否需要在 WindowServer 中保持窗口挂入：展开/通知/收起态、物理挖孔静息态，或指针正悬停在静息唤醒区以便预测量。
+  private func shouldKeepPanelOrderedIn() -> Bool {
+    model.mode != .hidden && (model.mode != .rest || model.geometry.hasPhysicalCutout || inside)
+  }
+
+  /// 当前是否实际处于跟随窗口焦点状态（含固定显示器断开后临时回退到跟随焦点的情况）。
+  private func isFollowingFocus() -> Bool {
+    switch displayPreference {
+    case .follow:
+      return true
+    case .cursor:
+      return false
+    case .fixed(let targetID):
+      return !NSScreen.screens.contains { Self.displayID(of: $0) == targetID }
+    }
   }
 
   private func inWarmZone(_ point: CGPoint, margin: CGFloat) -> Bool {
@@ -519,9 +545,9 @@ final class IslandController {
     pollTimer = nil
   }
 
-  /// 全局点击或拖窗松手后稍作延迟复检 `NSScreen.main`，处理同应用跨屏切窗与拖窗（系统不发应用激活通知）。
+  /// 全局点击或拖窗松手后稍作延迟复检前台窗口所在屏幕，处理同应用跨屏切窗与拖窗（系统不发应用激活通知）。
   private func scheduleFocusCheck() {
-    guard displayPreference == .follow, NSScreen.screens.count > 1 else { return }
+    guard isFollowingFocus(), NSScreen.screens.count > 1 else { return }
     focusCheckWork?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
@@ -622,7 +648,11 @@ final class IslandController {
   }
 
   private func islandRect() -> NSRect {
-    IslandPanelLayout.islandRect(
+    if model.mode == .rest {
+      return IslandPanelLayout.restHitRect(
+        anchorTop: top, geometry: model.geometry, menuBarHeight: currentMenuBarHeight)
+    }
+    return IslandPanelLayout.islandRect(
       anchorTop: top, geometry: model.geometry, contentSize: model.frameSize())
   }
 
@@ -660,6 +690,12 @@ final class IslandController {
   private func entered() {
     leaveTimer?.invalidate()
     guard [.rest, .collapsed, .grown].contains(model.mode) else { return }
+    if model.mode == .rest && !panel.isVisible {
+      hideWork?.cancel()
+      hideWork = nil
+      place(for: .rest)
+      panel.orderFrontRegardless()
+    }
     model.holdPop(paused: true)
     // Laid out now, so the island opens straight to the panel's height.
     model.prepare()
@@ -684,6 +720,9 @@ final class IslandController {
     hoverTimer?.invalidate()
     if model.mode == .grown { model.holdPop() }
     if model.mode == .collapsed || model.mode == .rest { model.measuring = false }
+    if model.mode == .rest && !shouldKeepPanelOrderedIn() && panel.isVisible {
+      panel.orderOut(nil)
+    }
     // An island a request opened stays until it is answered or dismissed with a click elsewhere.
     if model.mode == .open && model.opener == .hover {
       leaveTimer = Timer.scheduledTimer(withTimeInterval: Self.grace, repeats: false) {
@@ -756,15 +795,13 @@ final class IslandController {
     // 窗口初始化完成后才会收到主进程 hello 带来的本地化文案。
     panel.setAccessibilityLabel(model.text("label"))
     hideWork?.cancel()
-    let shouldOrderOut = mode == .hidden || (mode == .rest && !isReachable())
+    let shouldOrderOut = !shouldKeepPanelOrderedIn()
     if shouldOrderOut {
       // 收起淡出完成后将窗口移出窗口列表，彻底释放 WindowServer 合成开销。
       let delay = IslandPanelLayout.shrinkDelay(reduceMotion: model.reduceMotion)
       let work = DispatchWorkItem { [weak self] in
         guard let self else { return }
-        let stillOffscreen =
-          self.model.mode == .hidden || (self.model.mode == .rest && !self.isReachable())
-        guard stillOffscreen else { return }
+        guard !self.shouldKeepPanelOrderedIn() else { return }
         self.shrinkWork?.cancel()
         self.shrinkWork = nil
         self.panel.orderOut(nil)
