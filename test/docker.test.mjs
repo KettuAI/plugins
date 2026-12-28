@@ -202,3 +202,201 @@ test('workbench reports stopped engine with detected desktop app and only launch
   await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'launch', app: 'OrbStack' }, params: {}, locale: 'zh-CN' })
   assert.deepEqual(launched, ['-a OrbStack'])
 })
+
+const WSL_EXE = 'C:\\Windows\\System32\\wsl.exe'
+const toUtf16Garbage = (text) => `\uFFFD\uFFFD${[...text].join('\0')}\0`
+
+test('auto-detects Docker inside a running WSL 2 distribution, handles CRLF output, and streams logs through wsl.exe', async () => {
+  const calls = []
+  const plugin = load('docker', {
+    processRun: ({ command, args = [], env }) => {
+      calls.push({ command, args, env })
+      if (command !== WSL_EXE) throw new Error(`${command}: not found`)
+      if (args[0] === '--list' && args[1] === '--verbose') {
+        const raw = [
+          '  NAME                   STATE           VERSION',
+          '  docker-desktop         Running         2',
+          '  Legacy-WSL1            Running         1',
+          '  Debian                 Stopped         2',
+          '* Ubuntu                 正在运行        2',
+        ].join('\r\n')
+        return { exitCode: 0, stdout: toUtf16Garbage(raw), stderr: '' }
+      }
+      if (args[0] === '-d' && args[1] === 'Ubuntu' && args[4] === '--exec' && args[5] === 'docker') {
+        const sub = args.slice(6)
+        const line = sub.join(' ')
+        if (line.startsWith('ps ')) return { exitCode: 0, stdout: SHOP.map((one) => `${one.id}\r\n`).join(''), stderr: '' }
+        if (line.startsWith('container inspect')) {
+          const asked = sub.slice(4)
+          const found = SHOP.filter((one) => asked.includes(one.id))
+          return { exitCode: 0, stdout: found.map((one) => `${JSON.stringify(one)}\r\n`).join(''), stderr: '' }
+        }
+        if (line === 'context show') return { exitCode: 0, stdout: 'default\r\n', stderr: '' }
+        if (line.startsWith('version --format')) return { exitCode: 0, stdout: '27.5.1\r\n', stderr: '' }
+        return { exitCode: 0, stdout: '', stderr: '' }
+      }
+      throw new Error(`unexpected wsl invocation: ${args.join(' ')}`)
+    },
+  })
+
+  await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'init' }, params: {}, locale: 'zh-CN' })
+  const snap = plugin.posted.find(({ frame, message }) => frame === 'wb' && message.type === 'snapshot')?.message
+  assert.ok(snap)
+  assert.equal(snap.engine.context, 'wsl:Ubuntu')
+  assert.equal(snap.engine.version, '27.5.1')
+  assert.equal(snap.containers.length, 4)
+
+  // Stopped distros, WSL 1 distros, and docker-desktop internal distros are never probed.
+  assert.ok(calls.every(({ args }) => !args.includes('Debian') && !args.includes('Legacy-WSL1') && !args.includes('docker-desktop')))
+  assert.ok(calls.filter(({ command }) => command === WSL_EXE).every(({ env }) => env?.WSL_UTF8 === '1'))
+
+  // Live logs also stream through wsl.exe with --exec and WSL_UTF8=1.
+  await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'follow', id: id('a') }, params: {}, locale: 'zh-CN' })
+  const reader = plugin.programs.at(-1)
+  assert.equal(reader.options.command, WSL_EXE)
+  assert.deepEqual(reader.options.args, ['-d', 'Ubuntu', '--cd', '~', '--exec', 'docker', 'logs', '--timestamps', '--follow', '--tail', '1000', id('a')])
+  assert.equal(reader.options.env?.WSL_UTF8, '1')
+})
+
+test('falls back to running WSL 2 Docker when native Windows docker.exe is stopped', async () => {
+  const plugin = load('docker', {
+    processRun: ({ command, args = [] }) => {
+      if (command === 'docker') {
+        return { exitCode: 1, stdout: '', stderr: 'error during connect: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.' }
+      }
+      if (command !== WSL_EXE) throw new Error(`${command}: not found`)
+      if (args[0] === '--list') {
+        return { exitCode: 0, stdout: '  NAME          STATE    VERSION\n* Ubuntu-24.04  Running  2\n', stderr: '' }
+      }
+      if (args[1] === 'Ubuntu-24.04' && args[5] === 'docker') {
+        const sub = args.slice(6)
+        if (sub[0] === 'ps') return { exitCode: 0, stdout: `${id('a')}\n`, stderr: '' }
+        if (sub[0] === 'container') return { exitCode: 0, stdout: `${JSON.stringify(SHOP[0])}\n`, stderr: '' }
+        if (sub[0] === 'context') return { exitCode: 0, stdout: 'rootless\n', stderr: '' }
+        if (sub[0] === 'version') return { exitCode: 0, stdout: '28.0.0\n', stderr: '' }
+      }
+      return { exitCode: 0, stdout: '', stderr: '' }
+    },
+  })
+
+  await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'init' }, params: {}, locale: 'en' })
+  const snap = plugin.posted.find(({ frame, message }) => frame === 'wb' && message.type === 'snapshot')?.message
+  assert.ok(snap)
+  assert.equal(snap.engine.context, 'wsl:Ubuntu-24.04/rootless')
+  assert.equal(snap.containers.length, 1)
+})
+
+test('uses the configured wslDistro setting and rejects invalid distro names', async () => {
+  const seen = []
+  const plugin = load('docker', {
+    settings: { wslDistro: ' Ubuntu-24.04 ', program: ' /usr/local/bin/docker ' },
+    processRun: ({ command, args = [] }) => {
+      seen.push([command, args])
+      if (command !== WSL_EXE) throw new Error(`${command}: not found`)
+      const sub = args.slice(6)
+      if (sub[0] === 'ps') return { exitCode: 0, stdout: `${id('a')}\n`, stderr: '' }
+      if (sub[0] === 'container') return { exitCode: 0, stdout: `${JSON.stringify(SHOP[0])}\n`, stderr: '' }
+      return { exitCode: 0, stdout: '', stderr: '' }
+    },
+  })
+
+  const shown = block(await page(plugin, 'containers'), 'list')
+  assert.equal(shown.rows.length, 1)
+  assert.ok(seen.every(([command, args]) => command === WSL_EXE && args[0] === '-d' && args[1] === 'Ubuntu-24.04' && args[5] === '/usr/local/bin/docker'))
+
+  const badCalls = []
+  const bad = load('docker', {
+    settings: { wslDistro: '--shutdown' },
+    processRun: (req) => {
+      badCalls.push(req)
+      return { exitCode: 0, stdout: '', stderr: '' }
+    },
+  })
+  await assert.rejects(() => page(bad, 'containers'), /Invalid WSL 2 distribution name/)
+  assert.deepEqual(badCalls, [])
+})
+
+test('reconciles unknown localized WSL states and classifies WSL 2 daemon stopped vs denied errors', async () => {
+  const makePlugin = (dockerStderr) =>
+    load('docker', {
+      processRun: ({ command, args = [] }) => {
+        if (command !== WSL_EXE) throw new Error(`${command}: not found`)
+        if (args[0] === '--list' && args[1] === '--verbose') {
+          return { exitCode: 0, stdout: '  NAME    STATE       VERSION\n* Ubuntu  Ejecutando  2\n', stderr: '' }
+        }
+        if (args[0] === '--list' && args[1] === '--running') {
+          return { exitCode: 0, stdout: 'Ubuntu\n', stderr: '' }
+        }
+        if (args[1] === 'Ubuntu' && args[5] === 'docker') {
+          return { exitCode: 1, stdout: '', stderr: dockerStderr }
+        }
+        return { exitCode: 1, stdout: '', stderr: 'execvpe(x) failed: No such file or directory' }
+      },
+    })
+
+  // `dial unix /var/run/docker.sock: no such file or directory` must be `stopped`, not `missing`.
+  const stoppedPlugin = makePlugin('Cannot connect to the Docker daemon at unix:///var/run/docker.sock: dial unix /var/run/docker.sock: connect: no such file or directory')
+  await stoppedPlugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'init' }, params: {}, locale: 'en' })
+  const stoppedStatus = stoppedPlugin.posted.find(({ message }) => message.type === 'status')?.message
+  assert.equal(stoppedStatus.kind, 'stopped')
+  assert.equal(stoppedStatus.context, 'wsl:Ubuntu')
+
+  const deniedPlugin = makePlugin('permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock')
+  await deniedPlugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'init' }, params: {}, locale: 'en' })
+  const deniedStatus = deniedPlugin.posted.find(({ message }) => message.type === 'status')?.message
+  assert.equal(deniedStatus.kind, 'denied')
+  assert.equal(deniedStatus.context, 'wsl:Ubuntu')
+})
+
+test('does not silently wake stopped WSL 2 distros and only launches discovered ones', async () => {
+  const wslExecs = []
+  const plugin = load('docker', {
+    processRun: ({ command, args = [] }) => {
+      if (command !== WSL_EXE) throw new Error(`${command}: not found`)
+      if (args[0] === '--list') {
+        return { exitCode: 0, stdout: '  NAME    STATE    VERSION\n* Ubuntu  Stopped  2\n', stderr: '' }
+      }
+      wslExecs.push(args)
+      return { exitCode: 0, stdout: '', stderr: '' }
+    },
+  })
+
+  await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'init' }, params: {}, locale: 'zh-CN' })
+  const status = plugin.posted.find(({ message }) => message.type === 'status')?.message
+  assert.equal(status.kind, 'stopped')
+  assert.equal(status.context, 'wsl:Ubuntu')
+  assert.deepEqual(status.apps, ['WSL2: Ubuntu'])
+  assert.deepEqual(wslExecs, [])
+
+  await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'launch', app: 'WSL2: EvilDistro' }, params: {}, locale: 'zh-CN' })
+  assert.deepEqual(wslExecs, [])
+
+  await plugin.emit('ui.message', { view: 'containers', frame: 'wb', message: { type: 'launch', app: 'WSL2: Ubuntu' }, params: {}, locale: 'zh-CN' })
+  assert.deepEqual(wslExecs, [['-d', 'Ubuntu', '--cd', '~', '--exec', 'true']])
+  assert.ok(plugin.posted.some(({ message }) => message.type === 'launching' && message.app === 'WSL2: Ubuntu'))
+})
+
+test('falls back across WSL 2 docker binary paths when docker is not in --exec PATH', async () => {
+  const triedBins = []
+  const plugin = load('docker', {
+    processRun: ({ command, args = [] }) => {
+      if (command !== WSL_EXE) throw new Error(`${command}: not found`)
+      if (args[0] === '--list') {
+        return { exitCode: 0, stdout: '  NAME    STATE    VERSION\n* Ubuntu  Running  2\n', stderr: '' }
+      }
+      const bin = args[5]
+      triedBins.push(bin)
+      if (bin !== '/usr/local/bin/docker') {
+        return { exitCode: 1, stdout: '', stderr: `<3>WSL (10) ERROR: CreateProcessEntryCommon:505: execvpe(${bin}) failed 2` }
+      }
+      const sub = args.slice(6)
+      if (sub[0] === 'ps') return { exitCode: 0, stdout: `${id('a')}\n`, stderr: '' }
+      if (sub[0] === 'container') return { exitCode: 0, stdout: `${JSON.stringify(SHOP[0])}\n`, stderr: '' }
+      return { exitCode: 0, stdout: '', stderr: '' }
+    },
+  })
+
+  const shown = block(await page(plugin, 'containers'), 'list')
+  assert.equal(shown.rows.length, 1)
+  assert.deepEqual(triedBins.slice(0, 3), ['docker', '/usr/bin/docker', '/usr/local/bin/docker'])
+})
