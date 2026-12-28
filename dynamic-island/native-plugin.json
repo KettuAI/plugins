@@ -1,7 +1,7 @@
 {
   "id": "sh.kettu.dynamic-island",
   "name": "Dynamic Island",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "publisher": "@kettu-labs",
   "official": true,
   "runtimeTier": 3,
@@ -27,7 +27,7 @@
     }
   },
   "releaseNotes": {
-    "en": "Supports multi-display placement: follow the focused window (including when Displays have separate Spaces is turned off), follow the mouse cursor, or pin to a specific monitor with automatic fallback when disconnected. Needs Kettu 0.1.112 to configure Display settings.",
-    "zh-CN": "支持多屏显示设置：默认跟随当前焦点窗口（关闭“显示器具有单独的空间”同样生效），也支持跟随鼠标指针或固定到指定显示器（断开时临时回退、重连自动切回）。配置显示屏幕需配合 Kettu 0.1.112 及以上版本。"
+    "en": "Allow hovering the top-center edge of external displays to wake the island when idle (using a slim 8 pt strip when no menu bar is shown), keep focus tracking working while a pinned monitor is temporarily disconnected, and clear stale hover state across display switches.",
+    "zh-CN": "支持在外接无刘海屏空闲时悬停顶边居中唤醒灵动岛（无菜单栏时仅占 8pt 细条避免误触标签栏），修复固定显示器断开临时回退跟随焦点时的切窗响应，以及跨屏切换时的残留悬停状态。"
   }
 }
