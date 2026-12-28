@@ -115,12 +115,15 @@ func handle(_ line: Data) {
   case "hello":
     store.hello(message)
     controller.setStyle(store.style)
+    controller.setDisplay(store.display)
     if let version = message.protocolVersion, version != islandProtocol {
       log("Kettu speaks protocol \(version), this helper \(islandProtocol)")
     }
     ready = true
     channel.send(.ready)
-    log("Ready for Kettu \(message.version ?? "?") in \(store.locale), \(store.colorMode), style \(store.style.rawValue)")
+    log(
+      "Ready for Kettu \(message.version ?? "?") in \(store.locale), \(store.colorMode), "
+        + "style \(store.style.rawValue), display \(store.display.logLabel)")
   case "view":
     guard ready else { return }
     store.view(message)
@@ -161,6 +164,16 @@ func handle(_ line: Data) {
       store.setStyle(raw)
       controller.setStyle(store.style)
       log("Cutout style now \(store.style.rawValue)")
+    }
+  case "display":
+    if let raw = message.display {
+      store.setDisplay(raw)
+      controller.setDisplay(store.display)
+      log("Display preference now \(store.display.logLabel)")
+    }
+  case "windowDisplay":
+    if let raw = message.displayId, raw > 0, let id = UInt32(exactly: raw) {
+      controller.setHostWindowDisplay(id)
     }
   case "debug":
     guard debug.drive else { return log("Ignored a debug message") }
