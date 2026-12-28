@@ -242,4 +242,4 @@ enum HelperMessage {
 /// - `display`: supports `follow`, `cursor`, and `fixed` display modes plus host `windowDisplay` updates.
 let helperFeatures = ["wholeText", "display"]
 
-let helperVersion = "1.2.0"
+let helperVersion = "1.2.1"
