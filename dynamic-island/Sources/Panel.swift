@@ -28,6 +28,8 @@ final class IslandController {
   private var screenScale: CGFloat = 2
   /// 当前所在屏幕的 CGDirectDisplayID，用于快速检测跨屏与避免重复定位。
   private var currentDisplayID: CGDirectDisplayID?
+  /// 当前所在屏幕的完整 AppKit 坐标矩形，用于限定顶部预热区边界（避免上下/左右双屏误触发）。
+  private var currentScreenFrame: CGRect?
   private var monitors: [Any] = []
   private var moveMonitors: [Any] = []
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -197,6 +199,26 @@ final class IslandController {
       hardwareModel: hardwareModel)
   }
 
+  /// 通过窗口列表查询当前前台应用最顶层普通窗口（layer == 0）所在的屏幕索引。
+  /// 不依赖「显示器具有单独的空间」开关，也无需屏幕录制权限。
+  private static func frontmostWindowScreenIndex(in snapshots: [ScreenCutoutSnapshot]) -> Int? {
+    guard snapshots.count > 1,
+      let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      let list = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    else { return nil }
+    for info in list {
+      guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+        let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == frontPID,
+        let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+        let cgRect = CGRect(dictionaryRepresentation: boundsDict),
+        cgRect.width >= 1, cgRect.height >= 1
+      else { continue }
+      return IslandScreenChoice.screenIndex(forCGWindowBounds: cgRect, in: snapshots)
+    }
+    return nil
+  }
+
   /// Picks the screen according to `displayPreference`: follow window focus by default, follow the
   /// mouse cursor, or pin to a specific display (falling back to focus when disconnected).
   private func screen() -> (screen: NSScreen, snapshot: ScreenCutoutSnapshot)? {
@@ -207,15 +229,26 @@ final class IslandController {
     }
     var active: Int?
     var hostHint: UInt32?
-    if NSScreen.screensHaveSeparateSpaces {
-      if let main = NSScreen.main {
+    if let hint = hostWindowDisplayID,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == hostProcessID
+    {
+      hostHint = hint
+    }
+    let needsFollowActive: Bool = {
+      switch displayPreference {
+      case .follow:
+        return hostHint == nil
+      case .cursor:
+        return false
+      case .fixed(let targetID):
+        return hostHint == nil && !snapshots.contains(where: { $0.displayID == targetID })
+      }
+    }()
+    if needsFollowActive {
+      active = Self.frontmostWindowScreenIndex(in: snapshots)
+      if active == nil, NSScreen.screensHaveSeparateSpaces, let main = NSScreen.main {
         let id = Self.displayID(of: main)
         active = screens.firstIndex { Self.displayID(of: $0) == id }
-      }
-      if let hint = hostWindowDisplayID,
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == hostProcessID
-      {
-        hostHint = hint
       }
     }
     let cursorIndex: Int? =
@@ -252,6 +285,7 @@ final class IslandController {
     top = nextTop
     screenScale = nextScale
     currentDisplayID = snapshot.displayID
+    currentScreenFrame = snapshot.frame
     if modeOverride == nil { needsPlaceAfterCollapse = false }
     if geometryChanged { model.geometry = g }
     let activeMode = modeOverride ?? model.mode
@@ -261,9 +295,11 @@ final class IslandController {
       allowImmediateShrink: anchorChanged || geometryChanged || !panel.isVisible)
     // 切换屏幕或形态后，若处于静息可达态且窗口此前已隐藏，需重新挂回以便悬停预测量；反之则移出窗口列表。
     if modeOverride == nil {
-      if isReachable(), !panel.isVisible {
-        panel.orderFrontRegardless()
-      } else if !isReachable(), panel.isVisible, model.mode == .rest {
+      if isReachable() {
+        hideWork?.cancel()
+        hideWork = nil
+        if !panel.isVisible { panel.orderFrontRegardless() }
+      } else if panel.isVisible, model.mode == .rest {
         panel.orderOut(nil)
       }
     }
@@ -427,7 +463,12 @@ final class IslandController {
   }
 
   private func inWarmZone(_ point: CGPoint, margin: CGFloat) -> Bool {
-    IslandPanelLayout.inWarmZone(point, anchorTop: top, geometry: model.geometry, margin: margin)
+    IslandPanelLayout.inWarmZone(
+      point,
+      anchorTop: top,
+      geometry: model.geometry,
+      margin: margin,
+      screenFrame: currentScreenFrame)
   }
 
   private func mountMoveMonitors() {

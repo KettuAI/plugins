@@ -142,6 +142,35 @@ enum IslandScreenChoice {
     return bestIndex
   }
 
+  /// 将 CoreGraphics 全局坐标（左上角原点，以主屏高度为基准）下的窗口矩形换算为 AppKit 屏幕坐标，
+  /// 并返回与其交集面积最大的屏幕索引；无交集时按中心点取最近屏幕。
+  static func screenIndex(forCGWindowBounds cgRect: CGRect, in screens: [ScreenCutoutSnapshot])
+    -> Int?
+  {
+    guard !screens.isEmpty, cgRect.width > 0, cgRect.height > 0 else { return nil }
+    let primaryHeight =
+      (screens.first(where: { $0.frame.origin == .zero }) ?? screens[0]).frame.height
+    let appKitRect = CGRect(
+      x: cgRect.origin.x,
+      y: primaryHeight - cgRect.maxY,
+      width: cgRect.width,
+      height: cgRect.height)
+    var bestIndex: Int?
+    var bestArea: CGFloat = 0
+    for (idx, screen) in screens.enumerated() {
+      let overlap = appKitRect.intersection(screen.frame)
+      if !overlap.isNull && !overlap.isEmpty {
+        let area = overlap.width * overlap.height
+        if area > bestArea {
+          bestArea = area
+          bestIndex = idx
+        }
+      }
+    }
+    if let bestIndex { return bestIndex }
+    return screenIndex(containing: CGPoint(x: appKitRect.midX, y: appKitRect.midY), in: screens)
+  }
+
   private static func followIndex(
     in screens: [ScreenCutoutSnapshot],
     active: Int?,

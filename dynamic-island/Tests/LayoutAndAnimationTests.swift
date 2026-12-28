@@ -604,6 +604,62 @@ struct IslandTestRunner {
       IslandDisplayPreference(from: badFixedMsg?.display) == .follow,
       "无效 displayId 的 fixed 消息应安全回退为 .follow")
     expect(IslandScreenChoice.index(in: [], preference: .follow, active: nil) == nil, "没有屏幕时应返回 nil")
+
+    // 5. CGWindowBounds（左上角原点）跨屏归属：支持上下叠屏、左右排屏与跨屏最大交集面积。
+    let stackedTop = ScreenCutoutSnapshot(
+      displayID: 10,
+      frame: CGRect(x: -190, y: 982, width: 1920, height: 1080),
+      visibleFrame: CGRect(x: -190, y: 982, width: 1920, height: 1080),
+      safeAreaTop: 0,
+      auxiliaryTopLeft: nil,
+      auxiliaryTopRight: nil)
+    let stackedBottom = ScreenCutoutSnapshot(
+      displayID: 11,
+      frame: CGRect(x: 0, y: -1080, width: 1920, height: 1080),
+      visibleFrame: CGRect(x: 0, y: -1080, width: 1920, height: 1080),
+      safeAreaTop: 0,
+      auxiliaryTopLeft: nil,
+      auxiliaryTopRight: nil)
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: -190, y: -1050, width: 1920, height: 1050),
+        in: [notched, stackedTop]) == 1,
+      "位于上方外接屏的 CGWindow 坐标应精准命中上方外接屏")
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: 475, y: 147, width: 560, height: 720),
+        in: [notched, stackedTop]) == 0,
+      "位于主屏的 CGWindow 坐标应精准命中主屏")
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: 100, y: 1082, width: 800, height: 600),
+        in: [notched, stackedBottom]) == 1,
+      "位于下方外接屏的 CGWindow 坐标应精准命中下方外接屏")
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: 1300, y: 100, width: 900, height: 600),
+        in: [notched, externalA]) == 1,
+      "跨双屏窗口应归属交集面积更大的右侧外接屏")
+
+    // 6. 上下叠屏与左右双屏的顶部预热区边界不应被另一块屏幕误触发。
+    let notchGeometry = IslandGeometry(
+      cutout: .notch, cutoutWidth: 185, bandHeight: 32, topInset: 0, maxHeight: 600)
+    let builtInAnchor = CGPoint(x: 756, y: 982)
+    expect(
+      IslandPanelLayout.inWarmZone(
+        CGPoint(x: 756, y: 900), anchorTop: builtInAnchor, geometry: notchGeometry,
+        margin: 160, screenFrame: notched.frame),
+      "鼠标位于内建屏顶部 160pt 内应命中预热区")
+    expect(
+      !IslandPanelLayout.inWarmZone(
+        CGPoint(x: 756, y: 1200), anchorTop: builtInAnchor, geometry: notchGeometry,
+        margin: 160, screenFrame: notched.frame),
+      "鼠标位于正上方外接屏内不应误触发内建屏的顶部预热区")
+    expect(
+      !IslandPanelLayout.inWarmZone(
+        CGPoint(x: 2000, y: 950), anchorTop: builtInAnchor, geometry: notchGeometry,
+        margin: 160, screenFrame: notched.frame),
+      "鼠标位于右侧外接屏顶部不应误触发内建屏的顶部预热区")
   }
 
   /// 10. 验证药丸屏窗口尺寸、顶部留白、展开态阴影边距与圆角/内边距计算。
