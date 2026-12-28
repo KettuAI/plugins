@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -48,6 +48,7 @@ jobs:
 
       - name: Build universal macOS binary
         run: |
+          rm -rf release
           mkdir -p release
           node dynamic-island/build.mjs release --universal --name kettu-island-darwin-universal
           lipo -info release/kettu-island-darwin-universal
