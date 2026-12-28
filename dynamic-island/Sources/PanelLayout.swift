@@ -73,6 +73,28 @@ enum IslandPanelLayout {
       height: contentSize.height)
   }
 
+  /// 计算静息态（`.rest`）下的顶边悬停唤醒热区：
+  /// - 带物理挖孔的内建屏命中物理挖孔区域；
+  /// - 无物理挖孔的外接屏在顶边居中保留 160pt 宽悬停唤醒带（有菜单栏时匹配菜单栏高度，无菜单栏时仅占最顶边 8pt 防误触窗口标签栏）。
+  static func restHitRect(
+    anchorTop: CGPoint,
+    geometry: IslandGeometry,
+    menuBarHeight: CGFloat
+  ) -> NSRect {
+    if geometry.hasPhysicalCutout {
+      return islandRect(
+        anchorTop: anchorTop,
+        geometry: geometry,
+        contentSize: CGSize(width: geometry.cutoutWidth, height: geometry.bandHeight))
+    }
+    let height: CGFloat = menuBarHeight > 0 ? min(menuBarHeight, geometry.bandHeight) : 8
+    return NSRect(
+      x: anchorTop.x - Metrics.plainMiddle / 2,
+      y: anchorTop.y - height,
+      width: Metrics.plainMiddle,
+      height: height)
+  }
+
   /// 判断指针是否位于顶部预热区（包含药丸屏顶部悬空间隙偏移，并限定在当前屏幕水平与顶边范围内，避免上下/左右双屏误触发）。
   static func inWarmZone(
     _ point: CGPoint,

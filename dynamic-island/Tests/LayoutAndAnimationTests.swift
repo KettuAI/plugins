@@ -660,6 +660,27 @@ struct IslandTestRunner {
         CGPoint(x: 2000, y: 950), anchorTop: builtInAnchor, geometry: notchGeometry,
         margin: 160, screenFrame: notched.frame),
       "鼠标位于右侧外接屏顶部不应误触发内建屏的顶部预热区")
+
+    // 7. 静息态唤醒热区：带挖孔内建屏命中挖孔，外接无挖孔屏按是否有菜单栏取顶边居中细条。
+    let notchRest = IslandPanelLayout.restHitRect(
+      anchorTop: builtInAnchor, geometry: notchGeometry, menuBarHeight: 33)
+    expectApprox(notchRest.width, 185, "刘海屏静息唤醒区宽度应等于刘海宽度")
+    expectApprox(notchRest.height, 32, "刘海屏静息唤醒区高度应等于刘海高度")
+
+    let externalGeometry = IslandGeometry(
+      cutout: .none, cutoutWidth: 0, bandHeight: 32, topInset: 0, maxHeight: 600)
+    let externalAnchor = CGPoint(x: 770, y: 2062)
+    let extWithMenuBar = IslandPanelLayout.restHitRect(
+      anchorTop: externalAnchor, geometry: externalGeometry, menuBarHeight: 24)
+    expectApprox(extWithMenuBar.width, Metrics.plainMiddle, "有菜单栏的外接屏静息唤醒区宽度应为 plainMiddle")
+    expectApprox(extWithMenuBar.height, 24, "有菜单栏的外接屏静息唤醒区高度应贴合菜单栏高度")
+    expectApprox(extWithMenuBar.maxY, 2062, "外接屏静息唤醒区应紧贴屏幕顶边")
+
+    let extWithoutMenuBar = IslandPanelLayout.restHitRect(
+      anchorTop: externalAnchor, geometry: externalGeometry, menuBarHeight: 0)
+    expectApprox(extWithoutMenuBar.width, Metrics.plainMiddle, "无菜单栏的外接屏静息唤醒区宽度应为 plainMiddle")
+    expectApprox(extWithoutMenuBar.height, 8, "无菜单栏的外接屏静息唤醒区应仅占最顶边 8pt 细条")
+    expectApprox(extWithoutMenuBar.maxY, 2062, "无菜单栏的外接屏静息唤醒区顶边应紧贴屏幕顶边")
   }
 
   /// 10. 验证药丸屏窗口尺寸、顶部留白、展开态阴影边距与圆角/内边距计算。
