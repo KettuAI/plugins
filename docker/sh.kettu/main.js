@@ -26,13 +26,24 @@
  */
 /** @typedef {{ cpu: number, memory: number, limit: number, net: string, disk: string }} Use */
 
+/**
+ * @typedef {object} Runner
+ * @property {string} command
+ * @property {string[]} prefix
+ * @property {Record<string, string>} [env]
+ * @property {string | null} wslDistro
+ * @property {string} display
+ */
+/** @typedef {{ name: string, state: 'running' | 'stopped' | 'installing' | 'other', version: number, isDefault: boolean }} WslDistro */
+/** @typedef {{ wslExe: string | null, running: WslDistro[], stopped: WslDistro[] }} WslDiscovery */
+
 const TEXT = {
   en: {
     running: 'Running', of: 'of {count}', cpu: 'Processor', memory: 'Memory', allCores: '100 % is one core',
     noContainers: 'No containers yet', noContainersText: 'Containers show here once you or an agent start one.', single: 'Without a project',
-    stopped: 'Docker is not running', stoppedText: 'Start Docker Desktop, OrbStack or the docker service. This page fills by itself.',
-    missing: 'Docker was not found', missingText: 'Install Docker, or give the path of its program in the settings of this plugin.', guide: 'How to install Docker',
-    denied: 'You may not use Docker', deniedText: 'On Linux your account has to be in the group “docker”. Sign in again after you added it.',
+    stopped: 'Docker is not running', stoppedText: 'Start Docker Desktop, OrbStack or the docker service (including in WSL 2). This page fills by itself.',
+    missing: 'Docker was not found', missingText: 'Install Docker (or Docker in WSL 2), or configure the docker path or WSL 2 distribution in the settings of this plugin.', guide: 'How to install Docker',
+    denied: 'You may not use Docker', deniedText: 'On Linux or WSL 2 your account has to be in the group “docker”. Sign in again after you added it.',
     stateRunning: 'Running', stateExited: 'Stopped', stateFailed: 'Exit code {code}', statePaused: 'Paused', stateRestarting: 'Restarting', stateCreated: 'Not started', stateDead: 'Dead', oom: 'Out of memory',
     healthy: 'Healthy', unhealthy: 'Unhealthy', starting: 'Starting',
     storage: 'Images and disk use', details: 'Details', logs: 'Logs', openPort: 'Open port {port}', start: 'Start', stop: 'Stop', restart: 'Restart', resume: 'Resume', remove: 'Remove',
@@ -52,9 +63,9 @@ const TEXT = {
   'zh-CN': {
     running: '运行中', of: '共 {count} 个', cpu: '处理器', memory: '内存', allCores: '100% 相当于占满一个核心',
     noContainers: '还没有容器', noContainersText: '你或智能体启动容器后，会显示在这里。', single: '不属于任何项目',
-    stopped: 'Docker 没有运行', stoppedText: '请启动 Docker Desktop、OrbStack 或 docker 服务，启动后这里会自动刷新。',
-    missing: '没有找到 Docker', missingText: '请先安装 Docker，或在这个插件的设置里填写 docker 程序的路径。', guide: '查看安装方法',
-    denied: '没有使用 Docker 的权限', deniedText: '在 Linux 上，你的账号需要加入 docker 用户组，加入后重新登录即可。',
+    stopped: 'Docker 没有运行', stoppedText: '请启动 Docker Desktop、OrbStack 或本机 / WSL2 中的 docker 服务，启动后这里会自动刷新。',
+    missing: '没有找到 Docker', missingText: '请先安装 Docker（或在 WSL2 中安装），或在这个插件的设置里填写 docker 程序路径 / WSL2 发行版。', guide: '查看安装方法',
+    denied: '没有使用 Docker 的权限', deniedText: '在 Linux 或 WSL2 上，你的账号需要加入 docker 用户组，加入后重新登录即可。',
     stateRunning: '运行中', stateExited: '已停止', stateFailed: '退出码 {code}', statePaused: '已暂停', stateRestarting: '正在重启', stateCreated: '未启动', stateDead: '已失效', oom: '内存不足',
     healthy: '健康', unhealthy: '不健康', starting: '启动中',
     storage: '镜像和磁盘占用', details: '详情', logs: '日志', openPort: '打开端口 {port}', start: '启动', stop: '停止', restart: '重启', resume: '继续运行', remove: '删除',
@@ -82,11 +93,18 @@ const words =
 
 /** Docker cannot be asked at all, which a page shows in place of what it would. */
 class NoDocker extends Error {
-  /** @param {'stopped' | 'missing' | 'denied'} kind @param {string} [hint] */
-  constructor(kind, hint = '') {
+  /**
+   * @param {'stopped' | 'missing' | 'denied'} kind
+   * @param {string} [hint]
+   * @param {string | null} [wslDistro]
+   * @param {string[]} [stoppedWsl]
+   */
+  constructor(kind, hint = '', wslDistro = null, stoppedWsl = []) {
     super(kind)
     this.kind = kind
     this.hint = hint
+    this.wslDistro = wslDistro
+    this.stoppedWsl = stoppedWsl
   }
 }
 
@@ -95,11 +113,17 @@ const REFRESH_SECONDS = 5
 const USE_FOR_MS = 4000
 const SIZES_FOR_MS = 60_000
 const APPS_FOR_MS = 60_000
+const WSL_CACHE_MS = 4500
+const WSL_MISSING_MS = 60_000
 const ID = /^[a-f0-9]{12,64}$/
 const VOLUME = /^[a-zA-Z0-9][\w.-]*$/
+const WSL_DISTRO_NAME = /^[^\s\0\r\n-][^\0\r\n]{0,127}$/
 const LAUNCHABLE = new Set(['Docker', 'OrbStack', 'Rancher Desktop'])
+const INTERNAL_WSL = new Set(['docker-desktop', 'docker-desktop-data', 'rancher-desktop', 'rancher-desktop-data'])
+const WSL_PREFIX = 'WSL2: '
+const WSL_ENV = { WSL_UTF8: '1' }
 
-// ---- Docker's program
+// ---- Docker's program (native or inside WSL 2)
 
 const PLACES = [
   'docker',
@@ -110,34 +134,344 @@ const PLACES = [
   '/snap/bin/docker',
   'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe',
 ]
+const WSL_PLACES = ['C:\\Windows\\System32\\wsl.exe', 'wsl.exe']
+const WSL_DOCKER_PLACES = ['docker', '/usr/bin/docker', '/usr/local/bin/docker', '/snap/bin/docker']
+
+/** @type {Runner | null} */
+let runner = null
 /** @type {string | null} */
-let program = null
-const chosenProgram = async () => String((await kettu.call('settings.get', 'program')) ?? '').trim()
+let wslProgram = null
+/** @type {string | null} */
+let settingsSig = null
+/** @type {Set<string>} */
+let launchableWsl = new Set()
+/** @type {{ at: number, ttl: number, result: WslDiscovery } | null} */
+let wslCache = null
+/** @type {Promise<WslDiscovery> | null} */
+let wslInFlight = null
+
+/** @param {string} command @returns {Runner} */
+const nativeRunner = (command) => ({ command, prefix: [], wslDistro: null, display: command })
+/** @param {string} wslExe @param {string} distro @param {string} dockerBin @returns {Runner} */
+const wslRunner = (wslExe, distro, dockerBin) => ({
+  command: wslExe,
+  prefix: ['-d', distro, '--cd', '~', '--exec', dockerBin],
+  env: WSL_ENV,
+  wslDistro: distro,
+  display: `wsl:${distro}`,
+})
+
+async function chosenSettings() {
+  const [rawProgram, rawDistro] = await Promise.all([
+    kettu.call('settings.get', 'program').catch(() => ''),
+    kettu.call('settings.get', 'wslDistro').catch(() => ''),
+  ])
+  const chosenProgram = String(rawProgram ?? '').trim()
+  const chosenWsl = String(rawDistro ?? '').trim()
+  const sig = `${chosenProgram}\0${chosenWsl}`
+  if (settingsSig !== null && settingsSig !== sig) {
+    runner = null
+    engineMeta = null
+    use = null
+    sizes = null
+    wslCache = null
+  }
+  settingsSig = sig
+  return { chosenProgram, chosenWsl }
+}
+
+/** @param {Runner} target @param {string[]} args @param {number} timeoutMs */
+function runWith(target, args, timeoutMs) {
+  return kettu.call('process.run', {
+    command: target.command,
+    args: [...target.prefix, ...args],
+    ...(target.env ? { env: target.env } : {}),
+    timeoutMs,
+  })
+}
+
+/**
+ * Classifies Docker CLI stderr when the daemon cannot be reached or permission is denied.
+ * Checked before missing-binary heuristics so `dial unix /var/run/docker.sock: no such file`
+ * is always reported as `stopped`, never `missing`.
+ * @param {string} said @param {string | null} [distro] @returns {NoDocker | null}
+ */
+function classifyDockerError(said, distro = null) {
+  if (/permission denied/i.test(said) && /sock|daemon|api/i.test(said)) return new NoDocker('denied', said, distro)
+  if (/cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|docker desktop is not running|error during connect|connection refused|dial unix|npipe:\/\/|\/\/\.\/pipe\/docker/i.test(said)) {
+    return new NoDocker('stopped', said, distro)
+  }
+  return null
+}
+
+/** @param {string} said */
+const isWslDistroMissing = (said) => /WSL_E_DISTRO_NOT_FOUND|0x8004032d|no distribution with the supplied name|没有具有所提供名称的分发/i.test(said)
+
+/** @param {{ exitCode: number | null, stderr: string }} answer */
+const isWslCommandMissing = (answer) =>
+  answer.exitCode !== 0 &&
+  (answer.exitCode === 127 || /execvpe\([^)]*\)\s+failed|command not found|no such file or directory/i.test(answer.stderr))
+
+/** Cleans `wsl.exe` output whether UTF-8 (`WSL_UTF8=1`) or legacy UTF-16LE with NUL bytes. @param {string} text */
+const cleanWslText = (text) => text.replaceAll('\0', '').replace(/[\uFEFF\uFFFD]/g, '').replace(/\r\n?/g, '\n')
+
+/** @param {string} raw @param {Set<string>} [runningNames] @param {string} [name] @returns {'running' | 'stopped' | 'installing' | 'other'} */
+function classifyWslState(raw, runningNames, name) {
+  if (runningNames && name && runningNames.has(name.toLowerCase())) return 'running'
+  const s = raw.trim().toLowerCase()
+  if (['running', '正在运行', '実行中', '실행 중', 'wird ausgeführt', 'en cours'].includes(s)) return 'running'
+  if (['stopped', '已停止', '停止', '중지됨', 'beendet', 'arrêté'].includes(s)) return 'stopped'
+  if (['installing', '正在安装', 'インストール中', '설치 중'].includes(s)) return 'installing'
+  return runningNames ? 'stopped' : 'other'
+}
+
+/** Parses `wsl.exe --list --verbose` output into user WSL 2 distributions. @param {string} text @param {Set<string>} [runningNames] @returns {WslDistro[]} */
+function parseWslVerbose(text, runningNames) {
+  const lines = cleanWslText(text)
+    .split('\n')
+    .map((line) => line.replace(/\s+$/, ''))
+    .filter((line) => line.trim().length > 0)
+  /** @type {WslDistro[]} */
+  const distros = []
+  /** @type {Set<string>} */
+  const seen = new Set()
+  for (const line of lines) {
+    const match =
+      /^\s*(\*?)\s+(.+?)\s{2,}(.+?)\s+([12])\s*$/.exec(line) ??
+      /^\s*(\*?)\s*(\S+)\s+(\S+)\s+([12])\s*$/.exec(line)
+    if (!match) continue
+    const isDefault = match[1] === '*'
+    const name = match[2].trim()
+    const rawState = match[3].trim()
+    const version = Number(match[4])
+    if (version !== 2 || !WSL_DISTRO_NAME.test(name) || INTERNAL_WSL.has(name.toLowerCase())) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    distros.push({ name, state: classifyWslState(rawState, runningNames, name), version, isDefault })
+  }
+  return distros.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name))
+}
+
+/** Discovers local Windows WSL 2 distributions without waking stopped ones. @returns {Promise<WslDiscovery>} */
+async function discoverWsl() {
+  if (wslCache && Date.now() - wslCache.at < wslCache.ttl) return wslCache.result
+  if (wslInFlight) return wslInFlight
+  wslInFlight = (async () => {
+    /** @type {string | null} */
+    let foundExe = null
+    let verboseAnswer = null
+    for (const exe of wslProgram ? [wslProgram] : WSL_PLACES) {
+      try {
+        verboseAnswer = await kettu.call('process.run', { command: exe, args: ['--list', '--verbose'], env: WSL_ENV, timeoutMs: 6000 })
+        foundExe = exe
+        break
+      } catch {
+        continue
+      }
+    }
+    if (!foundExe || !verboseAnswer) {
+      /** @type {WslDiscovery} */
+      const empty = { wslExe: null, running: [], stopped: [] }
+      wslCache = { at: Date.now(), ttl: WSL_MISSING_MS, result: empty }
+      return empty
+    }
+    if (verboseAnswer.exitCode !== 0) {
+      /** @type {WslDiscovery} */
+      const empty = { wslExe: null, running: [], stopped: [] }
+      wslCache = { at: Date.now(), ttl: WSL_CACHE_MS, result: empty }
+      return empty
+    }
+    wslProgram = foundExe
+    let distros = parseWslVerbose(verboseAnswer.stdout)
+    if (distros.some((d) => d.state === 'other')) {
+      try {
+        const runningRes = await kettu.call('process.run', { command: foundExe, args: ['--list', '--running', '--quiet'], env: WSL_ENV, timeoutMs: 6000 })
+        if (runningRes.exitCode === 0) {
+          const runningNames = new Set(
+            cleanWslText(runningRes.stdout)
+              .split('\n')
+              .map((line) => line.trim().toLowerCase())
+              .filter(Boolean),
+          )
+          distros = parseWslVerbose(verboseAnswer.stdout, runningNames)
+        }
+      } catch {
+        // Keep initial classification.
+      }
+    }
+    /** @type {WslDiscovery} */
+    const result = {
+      wslExe: foundExe,
+      running: distros.filter((d) => d.state === 'running'),
+      stopped: distros.filter((d) => d.state === 'stopped'),
+    }
+    wslCache = { at: Date.now(), ttl: WSL_CACHE_MS, result }
+    return result
+  })().finally(() => {
+    wslInFlight = null
+  })
+  return wslInFlight
+}
+
+/** Runs docker inside a specific WSL 2 distribution, trying candidate docker binaries. @param {string} wslExe @param {string} distro @param {string[]} bins @param {string[]} args @param {number} timeoutMs */
+async function probeWslDistro(wslExe, distro, bins, args, timeoutMs) {
+  for (const bin of bins) {
+    const target = wslRunner(wslExe, distro, bin)
+    let answer
+    try {
+      answer = await runWith(target, args, timeoutMs)
+    } catch {
+      return { kind: /** @type {const} */ ('no-wsl') }
+    }
+    wslProgram = wslExe
+    if (answer.exitCode !== 0) {
+      if (isWslDistroMissing(answer.stderr)) return { kind: /** @type {const} */ ('distro-missing'), answer }
+      const err = classifyDockerError(answer.stderr, distro)
+      if (err) return { kind: /** @type {const} */ ('docker-error'), error: err }
+      if (isWslCommandMissing(answer)) continue
+    }
+    return { kind: /** @type {const} */ ('ok'), runner: target, answer }
+  }
+  return { kind: /** @type {const} */ ('docker-missing') }
+}
 
 /** @param {string[]} args @param {number} [timeoutMs] */
 async function ask(args, timeoutMs = 25_000) {
-  const chosen = await chosenProgram()
-  for (const command of chosen ? [chosen] : program ? [program] : PLACES) {
+  const { chosenProgram, chosenWsl } = await chosenSettings()
+
+  // 1. Explicit WSL 2 distribution configured in plugin settings.
+  if (chosenWsl) {
+    if (!WSL_DISTRO_NAME.test(chosenWsl)) throw new Error('Invalid WSL 2 distribution name')
+    const bins = chosenProgram ? [chosenProgram] : WSL_DOCKER_PLACES
+    if (runner && runner.wslDistro === chosenWsl) {
+      try {
+        const answer = await runWith(runner, args, timeoutMs)
+        if (answer.exitCode !== 0) {
+          if (isWslDistroMissing(answer.stderr)) {
+            runner = null
+            throw new NoDocker('missing', answer.stderr, chosenWsl)
+          }
+          const err = classifyDockerError(answer.stderr, chosenWsl)
+          if (err) throw err
+          if (isWslCommandMissing(answer)) runner = null
+          else return answer
+        } else {
+          return answer
+        }
+      } catch (error) {
+        if (error instanceof NoDocker) throw error
+        runner = null
+      }
+    }
+    for (const exe of wslProgram ? [wslProgram] : WSL_PLACES) {
+      const probed = await probeWslDistro(exe, chosenWsl, bins, args, timeoutMs)
+      if (probed.kind === 'no-wsl') continue
+      if (probed.kind === 'ok') {
+        runner = probed.runner
+        return probed.answer
+      }
+      if (probed.kind === 'docker-error') throw probed.error
+      if (probed.kind === 'distro-missing') throw new NoDocker('missing', probed.answer.stderr, chosenWsl)
+      throw new NoDocker('missing', '', chosenWsl)
+    }
+    runner = null
+    throw new NoDocker('missing', '', chosenWsl)
+  }
+
+  // 2. Explicit native Docker binary path configured in plugin settings.
+  if (chosenProgram) {
+    const target = nativeRunner(chosenProgram)
     let answer
     try {
-      answer = await kettu.call('process.run', { command, args, timeoutMs })
+      answer = await runWith(target, args, timeoutMs)
     } catch {
-      // There is no such program.
-      continue
+      runner = null
+      throw new NoDocker('missing')
     }
-    if (!chosen) program = command
+    runner = target
     if (answer.exitCode !== 0) {
-      const said = answer.stderr
-      if (/permission denied/i.test(said) && /sock|daemon|api/i.test(said)) throw new NoDocker('denied', said)
-      if (/cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|docker desktop is not running|error during connect|connection refused|dial unix/i.test(said)) throw new NoDocker('stopped', said)
+      const err = classifyDockerError(answer.stderr)
+      if (err) throw err
     }
     return answer
   }
-  program = null
+
+  // 3. Auto mode: try cached runner first; if it fails or stops, fall through to fresh discovery.
+  if (runner) {
+    let stillAlive = true
+    if (runner.wslDistro) {
+      const wsl = await discoverWsl()
+      const distroKey = runner.wslDistro.toLowerCase()
+      if (!wsl.running.some((d) => d.name.toLowerCase() === distroKey)) {
+        stillAlive = false
+        runner = null
+        engineMeta = null
+      }
+    }
+    if (stillAlive && runner) {
+      try {
+        const answer = await runWith(runner, args, timeoutMs)
+        if (answer.exitCode === 0) return answer
+        const err = classifyDockerError(answer.stderr, runner.wslDistro)
+        const missingInWsl = Boolean(runner.wslDistro) && (isWslDistroMissing(answer.stderr) || isWslCommandMissing(answer))
+        if (!err && !missingInWsl) return answer
+        // Cached engine stopped or vanished: clear and rediscover so switching between Windows/WSL2 works.
+        runner = null
+        engineMeta = null
+      } catch {
+        runner = null
+        engineMeta = null
+      }
+    }
+  }
+
+  // 4. Fresh auto-discovery: native Docker first, then running WSL 2 distributions.
+  /** @type {NoDocker | null} */
+  let nativeError = null
+  for (const command of PLACES) {
+    const target = nativeRunner(command)
+    let answer
+    try {
+      answer = await runWith(target, args, timeoutMs)
+    } catch {
+      continue
+    }
+    if (answer.exitCode !== 0) {
+      const err = classifyDockerError(answer.stderr)
+      if (err) {
+        nativeError = err
+        break
+      }
+    }
+    runner = target
+    return answer
+  }
+
+  const wsl = await discoverWsl()
+  /** @type {NoDocker | null} */
+  let wslError = null
+  if (wsl.wslExe) {
+    for (const distro of wsl.running) {
+      const probed = await probeWslDistro(wsl.wslExe, distro.name, WSL_DOCKER_PLACES, args, timeoutMs)
+      if (probed.kind === 'ok') {
+        runner = probed.runner
+        return probed.answer
+      }
+      if (probed.kind === 'docker-error' && !wslError) wslError = probed.error
+    }
+  }
+
+  runner = null
+  if (nativeError) throw nativeError
+  if (wslError) throw wslError
+  if (wsl.stopped.length > 0) {
+    throw new NoDocker('stopped', '', wsl.stopped[0].name, wsl.stopped.map((d) => d.name))
+  }
   throw new NoDocker('missing')
 }
 /** The last line of what went wrong. @param {{ stderr: string, stdout: string, exitCode: number | null }} answer */
-const why = ({ stderr, stdout, exitCode }) => ((stderr || stdout).trim().split('\n').pop() || String(exitCode)).replace(/^Error response from daemon: /, '').slice(0, 300)
+const why = ({ stderr, stdout, exitCode }) => ((stderr || stdout).trim().split(/\r?\n/).pop() || String(exitCode)).replace(/^Error response from daemon: /, '').slice(0, 300)
 
 /** What Docker printed, or an error with its words. @param {string[]} args @param {number} [timeoutMs] */
 async function docker(args, timeoutMs) {
@@ -184,7 +518,9 @@ async function readEngineMeta() {
     ask(['context', 'show'], 4000).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => ''),
     ask(['version', '--format', '{{.Server.Version}}'], 4000).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => ''),
   ])
-  engineMeta = { at: Date.now(), context: ctx, version: ver }
+  const wsl = runner?.wslDistro
+  const context = wsl ? (ctx && ctx !== 'default' ? `wsl:${wsl}/${ctx}` : `wsl:${wsl}`) : ctx
+  engineMeta = { at: Date.now(), context, version: ver }
   return engineMeta
 }
 
@@ -222,7 +558,7 @@ async function inspect(ids) {
 
 /** @returns {Promise<Container[]>} */
 async function containers() {
-  const ids = (await docker(['ps', '--all', '--quiet', '--no-trunc'])).split('\n').filter((id) => ID.test(id))
+  const ids = (await docker(['ps', '--all', '--quiet', '--no-trunc'])).split(/\r?\n/).map((id) => id.trim()).filter((id) => ID.test(id))
   const found = await inspect(ids)
   const rank = (/** @type {Container} */ { status }) => (status === 'running' || status === 'restarting' ? 0 : status === 'paused' ? 1 : 2)
   return found.sort((a, b) => (a.project ? 0 : 1) - (b.project ? 0 : 1) || a.project.localeCompare(b.project) || rank(a) - rank(b) || titleOf(a).localeCompare(titleOf(b)))
@@ -711,17 +1047,22 @@ async function sendSnapshot(frame, locale, wantStorage = false) {
   } catch (error) {
     if (error instanceof NoDocker) {
       syncBadge(null)
-      const [apps, ctx] = await Promise.all([
-        error.kind === 'stopped' ? findDesktopApps() : Promise.resolve([]),
-        error.kind === 'stopped' ? ask(['context', 'show'], 2500).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => '') : Promise.resolve(''),
+      launchableWsl = new Set(error.stoppedWsl)
+      const [desktop, ctx] = await Promise.all([
+        error.kind === 'stopped' && !error.wslDistro ? findDesktopApps() : Promise.resolve([]),
+        error.kind === 'stopped' && !error.wslDistro ? ask(['context', 'show'], 2500).then((r) => (r.exitCode === 0 ? r.stdout.trim() : '')).catch(() => '') : Promise.resolve(''),
       ])
-      const hintContext = ctx || (/orbstack/i.test(error.hint) ? 'orbstack' : /rancher/i.test(error.hint) ? 'rancher-desktop' : /docker\.raw\.sock|desktop/i.test(error.hint) ? 'desktop-linux' : '')
+      const wslApps = error.kind === 'stopped' ? error.stoppedWsl.map((d) => `${WSL_PREFIX}${d}`) : []
+      const apps = [...desktop, ...wslApps]
+      const hintContext = error.wslDistro
+        ? `wsl:${error.wslDistro}`
+        : ctx || (/orbstack/i.test(error.hint) ? 'orbstack' : /rancher/i.test(error.hint) ? 'rancher-desktop' : /docker\.raw\.sock|desktop/i.test(error.hint) ? 'desktop-linux' : '')
       await reply({
         type: 'status',
         kind: error.kind,
         context: hintContext,
         apps,
-        program: program ?? '',
+        program: runner?.display ?? (error.wslDistro ? `wsl:${error.wslDistro}` : ''),
       })
       return
     }
@@ -782,10 +1123,13 @@ async function follow(frame, id, locale, prefix = '') {
   try {
     const container = await containerOf(id)
     if (!container) return void (await reply({ type: `${prefix}error`, text: say('gone') }))
+    const active = runner
+    if (!active) throw new NoDocker('missing')
     await reply({ type: `${prefix}open`, id: container.id, name: titleOf(container), state: stateOf(container, say) })
     const { id: reader } = await kettu.call('process.start', {
-      command: (await chosenProgram()) || String(program),
-      args: ['logs', '--timestamps', '--follow', '--tail', '1000', container.id],
+      command: active.command,
+      args: [...active.prefix, 'logs', '--timestamps', '--follow', '--tail', '1000', container.id],
+      ...(active.env ? { env: active.env } : {}),
     })
     followed.set(reader, { frame, prefix, seen: Date.now(), container: container.id, locale, rest: { stdout: '', stderr: '' } })
     watch()
@@ -855,12 +1199,30 @@ kettu.on('ui.message', async ({ view, frame, message, params, locale }) => {
   }
   if (msg.type === 'launch') {
     const app = String(msg.app ?? '')
-    if (!LAUNCHABLE.has(app)) return
-    try {
-      await kettu.call('process.run', { command: '/usr/bin/open', args: ['-a', app], timeoutMs: 8000 })
-      await reply({ type: 'launching', app })
-    } catch (error) {
-      await reply({ type: 'toast', tone: 'danger', text: say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+    if (LAUNCHABLE.has(app)) {
+      try {
+        await kettu.call('process.run', { command: '/usr/bin/open', args: ['-a', app], timeoutMs: 8000 })
+        await reply({ type: 'launching', app })
+      } catch (error) {
+        await reply({ type: 'toast', tone: 'danger', text: say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+      }
+      return
+    }
+    if (app.startsWith(WSL_PREFIX)) {
+      const distro = app.slice(WSL_PREFIX.length)
+      if (!launchableWsl.has(distro) || !WSL_DISTRO_NAME.test(distro) || !wslProgram) return
+      try {
+        await kettu.call('process.run', {
+          command: wslProgram,
+          args: ['-d', distro, '--cd', '~', '--exec', 'true'],
+          env: WSL_ENV,
+          timeoutMs: 15_000,
+        })
+        wslCache = null
+        await reply({ type: 'launching', app })
+      } catch (error) {
+        await reply({ type: 'toast', tone: 'danger', text: say('failed', { why: error instanceof Error ? error.message : String(error) }) })
+      }
     }
     return
   }

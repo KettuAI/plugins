@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "docker",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "See Docker containers, follow their logs, start and stop",
   "author": { "name": "Kettu" },
   "homepage": "https://github.com/KettuAI/plugins/tree/main/docker",
@@ -29,6 +29,15 @@
           "description": {
             "en": "The path of the docker command, such as /usr/local/bin/docker. Only needed when it is not found by itself.",
             "zh-CN": "docker 命令的路径，例如 /usr/local/bin/docker。只有在没有自动找到时才需要填写。"
+          }
+        },
+        {
+          "key": "wslDistro",
+          "type": "string",
+          "title": { "en": "WSL 2 distribution", "zh-CN": "WSL2 发行版" },
+          "description": {
+            "en": "On Windows, use Docker inside this WSL 2 distribution (for example Ubuntu). Leave blank to detect automatically.",
+            "zh-CN": "在 Windows 上使用这个 WSL2 发行版里的 Docker（例如 Ubuntu）。留空时自动检测。"
           }
         }
       ],

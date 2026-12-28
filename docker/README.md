@@ -11,7 +11,7 @@ What you get
 Handy when an agent started a database or a server for you, when a service does not come up and you want its log in the message, or when the disk is full of old images.
 
 Set it up
-Install it and open Docker in the sidebar. It finds the docker command of Docker Desktop, OrbStack or your system by itself. If it does not, give its path in the settings.
+Install it and open Docker in the sidebar. It finds the docker command of Docker Desktop, OrbStack, your system, or a running WSL 2 distribution on Windows by itself. If you want a specific binary or WSL 2 distribution, configure it in the settings.
 
 What it may do
 It runs the docker command: to list and read while a page of it is open or while you search with @, and to start, stop or remove something only when you press the button for it. It asks first before it stops or removes anything. It opens a container's port in your browser when you ask it to, and adds a container's log to a message only when you pick it. It never reads the environment variables of a container, sends nothing anywhere and keeps nothing.
