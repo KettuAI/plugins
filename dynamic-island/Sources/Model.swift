@@ -15,8 +15,46 @@ enum IslandStylePreference: String, Codable, Equatable {
   case pill
 }
 
+/// 用户在插件设置中指定的灵动岛显示屏幕偏好：
+/// - `follow`（默认）：跟随当前焦点屏幕；
+/// - `cursor`：跟随鼠标指针所在屏幕；
+/// - `fixed(displayID)`：固定在指定显示器（该屏断开时临时回退到 `follow`，重连后自动切回）。
+enum IslandDisplayPreference: Equatable {
+  case follow
+  case cursor
+  case fixed(displayID: UInt32)
+
+  init(from message: IslandDisplayMessage?) {
+    guard let message else {
+      self = .follow
+      return
+    }
+    switch message.mode {
+    case "cursor":
+      self = .cursor
+    case "fixed":
+      if let raw = message.displayId, raw > 0, let id = UInt32(exactly: raw) {
+        self = .fixed(displayID: id)
+      } else {
+        self = .follow
+      }
+    default:
+      self = .follow
+    }
+  }
+
+  var logLabel: String {
+    switch self {
+    case .follow: return "follow"
+    case .cursor: return "cursor"
+    case .fixed(let id): return "fixed(\(id))"
+    }
+  }
+}
+
 /// 屏幕几何采样快照（纯值类型，便于脱离真实硬件对刘海屏、药丸屏与外接屏做单元测试）。
 struct ScreenCutoutSnapshot: Equatable {
+  let displayID: UInt32
   let frame: CGRect
   let visibleFrame: CGRect
   let safeAreaTop: CGFloat
@@ -30,6 +68,7 @@ struct ScreenCutoutSnapshot: Equatable {
   var menuBarHeight: CGFloat { max(0, frame.maxY - visibleFrame.maxY) }
 
   init(
+    displayID: UInt32 = 0,
     frame: CGRect,
     visibleFrame: CGRect,
     safeAreaTop: CGFloat,
@@ -39,6 +78,7 @@ struct ScreenCutoutSnapshot: Equatable {
     isBuiltIn: Bool = false,
     hardwareModel: String? = nil
   ) {
+    self.displayID = displayID
     self.frame = frame
     self.visibleFrame = visibleFrame
     self.safeAreaTop = safeAreaTop
@@ -52,11 +92,94 @@ struct ScreenCutoutSnapshot: Equatable {
 
 /// 选择灵动岛所在屏幕（纯逻辑，便于独立单测）。
 enum IslandScreenChoice {
-  /// 只要带挖孔的内建屏在线就固定在它上面；合盖后系统会把内建屏移出屏幕列表，此时与没有内建挖孔屏一样
-  /// 跟随活动屏幕，活动屏幕未知时取菜单栏主屏（列表首个）。
-  static func index(in screens: [ScreenCutoutSnapshot], active: Int?) -> Int? {
-    if let builtIn = screens.firstIndex(where: { $0.isBuiltIn && $0.safeAreaTop > 0 }) {
-      return builtIn
+  /// 按用户设置的显示屏幕偏好选择目标屏：
+  /// - `follow`（默认）：优先使用 Kettu 前台窗口上报的屏幕 ID，其次活动屏幕，最后菜单栏主屏（列表首个）；
+  /// - `cursor`：跟随鼠标指针所在屏幕，未知时回退到 `follow`；
+  /// - `fixed(displayID)`：固定在指定显示器；该显示器断开时临时回退到 `follow`，重连后自动切回。
+  static func index(
+    in screens: [ScreenCutoutSnapshot],
+    preference: IslandDisplayPreference = .follow,
+    active: Int? = nil,
+    cursor: Int? = nil,
+    preferredHostDisplayID: UInt32? = nil
+  ) -> Int? {
+    guard !screens.isEmpty else { return nil }
+    switch preference {
+    case .fixed(let targetID):
+      if let fixed = screens.firstIndex(where: { $0.displayID == targetID }) {
+        return fixed
+      }
+      return followIndex(
+        in: screens, active: active, preferredHostDisplayID: preferredHostDisplayID)
+    case .cursor:
+      if let cursor, screens.indices.contains(cursor) { return cursor }
+      return followIndex(
+        in: screens, active: active, preferredHostDisplayID: preferredHostDisplayID)
+    case .follow:
+      return followIndex(
+        in: screens, active: active, preferredHostDisplayID: preferredHostDisplayID)
+    }
+  }
+
+  /// 根据屏幕坐标系下的鼠标位置返回对应屏幕索引；落在边界外时取距离最近的屏幕。
+  static func screenIndex(containing point: CGPoint, in screens: [ScreenCutoutSnapshot]) -> Int? {
+    guard !screens.isEmpty else { return nil }
+    if let exact = screens.firstIndex(where: { $0.frame.contains(point) }) {
+      return exact
+    }
+    var bestIndex = 0
+    var bestDistance = CGFloat.greatestFiniteMagnitude
+    for (idx, screen) in screens.enumerated() {
+      let rect = screen.frame
+      let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+      let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+      let dist = dx * dx + dy * dy
+      if dist < bestDistance {
+        bestDistance = dist
+        bestIndex = idx
+      }
+    }
+    return bestIndex
+  }
+
+  /// 将 CoreGraphics 全局坐标（左上角原点，以主屏高度为基准）下的窗口矩形换算为 AppKit 屏幕坐标，
+  /// 并返回与其交集面积最大的屏幕索引；无交集时按中心点取最近屏幕。
+  static func screenIndex(forCGWindowBounds cgRect: CGRect, in screens: [ScreenCutoutSnapshot])
+    -> Int?
+  {
+    guard !screens.isEmpty, cgRect.width > 0, cgRect.height > 0 else { return nil }
+    let primaryHeight =
+      (screens.first(where: { $0.frame.origin == .zero }) ?? screens[0]).frame.height
+    let appKitRect = CGRect(
+      x: cgRect.origin.x,
+      y: primaryHeight - cgRect.maxY,
+      width: cgRect.width,
+      height: cgRect.height)
+    var bestIndex: Int?
+    var bestArea: CGFloat = 0
+    for (idx, screen) in screens.enumerated() {
+      let overlap = appKitRect.intersection(screen.frame)
+      if !overlap.isNull && !overlap.isEmpty {
+        let area = overlap.width * overlap.height
+        if area > bestArea {
+          bestArea = area
+          bestIndex = idx
+        }
+      }
+    }
+    if let bestIndex { return bestIndex }
+    return screenIndex(containing: CGPoint(x: appKitRect.midX, y: appKitRect.midY), in: screens)
+  }
+
+  private static func followIndex(
+    in screens: [ScreenCutoutSnapshot],
+    active: Int?,
+    preferredHostDisplayID: UInt32?
+  ) -> Int? {
+    if let hostID = preferredHostDisplayID,
+      let hostIndex = screens.firstIndex(where: { $0.displayID == hostID })
+    {
+      return hostIndex
     }
     if let active, screens.indices.contains(active) { return active }
     return screens.indices.first

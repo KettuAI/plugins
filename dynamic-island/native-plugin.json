@@ -1,7 +1,7 @@
 {
   "id": "sh.kettu.dynamic-island",
   "name": "Dynamic Island",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "@kettu-labs",
   "official": true,
   "runtimeTier": 3,
@@ -27,7 +27,7 @@
     }
   },
   "releaseNotes": {
-    "en": "The request card shows the whole command. A long one opens to scroll through, and can be allowed once you have seen all of it. When the next request comes up by itself, its buttons wait a moment. Needs Kettu 0.1.105 to allow long commands.",
-    "zh-CN": "请求卡片会显示完整命令；太长的可以展开滚动，看完全部内容后就能允许。自动换到下一条请求时，按钮会停顿一下再可用。允许长命令需要 Kettu 0.1.105。"
+    "en": "Supports multi-display placement: follow the focused window (including when Displays have separate Spaces is turned off), follow the mouse cursor, or pin to a specific monitor with automatic fallback when disconnected. Needs Kettu 0.1.112 to configure Display settings.",
+    "zh-CN": "支持多屏显示设置：默认跟随当前焦点窗口（关闭“显示器具有单独的空间”同样生效），也支持跟随鼠标指针或固定到指定显示器（断开时临时回退、重连自动切回）。配置显示屏幕需配合 Kettu 0.1.112 及以上版本。"
   }
 }

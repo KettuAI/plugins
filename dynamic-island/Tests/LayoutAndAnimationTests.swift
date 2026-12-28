@@ -516,48 +516,150 @@ struct IslandTestRunner {
     expectApprox(external.topInset + external.bandHeight, 47.5, "非内建屏不应按菜单栏延伸")
   }
 
-  /// 验证屏幕选择：内建挖孔屏在线时固定，合盖或没有内建挖孔屏时跟随活动屏幕。
+  /// 验证屏幕选择：默认跟随窗口焦点、支持跟随鼠标指针与固定指定显示器（断开临时回退、重连自动切回）。
   private static func testScreenChoice() {
-    func screen(x: CGFloat, safeAreaTop: CGFloat = 0, isBuiltIn: Bool = false)
-      -> ScreenCutoutSnapshot
-    {
+    func screen(
+      id: UInt32, x: CGFloat, safeAreaTop: CGFloat = 0, isBuiltIn: Bool = false
+    ) -> ScreenCutoutSnapshot {
       let frame = CGRect(x: x, y: 0, width: 1512, height: 982)
       return ScreenCutoutSnapshot(
-        frame: frame, visibleFrame: frame, safeAreaTop: safeAreaTop,
+        displayID: id, frame: frame, visibleFrame: frame, safeAreaTop: safeAreaTop,
         auxiliaryTopLeft: nil, auxiliaryTopRight: nil, isBuiltIn: isBuiltIn)
     }
-    let notched = screen(x: 0, safeAreaTop: 37, isBuiltIn: true)
-    let plainBuiltIn = screen(x: 0, isBuiltIn: true)
-    let externalA = screen(x: 1512)
-    let externalB = screen(x: 3024)
+    let notched = screen(id: 1, x: 0, safeAreaTop: 37, isBuiltIn: true)
+    let externalA = screen(id: 2, x: 1512)
+    let externalB = screen(id: 3, x: 3024)
 
-    // 内建挖孔屏打开：无论它是否为主屏、活动屏幕在哪，都固定在它上面。
+    // 1. 默认跟随窗口焦点：内建刘海屏在线时，焦点切到外接屏也会跟随过去。
     expect(
-      IslandScreenChoice.index(in: [notched, externalA], active: 1) == 0,
-      "外接屏处于活动状态时仍应固定在内建挖孔屏")
+      IslandScreenChoice.index(in: [notched, externalA], preference: .follow, active: 1) == 1,
+      "默认跟随焦点时，外接屏处于活动状态应移动到外接屏")
     expect(
-      IslandScreenChoice.index(in: [externalA, notched], active: 0) == 1,
-      "外接屏为主屏时仍应固定在内建挖孔屏")
+      IslandScreenChoice.index(in: [externalA, notched], preference: .follow, active: 1) == 1,
+      "默认跟随焦点时，切回内建刘海屏应回到内建屏")
     expect(
-      IslandScreenChoice.index(in: [externalA, notched], active: nil) == 1,
-      "各屏共用空间时仍应固定在内建挖孔屏")
+      IslandScreenChoice.index(
+        in: [notched, externalA], preference: .follow, active: 0, preferredHostDisplayID: 2) == 1,
+      "Kettu 主窗口跨屏拖动时应优先跟随上报的窗口所在屏幕")
+    expect(
+      IslandScreenChoice.index(in: [externalA, externalB], preference: .follow, active: nil) == 0,
+      "活动屏幕未知时应回退到主屏")
 
-    // 合盖：内建屏离开屏幕列表，跟随活动屏幕；开盖后回到内建屏。
+    // 2. 跟随鼠标指针：按指针所在屏幕切换，指针未知时回退焦点屏。
     expect(
-      IslandScreenChoice.index(in: [externalA, externalB], active: 1) == 1,
-      "合盖后应跟随活动的外接屏")
+      IslandScreenChoice.index(
+        in: [notched, externalA, externalB], preference: .cursor, active: 0, cursor: 2) == 2,
+      "鼠标指针模式应跟随指针所在屏幕")
     expect(
-      IslandScreenChoice.index(in: [externalA, externalB, notched], active: 1) == 2,
-      "重新开盖后应回到内建挖孔屏")
+      IslandScreenChoice.index(
+        in: [notched, externalA], preference: .cursor, active: 1, cursor: nil) == 1,
+      "鼠标指针位置未知时应回退到焦点屏幕")
+    expect(
+      IslandScreenChoice.screenIndex(
+        containing: CGPoint(x: 1800, y: 500), in: [notched, externalA]) == 1,
+      "坐标落在外接屏内应命中外接屏索引")
+    expect(
+      IslandScreenChoice.screenIndex(
+        containing: CGPoint(x: 3024, y: 500), in: [notched, externalA]) == 1,
+      "坐标落在最右边缘 1pt 时应就近归属相邻屏幕")
 
-    // 没有内建挖孔屏：跟随活动屏幕，未知时取主屏。
+    // 3. 固定到指定显示器：在线时无视焦点/鼠标，断开时临时回退焦点，重连后自动切回。
     expect(
-      IslandScreenChoice.index(in: [plainBuiltIn, externalA], active: 1) == 1,
-      "内建屏没有挖孔时应跟随活动屏幕")
+      IslandScreenChoice.index(
+        in: [notched, externalA], preference: .fixed(displayID: 1), active: 1, cursor: 1) == 0,
+      "固定在内建屏时不应随焦点或鼠标离开")
     expect(
-      IslandScreenChoice.index(in: [externalA, externalB], active: nil) == 0,
-      "活动屏幕未知时应取主屏")
-    expect(IslandScreenChoice.index(in: [], active: nil) == nil, "没有屏幕时应返回 nil")
+      IslandScreenChoice.index(
+        in: [notched, externalA], preference: .fixed(displayID: 2), active: 0, cursor: 0) == 1,
+      "固定在外接屏时不应随焦点或鼠标离开")
+    expect(
+      IslandScreenChoice.index(
+        in: [notched, externalB], preference: .fixed(displayID: 2), active: 1) == 1,
+      "固定的外接屏断开时应临时回退跟随焦点屏")
+    expect(
+      IslandScreenChoice.index(
+        in: [notched, externalB, externalA], preference: .fixed(displayID: 2), active: 0) == 2,
+      "固定的外接屏重新接入后应自动切回该屏幕")
+
+    // 4. 协议解码：缺省与非法值安全回退为 follow。
+    let followMsg = try? JSONDecoder().decode(
+      MainMessage.self, from: Data(#"{"type":"display","display":{"mode":"follow"}}"#.utf8))
+    let cursorMsg = try? JSONDecoder().decode(
+      MainMessage.self, from: Data(#"{"type":"display","display":{"mode":"cursor"}}"#.utf8))
+    let fixedMsg = try? JSONDecoder().decode(
+      MainMessage.self,
+      from: Data(#"{"type":"display","display":{"mode":"fixed","displayId":69734400}}"#.utf8))
+    let badFixedMsg = try? JSONDecoder().decode(
+      MainMessage.self, from: Data(#"{"type":"display","display":{"mode":"fixed","displayId":0}}"#.utf8))
+    expect(
+      IslandDisplayPreference(from: followMsg?.display) == .follow,
+      "follow 协议消息应解码为 .follow")
+    expect(
+      IslandDisplayPreference(from: cursorMsg?.display) == .cursor,
+      "cursor 协议消息应解码为 .cursor")
+    expect(
+      IslandDisplayPreference(from: fixedMsg?.display) == .fixed(displayID: 69734400),
+      "fixed 协议消息应保留 displayId")
+    expect(
+      IslandDisplayPreference(from: badFixedMsg?.display) == .follow,
+      "无效 displayId 的 fixed 消息应安全回退为 .follow")
+    expect(IslandScreenChoice.index(in: [], preference: .follow, active: nil) == nil, "没有屏幕时应返回 nil")
+
+    // 5. CGWindowBounds（左上角原点）跨屏归属：支持上下叠屏、左右排屏与跨屏最大交集面积。
+    let stackedTop = ScreenCutoutSnapshot(
+      displayID: 10,
+      frame: CGRect(x: -190, y: 982, width: 1920, height: 1080),
+      visibleFrame: CGRect(x: -190, y: 982, width: 1920, height: 1080),
+      safeAreaTop: 0,
+      auxiliaryTopLeft: nil,
+      auxiliaryTopRight: nil)
+    let stackedBottom = ScreenCutoutSnapshot(
+      displayID: 11,
+      frame: CGRect(x: 0, y: -1080, width: 1920, height: 1080),
+      visibleFrame: CGRect(x: 0, y: -1080, width: 1920, height: 1080),
+      safeAreaTop: 0,
+      auxiliaryTopLeft: nil,
+      auxiliaryTopRight: nil)
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: -190, y: -1050, width: 1920, height: 1050),
+        in: [notched, stackedTop]) == 1,
+      "位于上方外接屏的 CGWindow 坐标应精准命中上方外接屏")
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: 475, y: 147, width: 560, height: 720),
+        in: [notched, stackedTop]) == 0,
+      "位于主屏的 CGWindow 坐标应精准命中主屏")
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: 100, y: 1082, width: 800, height: 600),
+        in: [notched, stackedBottom]) == 1,
+      "位于下方外接屏的 CGWindow 坐标应精准命中下方外接屏")
+    expect(
+      IslandScreenChoice.screenIndex(
+        forCGWindowBounds: CGRect(x: 1300, y: 100, width: 900, height: 600),
+        in: [notched, externalA]) == 1,
+      "跨双屏窗口应归属交集面积更大的右侧外接屏")
+
+    // 6. 上下叠屏与左右双屏的顶部预热区边界不应被另一块屏幕误触发。
+    let notchGeometry = IslandGeometry(
+      cutout: .notch, cutoutWidth: 185, bandHeight: 32, topInset: 0, maxHeight: 600)
+    let builtInAnchor = CGPoint(x: 756, y: 982)
+    expect(
+      IslandPanelLayout.inWarmZone(
+        CGPoint(x: 756, y: 900), anchorTop: builtInAnchor, geometry: notchGeometry,
+        margin: 160, screenFrame: notched.frame),
+      "鼠标位于内建屏顶部 160pt 内应命中预热区")
+    expect(
+      !IslandPanelLayout.inWarmZone(
+        CGPoint(x: 756, y: 1200), anchorTop: builtInAnchor, geometry: notchGeometry,
+        margin: 160, screenFrame: notched.frame),
+      "鼠标位于正上方外接屏内不应误触发内建屏的顶部预热区")
+    expect(
+      !IslandPanelLayout.inWarmZone(
+        CGPoint(x: 2000, y: 950), anchorTop: builtInAnchor, geometry: notchGeometry,
+        margin: 160, screenFrame: notched.frame),
+      "鼠标位于右侧外接屏顶部不应误触发内建屏的顶部预热区")
   }
 
   /// 10. 验证药丸屏窗口尺寸、顶部留白、展开态阴影边距与圆角/内边距计算。
