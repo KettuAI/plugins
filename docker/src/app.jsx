@@ -64,6 +64,7 @@ function parseLogLine(raw) {
 
 function engineTitle(context) {
   const ctx = (context || '').toLowerCase()
+  if (ctx.startsWith('wsl:')) return `WSL2 · ${context.slice(4)}`
   if (ctx.includes('orbstack')) return 'OrbStack'
   if (ctx.includes('rancher')) return 'Rancher Desktop'
   if (ctx.includes('desktop')) return 'Docker Desktop'
